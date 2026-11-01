@@ -318,10 +318,68 @@ call.
   gbot runs on. There is no isolation, so use it for development and tests only.
 - **Firecracker microVM** (**Planned**, milestone 3): one microVM per agent with files, a shell, and Chrome. It boots
   when a tool needs it, is snapshotted and shut down when idle, and offers the user a live view. Firecracker needs a
-  Linux host with KVM.
+  Linux host with KVM. You can prepare and test that host now: see
+  [Setting up the Firecracker host](#setting-up-the-firecracker-host).
 
 pi-durable's built-in `read`, `write`, `edit` and `bash` tools (the `CodingTools` extension) use this environment. Add
 `CodingTools` to the agent's `extensions` to give it a working computer.
+
+### Setting up the Firecracker host
+
+`infra/firecracker/setup.sh` prepares a Linux x86_64 machine with KVM, such as nucbox, to run gbot's microVMs. It then
+boots one to prove the setup works. Run it from the repository as your normal user. It calls `sudo` only for the
+network step.
+
+```bash
+sudo apt install curl squashfs-tools e2fsprogs openssh-client iproute2 iptables fakeroot
+infra/firecracker/setup.sh          # check, install, network, smoke
+```
+
+Each step is also a command of its own, and every command is safe to run again:
+
+| Command | What it does | Needs |
+| --- | --- | --- |
+| `check` | Reports whether the host can run Firecracker: x86_64, VT-x or AMD-V, read-write `/dev/kvm` and `/dev/net/tun`, the tools above, 2 GiB free. Changes nothing | |
+| `install` | Downloads Firecracker, the jailer, a guest kernel and a guest root filesystem, and checks each one's SHA-256. Generates an SSH key and builds the guest disk image | Internet; `fakeroot`, or else `sudo` |
+| `network` | Creates tap device `gbot-tap0` owned by you with `172.16.0.1/30`. Turns on IPv4 forwarding and adds three iptables rules, tagged `gbot`, that NAT the guest to the internet | `sudo` |
+| `network-down` | Removes the tap device and the rules. Turns forwarding off again if it was off before | `sudo` |
+| `smoke` | Boots a microVM on a copy of the disk and runs a command in it over SSH. Prints the guest's kernel, OS, vCPUs, memory and disk, checks that the guest reaches `https://github.com`, then shuts it down | KVM, `network` |
+
+The tap device and the iptables rules are lost on reboot. Run `infra/firecracker/setup.sh network` again after the host
+restarts.
+
+Everything is installed in `GBOT_FC_HOME`, which defaults to `~/.local/share/gbot/firecracker`:
+
+| Path | Content |
+| --- | --- |
+| `bin/firecracker`, `bin/jailer` | The release binaries |
+| `vmlinux` | Link to the guest kernel in `kernels/` |
+| `rootfs.ext4` | Link to the guest disk image in `images/`, 4 GiB sparse (about 450 MB on disk) |
+| `keys/id_ed25519`, `keys/known_hosts` | The key that logs in to the guest as root, and the guest's host key, listed under the name `gbot-vm` |
+| `downloads/` | The verified downloads, kept so that a rebuild needs no network |
+| `runs/` | One directory per smoke-test boot. A failed boot keeps its `console.log` and `vm.json` here |
+| `network.env` | What `network` changed, so that `network-down` can undo it |
+
+How the guest is built:
+
+- **Base image:** the Ubuntu 24.04 image from Firecracker's CI.
+- **What `install` adds to it:**
+  - your key in `/root/.ssh/authorized_keys`;
+  - new SSH host keys, because the published image gives everyone the same ones;
+  - nameservers in `/etc/resolv.conf`;
+  - the hostname `gbot-vm`.
+- **Address:** the guest gets `172.16.0.2`, with `172.16.0.1` as its gateway, from the kernel's `ip=` boot argument.
+- **Disk:** each VM writes to its own copy of the disk image, so the installed image stays clean.
+
+The pinned versions and checksums are in `infra/firecracker/versions.env`: Firecracker v1.17.0, guest kernel
+`vmlinux-6.1.188`, and `ubuntu-24.04.squashfs` from CI build `20261028-84df49062576-0`. To upgrade, change the versions
+and their SHA-256 sums together, then run `install` again; it rebuilds the image when the inputs change.
+
+The `help` command lists the environment variables that change these defaults: the install directory, tap name,
+addresses, NAT interface, disk size, nameservers, and the smoke VM's vCPUs and memory.
+
+The smoke test runs Firecracker as your user, without the jailer. Milestone 3 settles how gbot jails, snapshots and
+restores the agent's VM.
 
 ## 11. Testing agents
 

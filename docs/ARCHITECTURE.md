@@ -103,9 +103,10 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
 
 1. **Scaffold:** pnpm workspace, three packages, CI. *(merged in #1; manual and examples in #2)*
 2. **Agent on pi-durable:** one Harness per server on SQLite, the `gbot chat` CLI; the agent resumes after `kill -9`
-   mid-turn. *(this PR)*
+   mid-turn. *(merged in #3)*
 3. **Agent's computer on Firecracker:** microVM `ExecutionEnv` with boot, snapshot on idle and restore; coding tools
-   against it; live view.
+   against it; live view. First step: `infra/firecracker/setup.sh` installs pinned Firecracker, kernel and rootfs on
+   nucbox and boots a test VM over a NAT'd tap device. *(#4)*
 4. **Server and channels:** Hono API, router feeding submissions, HTTP and WebSocket, then email and Telegram; cron
    routines as sleeping tasks.
 5. **Memory and context:** layered memory, compaction while warm, file offload, approval gates, NeMo Gym rollout
