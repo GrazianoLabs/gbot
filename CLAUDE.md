@@ -1,0 +1,21 @@
+# gbot: notes for coding agents
+
+gbot is a TypeScript server for durable, always-on agents built on pi-durable. Design: `docs/ARCHITECTURE.md`.
+User guide: `docs/PROGRAMMERS_MANUAL.md`.
+
+## Rules
+
+- **Keep the docs current.** Every change to a public API or feature updates `docs/PROGRAMMERS_MANUAL.md` and adds or
+  updates a runnable example under `examples/` in the same pull request. Each example gets a row in
+  `examples/README.md` and a case in `test/examples.test.ts`.
+- Examples must run offline: use pi-ai's faux provider when `ANTHROPIC_API_KEY` is not set.
+- Run `pnpm check` (biome, tsc, vitest) before pushing.
+
+## Facts that are easy to get wrong
+
+- pi-durable, pi-ai and chord are pinned to 1.4.0. Read the README and `.d.ts` files in `node_modules`, not GitHub
+  `main`, which is ahead of the release (for example, the release uses `typebox` for tool schemas, not `pi-schema`).
+- Source runs directly under Node 22 type stripping. Import local files with `.ts` extensions. There is no build step.
+- One process owns a storage. One gbot server hosts one agent.
+- Decisions so far: Anthropic models only; channels are HTTP, then email and Telegram; the agent's computer is a
+  Firecracker microVM (needs Linux with KVM).

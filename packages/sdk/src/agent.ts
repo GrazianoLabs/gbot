@@ -1,5 +1,6 @@
 import {
 	type AgentChange,
+	type AnyTask,
 	defineExtension,
 	type Extension,
 	type ModelRef,
@@ -19,6 +20,8 @@ export interface AgentDefinition {
 	readonly extensions?: readonly Extension[];
 	/** The agent's own tools, installed as the extension `gbot.agent.<name>`. */
 	readonly tools?: readonly ToolRegistration[];
+	/** Durable tasks the agent can start, such as reminders. Installed with the agent's own extension. */
+	readonly tasks?: readonly AnyTask[];
 }
 
 const AGENT_NAME = /^[a-z][a-z0-9-]{0,62}$/;
@@ -34,11 +37,15 @@ export function defineAgent(definition: AgentDefinition): AgentDefinition {
 
 const extensions = new WeakMap<AgentDefinition, Extension>();
 
-/** The extension that carries the agent's own tools. The same object every call, as the registry expects. */
+/** The extension that carries the agent's own tools and tasks. The same object every call, as the registry expects. */
 export function agentExtension(agent: AgentDefinition): Extension {
 	let extension = extensions.get(agent);
 	if (extension === undefined) {
-		extension = defineExtension({ name: `gbot.agent.${agent.name}`, tools: agent.tools ?? [] });
+		extension = defineExtension({
+			name: `gbot.agent.${agent.name}`,
+			tools: agent.tools ?? [],
+			tasks: agent.tasks ?? [],
+		});
 		extensions.set(agent, extension);
 	}
 	return extension;

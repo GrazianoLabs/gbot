@@ -1,4 +1,4 @@
-import { defineTool } from "@earendil-works/pi-durable";
+import { defineTask, defineTool } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import { agentChoices, agentExtension, defineAgent } from "../src/index.ts";
@@ -8,6 +8,18 @@ const echo = defineTool({
 	description: "Echo the text back",
 	parameters: Type.Object({ text: Type.String() }),
 	execute: async (args) => ({ output: [{ type: "text", text: args.text }] }),
+});
+
+const Noop = defineTask<null, { phase: "run" }, null>({
+	name: "test.noop",
+	version: 1,
+	initial: () => ({ phase: "run" }),
+	phases: {
+		run: (_task, runtime, context) =>
+			runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), context),
+	},
+	abort: (_task, runtime, context) =>
+		runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
 });
 
 describe("defineAgent", () => {
@@ -21,6 +33,7 @@ describe("defineAgent", () => {
 			model: { provider: "anthropic", modelId: "claude-opus-5-5" },
 			instructions: "Be brief.",
 			tools: [echo],
+			tasks: [Noop],
 		});
 		const choices = agentChoices(agent);
 		expect(choices.model).toEqual({ provider: "anthropic", modelId: "claude-opus-5-5" });
@@ -28,5 +41,6 @@ describe("defineAgent", () => {
 		expect(Array.isArray(choices.extensions) && choices.extensions.at(-1)?.name).toBe("gbot.agent.assistant");
 		expect(agentExtension(agent)).toBe(agentExtension(agent));
 		expect(agentExtension(agent).tools?.map((tool) => tool.name)).toEqual(["echo"]);
+		expect(agentExtension(agent).tasks?.map((task) => task.definition.name)).toEqual(["test.noop"]);
 	});
 });

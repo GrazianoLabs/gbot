@@ -6,7 +6,10 @@ import {
 	createRegistry,
 	Harness,
 	type HarnessOptions,
+	type SettledTask,
 	type Storage,
+	type Task,
+	type TaskId,
 } from "@earendil-works/pi-durable";
 import { type AgentDefinition, agentChoices, agentExtensions } from "@gbot/sdk";
 
@@ -72,6 +75,23 @@ export class AgentHost {
 		// Submitting again with the same request ID returns the existing submission; the content is ignored.
 		const submission = await this.root.submit({ type: "input", content: "", requestId }, context);
 		return this.result(await submission.wait(context), context);
+	}
+
+	/**
+	 * Start a durable task in the agent's root conversation. The task must be listed in the agent's `tasks`. It is
+	 * stored before this returns, so it runs to completion even if the process restarts.
+	 */
+	async startTask<I, S extends { phase: string }, R, H extends object>(
+		task: Task<I, S, R, H>,
+		input: I,
+		context: Context = BACKGROUND_CONTEXT,
+	): Promise<TaskId<R>> {
+		return this.root.commit((tx) => tx.createTask(task, input, { ownership: { kind: "conversation" } }), context);
+	}
+
+	/** Wait until a task is terminal, including one started by an earlier process. */
+	async waitForTask<R>(id: TaskId<R>, context: Context = BACKGROUND_CONTEXT): Promise<SettledTask<R>> {
+		return this.harness.waitForTask(id, context);
 	}
 
 	async close(context: Context = BACKGROUND_CONTEXT): Promise<void> {
