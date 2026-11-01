@@ -193,6 +193,7 @@ during the model call.
 pnpm gbot chat examples/cli-chat/src/agent.ts            # Claude; needs ANTHROPIC_API_KEY
 pnpm gbot chat examples/cli-chat/src/agent.ts --faux     # offline echo model
 pnpm gbot chat path/to/agent.ts --data /var/lib/gbot     # storage directory (default .data)
+pnpm gbot --help                                         # usage
 ```
 
 The module exports an agent made with `defineAgent()`, as its default export or as `agent`:
