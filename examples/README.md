@@ -1,0 +1,14 @@
+# gbot examples
+
+Each example is a small program you can run. Without `ANTHROPIC_API_KEY` they use pi-ai's faux provider with a
+scripted model, so they run offline and in CI. With the key set, the model-backed ones call Claude.
+
+| Example | Shows | Run |
+| --- | --- | --- |
+| [hello-agent](hello-agent/src/main.ts) | Define an agent, persist it in SQLite, ask idempotently by request ID | `pnpm --filter @gbot/example-hello-agent start` |
+| [custom-tool](custom-tool/src/main.ts) | Give an agent its own tool; replay-safe tools | `pnpm --filter @gbot/example-custom-tool start` |
+| [durable-reminder](durable-reminder/src/main.ts) | A durable task that sleeps, survives a server restart, and wakes on time | `pnpm --filter @gbot/example-durable-reminder start` |
+
+`test/examples.test.ts` runs every example in CI and checks its output, so an example that stops working fails the
+build. When you add an example, add a row here, a case there, and a section in the
+[Programmer's Manual](../docs/PROGRAMMERS_MANUAL.md).

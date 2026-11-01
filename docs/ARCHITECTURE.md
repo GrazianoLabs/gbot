@@ -5,7 +5,18 @@ memory, messaging, scheduling and tool calls, and gives each agent its own sandb
 
 The living version of this design, with diagrams, is the
 [gbot architecture and scaffold plan](https://claude.ai/artifact/SA4JwM32cY9R2hpv95mtUJ). This file is the in-repo
-summary.
+summary. How to use what exists today is in the [Programmer's Manual](PROGRAMMERS_MANUAL.md).
+
+## Decisions
+
+| Question | Decision |
+| --- | --- |
+| Language | TypeScript, using pi-durable directly |
+| Model providers | Anthropic only to start |
+| Channels | HTTP first, then email and Telegram |
+| Agent's computer | Firecracker microVMs from day one (Linux host with KVM) |
+| Tenancy | One agent per gbot server to start |
+| Docs | Programmer's Manual and runnable examples, updated with every change |
 
 ## System model
 
@@ -15,25 +26,45 @@ The model follows Lee Robinson's Stanford CS146S lecture
 - **Agent:** a definition (model, instructions, tools, routines). gbot stores its choices per conversation in
   pi-durable's `pi.agent` document and installs its code as extensions in the registry. Helpers are subagents in child
   conversations.
-- **gbot server:** one pi-durable Harness per agent, plus the router, channels, scheduler, memory and context
-  management around it. All state lives here, so any trigger can wake any agent from cold.
-- **Agent's computer:** pi-durable's `ExecutionEnv`. Tools call `exec` and file operations on it. It keeps no agent
-  state, so it can be stopped when idle and rebuilt at any time.
+- **gbot server:** one agent on one pi-durable Harness, plus the router, channels, scheduler, memory and context
+  management around it. All state lives here, so any trigger can wake the agent from cold.
+- **Agent's computer:** a Firecracker microVM behind pi-durable's `ExecutionEnv`, with files, a shell, Chrome and
+  virtual desktops. Tools call `exec` and file operations on it. It keeps no agent state, so it is snapshotted and shut
+  down when idle and can be rebuilt at any time. The user can open a live view and take control.
+
+From the lecture transcript, details the server must get right:
+
+- **Router priorities:** the owner's message steers the running loop; group chats, threads and routines queue behind
+  it; three or four quick messages batch into one turn; a heuristic decides whether to notify the user.
+- **Client protocol:** acknowledge a message at once, push change signals, let clients fetch the latest state, dedup
+  retries. The only client-facing tool is `send_to_user`; clients render it richly (sign-in, payments, draft
+  approvals, reactions).
+- **Cheapest option first:** conversation, plugin or API, web search, browser, full desktop, and only then the user.
+  On a page: accessibility tree, then HTML, then screenshot, then pixel clicks.
+- **Helpers:** the main agent stays sparse and delegates to sub-agents, each its own durable workflow, which it can
+  check on, message, or stop.
+- **Prompt cache:** a cache miss is a bug. Static tools and system prompt, hashed sections in a fixed order, cache
+  warming while the user types, compaction while the cache is warm.
+- **Memory layers:** core facts in every prompt, dated logs, scratchpad notes that expire in 30 to 60 minutes, and
+  searchable files. Skills are Markdown; routines are cron prompts.
+- **Security:** a separate model auto-reviews shell commands; untrusted input is data, never an instruction;
+  irreversible actions need approval; secrets stay out of the conversation.
 
 ## Server subsystems
 
 | Subsystem | What it does | Built on |
 | --- | --- | --- |
 | Durable runtime | Commits, entries, documents, phased tasks, durable sleep, child tasks, restart limits, recovery on open | pi-durable `Harness`, `defineTask`, `defineDoc` |
-| Store | One Harness and one SQLite file per agent, since one process owns a storage; Postgres later | pi-durable SQLite storage |
+| Store | One agent per server, so one Harness and one SQLite file; Postgres later | pi-durable SQLite storage |
 | Agent loop | Generation and tool tasks; submissions with `requestId` dedup; inbox queue while busy | pi-durable built-in tasks, pi-ai models |
 | Router | Dedups inbound events, batches rapid messages into one turn, ranks DMs over background events | gbot task feeding `submit()` |
-| Messaging | Channel adapters in and out; the agent's only user-facing tool is `send_user` | HTTP and WebSocket first; Slack and email later |
+| Messaging | Channel adapters in and out; the agent's only user-facing tool is `send_to_user` | HTTP and WebSocket first, then email and Telegram |
 | Scheduling | Cron routines and one-off reminders as sleeping tasks | `sleepUntil` tasks, cron parser |
 | Context manager | Stable, ordered prompt sections; long tool output offloaded to files; compaction while cache is warm | pi-durable sections and compaction |
 | Memory | Core profile in every prompt, dated logs, searchable notes, Markdown skills | `defineDoc` documents + files on the computer |
 | Tool gateway | Approval gates for irreversible actions, shell-command reviewer, secrets kept out of context | `defineTool`, `beforeTool` / `afterTool` hooks |
-| API | Create agents, send input, stream a conversation, approve drafts, inspect the task graph | Hono on Node 22 |
+| Computer manager | Boots, snapshots and restores the agent's Firecracker microVM; live view | Firecracker, `ExecutionEnv` |
+| API | Create the agent, send input, stream a conversation, approve drafts, inspect the task graph | Hono on Node 22 |
 
 ## Trajectory export (NeMo Gym rollouts)
 
@@ -69,10 +100,21 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
 
 ## Milestones
 
-1. **Scaffold:** pnpm workspace, three packages, CI with biome, typecheck and vitest. *(this commit)*
-2. **Agent on pi-durable:** one Harness per agent on SQLite, a CLI chat; an agent resumes after `kill -9` mid-turn.
-3. **Agent's computer:** Docker `ExecutionEnv`, coding tools against it, idle stop and restart.
-4. **Server:** Hono API, router feeding submissions, HTTP and WebSocket channel, cron routines as sleeping tasks.
-5. **Memory and context:** layered memory, compaction, file offload, approval gates, NeMo Gym rollout export.
-6. **Hardening:** Postgres storage, subagents, shell-command reviewer, telemetry, optional Firecracker computer.
+1. **Scaffold:** pnpm workspace, three packages, CI. *(merged in #1)*
+2. **Agent on pi-durable:** one Harness per server on SQLite, a CLI chat; the agent resumes after `kill -9` mid-turn.
+3. **Agent's computer on Firecracker:** microVM `ExecutionEnv` with boot, snapshot on idle and restore; coding tools
+   against it; live view.
+4. **Server and channels:** Hono API, router feeding submissions, HTTP and WebSocket, then email and Telegram; cron
+   routines as sleeping tasks.
+5. **Memory and context:** layered memory, compaction while warm, file offload, approval gates, NeMo Gym rollout
+   export.
+6. **Hardening:** Postgres storage, helpers as child conversations, shell-command auto-review, telemetry.
 7. **Evaluation:** eval runner, graders, simulated world; then the Gym agent endpoint and online evaluation.
+
+Every milestone updates the Programmer's Manual and the examples.
+
+## Open questions
+
+- Where will gbot run? Firecracker needs a Linux host with KVM; a Mac develops through a Linux VM or a remote host.
+- Email: which provider or protocol (IMAP and SMTP, Gmail API, or a service such as Postmark)?
+- Telegram: one bot per agent, with long polling or a webhook?

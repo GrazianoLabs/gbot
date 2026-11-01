@@ -3,5 +3,5 @@
 	"compilerOptions": {
 		"noEmit": true
 	},
-	"include": ["packages/*/src", "packages/*/test", "examples/*/src", "vitest.config.ts"]
+	"include": ["packages/*/src", "packages/*/test", "examples/*/src", "test", "vitest.config.ts"]
 }

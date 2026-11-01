@@ -6,15 +6,20 @@ of state is committed to storage before anything is shown, so a killed process p
 
 The system has three parts:
 
-- **Agent:** a TypeScript definition (model, instructions, tools, routines) written with `@gbot/sdk`.
-- **gbot server:** hosts each agent on its own pi-durable Harness and owns the database, context, memory, messaging,
+- **Agent:** a TypeScript definition (model, instructions, tools, durable tasks) written with `@gbot/sdk`.
+- **gbot server:** hosts one agent on a pi-durable Harness and owns the database, context, memory, messaging,
   scheduling and tool calls (`@gbot/server`).
-- **Agent's computer:** a sandbox the agent's tools reach through pi-durable's `ExecutionEnv` (`@gbot/computer`). It
-  holds no agent state, so it can be stopped when idle and rebuilt at any time.
+- **Agent's computer:** a sandbox the agent's tools reach through pi-durable's `ExecutionEnv` (`@gbot/computer`): a
+  Firecracker microVM (planned) or a local directory for development. It holds no agent state, so it can be stopped
+  when idle and rebuilt at any time.
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design and milestones.
+| Read | For |
+| --- | --- |
+| [Programmer's Manual](docs/PROGRAMMERS_MANUAL.md) | Building agents on gbot today |
+| [Examples](examples/README.md) | Runnable programs, tested in CI |
+| [Architecture](docs/ARCHITECTURE.md) | The design, decisions and milestones |
 
-> Status: milestone 1 (scaffold). The API will change.
+> Status: milestone 1 (scaffold) plus durable tasks. The API will change.
 
 ## Layout
 
@@ -23,7 +28,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design and milestones.
 | `packages/sdk` | `@gbot/sdk` | `defineAgent()`; compiles an agent to pi-durable agent choices and extensions |
 | `packages/computer` | `@gbot/computer` | Execution environments; `localComputer()` for development |
 | `packages/server` | `@gbot/server` | `AgentHost`: one agent on one Harness, with recovery on open |
-| `examples/hello-agent` | | Asks a durable agent one question |
+| `examples/` | | Runnable examples; see [examples/README.md](examples/README.md) |
 
 ## Getting started
 
@@ -31,7 +36,7 @@ Requires Node.js 22.19 or later and pnpm 10.
 
 ```bash
 pnpm install
-pnpm check          # biome, typecheck, tests
+pnpm check          # biome, typecheck, tests (including every example)
 pnpm hello          # faux model; set ANTHROPIC_API_KEY to use Claude
 ```
 
