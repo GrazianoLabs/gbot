@@ -1,0 +1,8 @@
+// An agent module for the gbot CLI: `gbot chat <this file>` hosts the default export.
+import { defineAgent } from "@gbot/sdk";
+
+export default defineAgent({
+	name: "chat",
+	model: { provider: "anthropic", modelId: "claude-opus-5-5" },
+	instructions: "You are a concise assistant running inside gbot. Answer in one or two sentences.",
+});

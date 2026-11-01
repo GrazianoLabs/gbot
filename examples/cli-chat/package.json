@@ -1,0 +1,14 @@
+{
+	"name": "@gbot/example-cli-chat",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"start": "node ../../packages/server/src/cli.ts chat src/agent.ts",
+		"start:faux": "node ../../packages/server/src/cli.ts chat src/agent.ts --faux"
+	},
+	"dependencies": {
+		"@gbot/sdk": "workspace:*",
+		"@gbot/server": "workspace:*"
+	}
+}

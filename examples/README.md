@@ -8,7 +8,9 @@ scripted model, so they run offline and in CI. With the key set, the model-backe
 | [hello-agent](hello-agent/src/main.ts) | Define an agent, persist it in SQLite, ask idempotently by request ID | `pnpm --filter @gbot/example-hello-agent start` |
 | [custom-tool](custom-tool/src/main.ts) | Give an agent its own tool; replay-safe tools | `pnpm --filter @gbot/example-custom-tool start` |
 | [durable-reminder](durable-reminder/src/main.ts) | A durable task that sleeps, survives a server restart, and wakes on time | `pnpm --filter @gbot/example-durable-reminder start` |
+| [crash-recovery](crash-recovery/src/main.ts) | Kill the server with SIGKILL mid-tool-call; a new server finishes the run | `pnpm --filter @gbot/example-crash-recovery start` |
+| [cli-chat](cli-chat/src/agent.ts) | An agent module for the `gbot chat` CLI | `pnpm --filter @gbot/example-cli-chat start` (or `start:faux` offline) |
 
-`test/examples.test.ts` runs every example in CI and checks its output, so an example that stops working fails the
+`test/examples.test.ts` runs every example in CI (cli-chat with `--faux`) and checks its output, so an example that stops working fails the
 build. When you add an example, add a row here, a case there, and a section in the
 [Programmer's Manual](../docs/PROGRAMMERS_MANUAL.md).

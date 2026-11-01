@@ -1,1 +1,1 @@
-export { AgentHost, type AgentHostOptions, type AskResult } from "./agent-host.ts";
+export { AgentHost, type AgentHostOptions, type AskResult, type PendingInput } from "./agent-host.ts";

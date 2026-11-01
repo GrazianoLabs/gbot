@@ -44,8 +44,9 @@ describe("AgentHost", () => {
 			models: second.models,
 		});
 		expect(reopened.root.id).toBe(rootId);
-		// The same request ID finds the stored answer; the model is not called again.
-		expect(await reopened.waitFor("q1")).toEqual({ status: "done", text: "Paris." });
+		// Asking again with the same request ID returns the stored answer; the model is not called again.
+		expect(await reopened.ask("Capital of France?", { requestId: "q1" })).toEqual({ status: "done", text: "Paris." });
+		expect(await reopened.pending()).toEqual([]);
 		expect(second.faux.state.callCount).toBe(0);
 		await reopened.close();
 	});

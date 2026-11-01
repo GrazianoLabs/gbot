@@ -13,8 +13,9 @@ summary. How to use what exists today is in the [Programmer's Manual](PROGRAMMER
 | --- | --- |
 | Language | TypeScript, using pi-durable directly |
 | Model providers | Anthropic only to start |
-| Channels | HTTP first, then email and Telegram |
+| Channels | HTTP first, then email (SendGrid: Mail Send API out, Inbound Parse webhook in) and Telegram (webhooks, secret-token header) |
 | Agent's computer | Firecracker microVMs from day one (Linux host with KVM) |
+| Host | `nucbox` on Marco's LAN (13th-gen Intel i7 with VT-x, `/dev/kvm`, 16 cores, 31 GB RAM): gbot server and microVM on one machine |
 | Tenancy | One agent per gbot server to start |
 | Docs | Programmer's Manual and runnable examples, updated with every change |
 
@@ -100,8 +101,9 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
 
 ## Milestones
 
-1. **Scaffold:** pnpm workspace, three packages, CI. *(merged in #1)*
-2. **Agent on pi-durable:** one Harness per server on SQLite, a CLI chat; the agent resumes after `kill -9` mid-turn.
+1. **Scaffold:** pnpm workspace, three packages, CI. *(merged in #1; manual and examples in #2)*
+2. **Agent on pi-durable:** one Harness per server on SQLite, the `gbot chat` CLI; the agent resumes after `kill -9`
+   mid-turn. *(this PR)*
 3. **Agent's computer on Firecracker:** microVM `ExecutionEnv` with boot, snapshot on idle and restore; coding tools
    against it; live view.
 4. **Server and channels:** Hono API, router feeding submissions, HTTP and WebSocket, then email and Telegram; cron
@@ -115,6 +117,6 @@ Every milestone updates the Programmer's Manual and the examples.
 
 ## Open questions
 
-- Where will gbot run? Firecracker needs a Linux host with KVM; a Mac develops through a Linux VM or a remote host.
-- Email: which provider or protocol (IMAP and SMTP, Gmail API, or a service such as Postmark)?
-- Telegram: one bot per agent, with long polling or a webhook?
+- nucbox is behind NAT, so Telegram and SendGrid webhooks need a public HTTPS tunnel to it (for example Cloudflare
+  Tunnel or Tailscale Funnel). Which one?
+- Which domain or subdomain receives the agent's email? Its MX record must point to SendGrid.
