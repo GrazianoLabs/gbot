@@ -315,15 +315,71 @@ failed model request with backoff, and the backoff is a stored sleep, so it surv
 Tools reach files and processes only through an execution environment, which `AgentHost.open({ env })` supplies per
 call.
 
-- **`localComputer({ root })`** (available): gives each conversation its own directory under `root` on the machine
-  gbot runs on. There is no isolation, so use it for development and tests only.
-- **Firecracker microVM** (**Planned**, milestone 3): one microVM per agent with files, a shell, and Chrome. It boots
-  when a tool needs it, is snapshotted and shut down when idle, and offers the user a live view. Firecracker needs a
-  Linux host with KVM. You can prepare and test that host now: see
-  [Setting up the Firecracker host](#setting-up-the-firecracker-host).
+- **`localComputer({ root })`**: gives each conversation its own directory under `root` on the machine gbot runs on.
+  There is no isolation, so use it for development and tests only.
+- **`firecrackerComputer({ stateDir })`**: gives the agent a Firecracker microVM of its own, on a Linux host with KVM
+  prepared as described in [Setting up the Firecracker host](#setting-up-the-firecracker-host).
 
 pi-durable's built-in `read`, `write`, `edit` and `bash` tools (the `CodingTools` extension) use this environment. Add
 `CodingTools` to the agent's `extensions` to give it a working computer.
+
+### The microVM computer
+
+```typescript
+import { CodingTools } from "@earendil-works/pi-durable/tools";
+import { firecrackerComputer } from "@gbot/computer";
+
+const computer = firecrackerComputer({ stateDir: "/var/lib/gbot/builder-vm", memMib: 1024 });
+const agent = defineAgent({ name: "builder", model, extensions: [CodingTools] });
+const host = await AgentHost.open({ agent, storage, models, env: computer });
+// ...
+await host.close();
+await computer.close(); // shuts the VM down
+```
+
+How it behaves:
+
+- **Boot on demand:** the VM boots at the first tool call, not when the host opens. `computer.start()` boots it
+  ahead of time. A boot takes a few seconds.
+- **Stop when idle:** after `idleTimeoutMs` with no request in flight (default 10 minutes; `0` keeps it running), the
+  computer shuts the guest down cleanly. The next tool call boots it again. `computer.stop()` does the same at once.
+- **Persistent disk:** the VM's disk is `stateDir/disk.ext4`, a sparse copy of the installed base image made at first
+  boot. Files survive shutdowns, idle stops and gbot restarts. Delete the file to start from a clean image, and after
+  `setup.sh install` rebuilds the base image with new keys, because the old disk still has the old ones.
+- **Restarts:** Firecracker runs in its own process group, so a gbot process that dies leaves the VM running. The next
+  computer on the same `stateDir` adopts that VM instead of booting a second one.
+- **Working directories:** each conversation works in `/root/conversations/<conversation id>` inside the guest. The
+  tools run as root there, which is safe because the guest is the sandbox.
+- **Logs:** `onLog` receives boots, adoptions and shutdowns. The guest's serial console goes to `stateDir/console.log`.
+
+Under the hood, tools reach the guest through [pi-env](https://www.npmjs.com/package/@earendil-works/pi-env) 1.4.0. It
+is pi's remote execution environment: a small daemon that the computer deploys into the guest over SSH, checking its
+SHA-256, and a `RemoteExecutionEnv` that behaves like pi-durable's `NodeExecutionEnv` running on that machine. SSH uses
+the key and the host key that `setup.sh install` generated, with strict host-key checking.
+
+Options of `firecrackerComputer()`:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `stateDir` | required | The VM's disk, config, console log and pid file |
+| `home` | `GBOT_FC_HOME`, else `~/.local/share/gbot/firecracker` | Where `setup.sh install` put Firecracker, the kernel, the base image and the keys |
+| `vcpus`, `memMib` | 2, 1024 | Guest size |
+| `idleTimeoutMs` | 600 000 | Stop the VM after this long without requests; 0 never |
+| `tap`, `hostIp`, `guestIp` | `gbot-tap0`, `172.16.0.1`, `172.16.0.2` | Must match `setup.sh network` |
+| `bootTimeoutMs` | 60 000 | How long to wait for the guest to answer SSH |
+| `name`, `onLog` | `gbot-vm`, none | The name used in logs; the log callback |
+
+`firecrackerHostProblem()` returns why this host cannot boot the VM right now, such as no install, no `/dev/kvm`, or
+no tap device, with the `setup.sh` step that fixes it. It returns `undefined` when the host is ready.
+
+`firecrackerComputer()` is `microvmComputer(firecrackerVm(options), options)`. `microvmComputer()` accepts any
+`MicroVm`, which is an object with `start()`, `stop()`, a `name` and a `workspace` directory. `testVm({ root })` is one
+that runs the same pi-env daemon on this machine with no isolation, so tests and examples run where there is no KVM.
+Example: [vm-computer](../examples/vm-computer/src/main.ts), which uses Firecracker with `GBOT_FC=1` on a prepared host
+and `testVm()` everywhere else.
+
+Not built yet: snapshot on idle, so that the VM resumes in milliseconds with its processes intact instead of booting
+again; Chrome and a desktop in the image; and the live view.
 
 ### Setting up the Firecracker host
 
@@ -411,6 +467,16 @@ marker from inside a faux model response or a tool, and the test kills it when t
 
 `test/examples.test.ts` runs every example with the faux model, so `pnpm test` also proves the examples work.
 
+To test tools that use the agent's computer, pass `microvmComputer(testVm({ root }))` as `env`. It is the same pi-env
+environment the Firecracker computer uses, so a test that passes on it exercises the same code path.
+[packages/computer/test/microvm.test.ts](../packages/computer/test/microvm.test.ts) also runs pi-durable's env
+conformance suite (`registerEnvConformance()`) against it. A real boot is tested only on a prepared host, and only when
+asked:
+
+```bash
+GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
+```
+
 ## 12. Durability rules
 
 1. Give every external input a `requestId` derived from its source, so retries never double-answer.
@@ -454,6 +520,13 @@ marker from inside a faux model response or a tool, and the test kills it when t
 | Export | Signature | Notes |
 | --- | --- | --- |
 | `localComputer` | `({ root }) => (target) => Promise<NodeExecutionEnv>` | One directory per conversation; no isolation |
+| `firecrackerComputer` | `(options) => MicrovmComputer` | The agent's Firecracker microVM; see section 10 |
+| `firecrackerHostProblem` | `({ home?, tap? }?) => Promise<string \| undefined>` | Why this host cannot boot the VM, or `undefined` |
+| `firecrackerVm` | `(options) => MicroVm` | The Firecracker machine on its own |
+| `microvmComputer` | `(vm, { idleTimeoutMs?, onLog? }?) => MicrovmComputer` | Boot on first use, stop when idle, one directory per conversation |
+| `MicrovmComputer` | `(target) => Promise<RemoteExecutionEnv>` plus `start()`, `stop()`, `close()`, `running`, `vm` | Pass it as `AgentHost.open({ env })` |
+| `testVm` | `({ root, name? }) => TestVm` | A `MicroVm` stand-in on this machine for tests; counts `starts` and `stops` |
+| `microvmConfig`, `guestMac` | | Firecracker's config file and the guest MAC, exported for tests |
 
 ## 14. Planned features
 
@@ -461,7 +534,7 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 
 | Feature | Milestone |
 | --- | --- |
-| Firecracker computer with snapshot on idle and live view | 3 |
+| Firecracker computer: snapshot on idle, Chrome and a desktop in the image, live view | 3 |
 | HTTP API, router, then email (SendGrid) and Telegram (webhooks) channels; cron routines | 4 |
 | Layered memory, compaction while the cache is warm, approval gates, NeMo Gym rollout export | 5 |
 | Postgres storage, helpers, shell-command auto-review, telemetry | 6 |

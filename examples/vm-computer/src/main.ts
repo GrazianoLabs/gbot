@@ -1,0 +1,72 @@
+// Give an agent a machine of its own. Its tools (pi-durable's read, write, edit and bash) run there through pi-env's
+// daemon; the machine boots at the first tool call and stops when idle, keeping its disk.
+//
+// With GBOT_FC=1 on a host prepared by infra/firecracker/setup.sh, the machine is a Firecracker microVM. Otherwise it is
+// testVm(): the same daemon and environment on this machine, with no isolation, so the example runs anywhere.
+// Uses Anthropic when ANTHROPIC_API_KEY is set, otherwise a faux model scripted to write a file and run a command.
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { MemoryStorage } from "@earendil-works/pi-durable";
+import { CodingTools } from "@earendil-works/pi-durable/tools";
+import { firecrackerComputer, firecrackerHostProblem, microvmComputer, testVm } from "@gbot/computer";
+import { defineAgent } from "@gbot/sdk";
+import { AgentHost } from "@gbot/server";
+
+const data = await mkdtemp(join(tmpdir(), "gbot-vm-computer-"));
+const log = (text: string) => process.stdout.write(`[computer] ${text}`);
+
+let computer: ReturnType<typeof microvmComputer>;
+if (process.env.GBOT_FC === "1") {
+	const problem = await firecrackerHostProblem();
+	if (problem !== undefined) throw new Error(`GBOT_FC=1, but ${problem}`);
+	computer = firecrackerComputer({ stateDir: join(data, "vm"), memMib: 512, onLog: log });
+	console.log("machine: Firecracker microVM");
+} else {
+	computer = microvmComputer(testVm({ root: join(data, "machine") }), { onLog: log });
+	console.log("machine: testVm (no Firecracker; set GBOT_FC=1 on a prepared host)");
+}
+
+const live = Boolean(process.env.ANTHROPIC_API_KEY);
+const models = createModels();
+if (live) {
+	models.setProvider(anthropicProvider());
+} else {
+	const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+	faux.setResponses([
+		fauxAssistantMessage(fauxToolCall("write", { path: "hello.txt", content: "hello from the agent's computer\n" }), {
+			stopReason: "toolUse",
+		}),
+		fauxAssistantMessage(fauxToolCall("bash", { command: "cat hello.txt && uname -s && pwd" }), {
+			stopReason: "toolUse",
+		}),
+		(context) => {
+			const result = context.messages.findLast((message) => message.role === "toolResult");
+			const text = result?.content.map((block) => (block.type === "text" ? block.text : "")).join("");
+			return fauxAssistantMessage(`The computer printed:\n${text?.trim()}`);
+		},
+	]);
+	models.setProvider(faux.provider);
+}
+
+const agent = defineAgent({
+	name: "builder",
+	model: live ? { provider: "anthropic", modelId: "claude-opus-5-5" } : { provider: "faux", modelId: "faux-1" },
+	instructions:
+		"You have a Linux computer. Write hello.txt containing a greeting, then run `cat hello.txt && uname -s && pwd` " +
+		"and report its output.",
+	extensions: [CodingTools],
+});
+
+const host = await AgentHost.open({ agent, storage: new MemoryStorage(), models, env: computer });
+try {
+	const result = await host.ask("Show me that your computer works.");
+	console.log(result.status === "done" ? result.text : `Unanswered: ${result.reason}`);
+} finally {
+	await host.close();
+	await computer.close();
+	await rm(data, { recursive: true, force: true });
+}

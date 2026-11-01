@@ -64,7 +64,7 @@ From the lecture transcript, details the server must get right:
 | Context manager | Stable, ordered prompt sections; long tool output offloaded to files; compaction while cache is warm | pi-durable sections and compaction |
 | Memory | Core profile in every prompt, dated logs, searchable notes, Markdown skills | `defineDoc` documents + files on the computer |
 | Tool gateway | Approval gates for irreversible actions, shell-command reviewer, secrets kept out of context | `defineTool`, `beforeTool` / `afterTool` hooks |
-| Computer manager | Boots, snapshots and restores the agent's Firecracker microVM; live view | Firecracker, `ExecutionEnv` |
+| Computer manager | Boots, snapshots and restores the agent's Firecracker microVM; live view | Firecracker, pi-env `RemoteExecutionEnv` over SSH |
 | API | Create the agent, send input, stream a conversation, approve drafts, inspect the task graph | Hono on Node 22 |
 
 ## Trajectory export (NeMo Gym rollouts)
@@ -105,8 +105,12 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
 2. **Agent on pi-durable:** one Harness per server on SQLite, the `gbot chat` CLI; the agent resumes after `kill -9`
    mid-turn. *(merged in #3)*
 3. **Agent's computer on Firecracker:** microVM `ExecutionEnv` with boot, snapshot on idle and restore; coding tools
-   against it; live view. First step: `infra/firecracker/setup.sh` installs pinned Firecracker, kernel and rootfs on
-   nucbox and boots a test VM over a NAT'd tap device. *(#4)*
+   against it; live view.
+   - Host setup: `infra/firecracker/setup.sh` installs pinned Firecracker, kernel and rootfs on nucbox and boots a test
+     VM over a NAT'd tap device. *(#4)*
+   - `firecrackerComputer()`: the VM boots at the first tool call and stops when idle, keeps a persistent disk, and is
+     adopted after a gbot restart. Tools reach it through pi-env's daemon over SSH. *(this PR)*
+   - Next: snapshot on idle and restore, Chrome and a desktop in the image, live view.
 4. **Server and channels:** Hono API, router feeding submissions, HTTP and WebSocket, then email and Telegram; cron
    routines as sleeping tasks.
 5. **Memory and context:** layered memory, compaction while warm, file offload, approval gates, NeMo Gym rollout
