@@ -17,5 +17,6 @@ User guide: `docs/PROGRAMMERS_MANUAL.md`.
   `main`, which is ahead of the release (for example, the release uses `typebox` for tool schemas, not `pi-schema`).
 - Source runs directly under Node 22 type stripping. Import local files with `.ts` extensions. There is no build step.
 - One process owns a storage. One gbot server hosts one agent.
-- Decisions so far: Anthropic models only; channels are HTTP, then email and Telegram; the agent's computer is a
-  Firecracker microVM (needs Linux with KVM).
+- Decisions so far: Anthropic models only; channels are HTTP, then email (SendGrid) and Telegram (webhooks); the
+  agent's computer is a Firecracker microVM (needs Linux with KVM). The Firecracker host is `nucbox`, a machine on
+  Marco's LAN.

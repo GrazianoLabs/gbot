@@ -8,6 +8,7 @@ import {
 	type HarnessOptions,
 	type SettledTask,
 	type Storage,
+	type SubmissionId,
 	type Task,
 	type TaskId,
 } from "@earendil-works/pi-durable";
@@ -26,6 +27,12 @@ export interface AgentHostOptions {
 export type AskResult =
 	| { readonly status: "done"; readonly text: string }
 	| { readonly status: "unanswered"; readonly reason: string };
+
+/** An input that was admitted but not yet answered, for example because the process that admitted it was killed. */
+export interface PendingInput {
+	readonly submissionId: SubmissionId;
+	readonly requestId?: string;
+}
 
 /**
  * One agent on one pi-durable Harness. Opening it recovers whatever a previous process left unfinished, so a run cut
@@ -70,10 +77,21 @@ export class AgentHost {
 		return this.result(settled, context);
 	}
 
-	/** Wait for a submission admitted earlier, for example by a process that crashed before it was answered. */
-	async waitFor(requestId: string, context: Context = BACKGROUND_CONTEXT): Promise<AskResult> {
-		// Submitting again with the same request ID returns the existing submission; the content is ignored.
-		const submission = await this.root.submit({ type: "input", content: "", requestId }, context);
+	/**
+	 * Inputs to the root conversation that were admitted but not answered yet, oldest first. After a crash, these are the
+	 * runs the new process is finishing; wait for each with `waitForSubmission()`.
+	 */
+	async pending(context: Context = BACKGROUND_CONTEXT): Promise<PendingInput[]> {
+		const inspection = await this.harness.inspect(context);
+		return inspection.submissions
+			.filter((record) => record.type === "input" && record.conversationId === this.root.id)
+			.map((record) => ({ submissionId: record.id, requestId: record.requestId }));
+	}
+
+	/** Wait for an input admitted earlier, including one admitted by a process that has since died. */
+	async waitForSubmission(id: SubmissionId, context: Context = BACKGROUND_CONTEXT): Promise<AskResult> {
+		const submission = await this.harness.submission(id, context);
+		if (submission === undefined) return { status: "unanswered", reason: "not_found" };
 		return this.result(await submission.wait(context), context);
 	}
 

@@ -12,14 +12,15 @@ Every change to a public API updates this manual and the [examples](../examples/
 3. [Concepts](#3-concepts)
 4. [Defining an agent](#4-defining-an-agent)
 5. [Hosting an agent](#5-hosting-an-agent)
-6. [Tools](#6-tools)
-7. [Durable tasks](#7-durable-tasks)
-8. [Models](#8-models)
-9. [The agent's computer](#9-the-agents-computer)
-10. [Testing agents](#10-testing-agents)
-11. [Durability rules](#11-durability-rules)
-12. [API reference](#12-api-reference)
-13. [Planned features](#13-planned-features)
+6. [The gbot CLI](#6-the-gbot-cli)
+7. [Tools](#7-tools)
+8. [Durable tasks](#8-durable-tasks)
+9. [Models](#9-models)
+10. [The agent's computer](#10-the-agents-computer)
+11. [Testing agents](#11-testing-agents)
+12. [Durability rules](#12-durability-rules)
+13. [API reference](#13-api-reference)
+14. [Planned features](#14-planned-features)
 
 ## 1. What gbot is
 
@@ -50,6 +51,7 @@ Run an example:
 ```bash
 pnpm --filter @gbot/example-hello-agent start
 ANTHROPIC_API_KEY=sk-... pnpm --filter @gbot/example-hello-agent start   # with Claude
+pnpm gbot chat examples/cli-chat/src/agent.ts --faux                      # chat in the terminal (section 6)
 ```
 
 Packages are TypeScript sources run directly by Node's type stripping; there is no build step yet. Import local files
@@ -94,8 +96,8 @@ export const assistant = defineAgent({
 	name: "assistant",
 	model: { provider: "anthropic", modelId: "claude-opus-5-5" },
 	instructions: "You are a concise background assistant.",
-	tools: [add],          // section 6
-	tasks: [Reminder],     // section 7
+	tools: [add],          // section 7
+	tasks: [Reminder],     // section 8
 });
 ```
 
@@ -150,13 +152,68 @@ await host.close();
 again with the same ID, even after a restart, returns the same submission instead of a second run. Give every input
 that comes from outside (an HTTP request, an email, a Telegram update) a request ID derived from its source ID.
 
-`waitFor(requestId)` waits for an input admitted earlier, for example by a process that crashed before the answer
-arrived. Only call it with a request ID you know was submitted: an unknown ID is submitted as a new, empty input.
-
 One process owns a storage at a time. pi-durable does no cross-process locking, so never open the same SQLite file from
 two servers.
 
-## 6. Tools
+### After a crash
+
+If the server process is killed in the middle of a run, nothing committed is lost: the input, every model response and
+every tool call were committed as they happened. (SQLite storage survives process crashes; on a power failure the
+newest commit can be lost.) The next `AgentHost.open()` on the same storage continues the run from the last
+commit:
+
+- **Killed during a model call:** the call is made again.
+- **Killed during a tool call:** a `replay: "safe"` tool runs again; any other tool returns an `interrupted` error result
+  to the model, which decides what to do (section 7).
+- **Killed between steps:** the next step runs.
+
+The caller that was waiting died with the old process, so the new one picks up the answers:
+
+```typescript
+const host = await AgentHost.open({ agent, storage: await openNodeSqliteStorage(path), models });
+for (const input of await host.pending()) {
+	const result = await host.waitForSubmission(input.submissionId);
+	await reply(input.requestId, result); // for example, send it back on the channel the input came from
+}
+```
+
+`pending()` lists the root conversation's inputs that were admitted but not answered, oldest first, with their
+`requestId`. `waitForSubmission(id)` waits for one of them.
+
+Example: [crash-recovery](../examples/crash-recovery/src/main.ts) kills a server with SIGKILL in the middle of a tool
+call and starts a second one that finishes the run. The tests in
+[packages/server/test/crash-recovery.test.ts](../packages/server/test/crash-recovery.test.ts) do the same for a kill
+during the model call.
+
+## 6. The gbot CLI
+
+`gbot chat` hosts an agent module and talks to it on the terminal:
+
+```bash
+pnpm gbot chat examples/cli-chat/src/agent.ts            # Claude; needs ANTHROPIC_API_KEY
+pnpm gbot chat examples/cli-chat/src/agent.ts --faux     # offline echo model
+pnpm gbot chat path/to/agent.ts --data /var/lib/gbot     # storage directory (default .data)
+```
+
+The module exports an agent made with `defineAgent()`, as its default export or as `agent`:
+
+```typescript
+import { defineAgent } from "@gbot/sdk";
+
+export default defineAgent({
+	name: "chat",
+	model: { provider: "anthropic", modelId: "claude-opus-5-5" },
+	instructions: "You are a concise assistant running inside gbot.",
+});
+```
+
+The CLI stores the agent in `<data>/<name>.sqlite` and gives it a local computer in `<data>/computer`. On start it first
+finishes and prints any input a previous run accepted but never answered, marked `agent (resumed)`. Each line you type
+is one input with its own request ID; Ctrl-D quits. Input can be piped: `printf 'hi\n' | pnpm gbot chat agent.ts`.
+
+Example: [cli-chat](../examples/cli-chat/src/agent.ts).
+
+## 7. Tools
 
 A tool is a function the model can call. Parameters are a JSON Schema built with `typebox`:
 
@@ -188,7 +245,7 @@ mid-turn invalidates the cache.
 
 Example: [custom-tool](../examples/custom-tool/src/main.ts).
 
-## 7. Durable tasks
+## 8. Durable tasks
 
 A task is work that must finish even across restarts: a reminder, a routine, a long export. It is a state machine of
 phases. Each phase ends by committing what happens next.
@@ -237,7 +294,7 @@ Rules:
 Example: [durable-reminder](../examples/durable-reminder/src/main.ts) schedules a reminder, stops the server, and a
 second server delivers it on time.
 
-## 8. Models
+## 9. Models
 
 gbot reaches models through pi-ai. Anthropic is the supported provider:
 
@@ -252,7 +309,7 @@ models.setProvider(anthropicProvider()); // reads ANTHROPIC_API_KEY
 The agent's `model` field picks the model: `{ provider: "anthropic", modelId: "claude-opus-5-5" }`. pi-durable retries a
 failed model request with backoff, and the backoff is a stored sleep, so it survives restarts too.
 
-## 9. The agent's computer
+## 10. The agent's computer
 
 Tools reach files and processes only through an execution environment, which `AgentHost.open({ env })` supplies per
 call.
@@ -266,7 +323,7 @@ call.
 pi-durable's built-in `read`, `write`, `edit` and `bash` tools (the `CodingTools` extension) use this environment. Add
 `CodingTools` to the agent's `extensions` to give it a working computer.
 
-## 10. Testing agents
+## 11. Testing agents
 
 Use pi-ai's faux provider to script the model, and `MemoryStorage` or a temporary SQLite file for storage:
 
@@ -288,11 +345,14 @@ Point the agent at `{ provider: "faux", modelId: "faux-1" }`. `faux.state.callCo
 were made, which is how the tests check that a restart reused a stored answer.
 
 To test durability, close the host and open a new one on the same SQLite file, as
-[packages/server/test/agent-host.test.ts](../packages/server/test/agent-host.test.ts) does.
+[packages/server/test/agent-host.test.ts](../packages/server/test/agent-host.test.ts) does. To test a real crash, run
+the agent in a child process, SIGKILL it at a known point, and reopen the storage in the test, as
+[packages/server/test/crash-recovery.test.ts](../packages/server/test/crash-recovery.test.ts) does: the child prints a
+marker from inside a faux model response or a tool, and the test kills it when the marker appears.
 
 `test/examples.test.ts` runs every example with the faux model, so `pnpm test` also proves the examples work.
 
-## 11. Durability rules
+## 12. Durability rules
 
 1. Give every external input a `requestId` derived from its source, so retries never double-answer.
 2. Treat any code that runs inside a phase or tool as code that may run twice; make side effects idempotent or mark the
@@ -301,7 +361,7 @@ To test durability, close the host and open a new one on the same SQLite file, a
 4. Keep task and tool names stable; version and migrate tasks when their stored shape changes.
 5. One server owns one storage.
 
-## 12. API reference
+## 13. API reference
 
 ### `@gbot/sdk`
 
@@ -320,12 +380,15 @@ To test durability, close the host and open a new one on the same SQLite file, a
 | `AgentHost.open` | `(options: AgentHostOptions, context?) => Promise<AgentHost>` | Section 5 |
 | `AgentHostOptions` | `{ agent, storage, models, env?, onReport? }` | `onReport` receives pi-durable failure reports |
 | `host.ask` | `(text, { requestId? }?, context?) => Promise<AskResult>` | Idempotent by `requestId` |
-| `host.waitFor` | `(requestId, context?) => Promise<AskResult>` | For an input submitted earlier |
+| `host.pending` | `(context?) => Promise<PendingInput[]>` | Unanswered inputs, for example after a crash (section 5) |
+| `host.waitForSubmission` | `(submissionId, context?) => Promise<AskResult>` | Waits for a pending input; `not_found` if unknown |
 | `host.startTask` | `(task, input, context?) => Promise<TaskId>` | Task must be in the agent's `tasks` |
 | `host.waitForTask` | `(id, context?) => Promise<SettledTask>` | Works across restarts |
 | `host.close` | `(context?) => Promise<void>` | Stops scheduling; unfinished work resumes on the next open |
 | `host.harness`, `host.root` | pi-durable `Harness` and root `Conversation` | Full pi-durable API |
 | `AskResult` | `{ status: "done", text } \| { status: "unanswered", reason }` | |
+| `PendingInput` | `{ submissionId, requestId? }` | |
+| CLI | `node packages/server/src/cli.ts chat <agent-module> [--data <dir>] [--faux]` | Section 6; `pnpm gbot` from the repo root |
 
 ### `@gbot/computer`
 
@@ -333,15 +396,14 @@ To test durability, close the host and open a new one on the same SQLite file, a
 | --- | --- | --- |
 | `localComputer` | `({ root }) => (target) => Promise<NodeExecutionEnv>` | One directory per conversation; no isolation |
 
-## 13. Planned features
+## 14. Planned features
 
 These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented here as they land.
 
 | Feature | Milestone |
 | --- | --- |
-| CLI chat; agent resumes after `kill -9` mid-turn | 2 |
 | Firecracker computer with snapshot on idle and live view | 3 |
-| HTTP API, router, then email and Telegram channels; cron routines | 4 |
+| HTTP API, router, then email (SendGrid) and Telegram (webhooks) channels; cron routines | 4 |
 | Layered memory, compaction while the cache is warm, approval gates, NeMo Gym rollout export | 5 |
 | Postgres storage, helpers, shell-command auto-review, telemetry | 6 |
 | Eval runner, graders, simulated world | 7 |
