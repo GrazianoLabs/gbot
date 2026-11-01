@@ -1,0 +1,16 @@
+{
+	"name": "@gbot/sdk",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"description": "Define gbot agents: model, instructions, tools, and routines, compiled to pi-durable agent choices",
+	"exports": {
+		".": "./src/index.ts"
+	},
+	"dependencies": {
+		"@earendil-works/pi-durable": "1.4.0"
+	},
+	"devDependencies": {
+		"typebox": "1.3.27"
+	}
+}
