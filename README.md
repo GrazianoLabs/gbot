@@ -19,7 +19,8 @@ The system has three parts:
 | [Examples](examples/README.md) | Runnable programs, tested in CI |
 | [Architecture](docs/ARCHITECTURE.md) | The design, decisions and milestones |
 
-> Status: milestone 1 (scaffold) plus durable tasks. The API will change.
+> Status: milestones 1 and 2 (scaffold, durable tasks, crash recovery, `gbot chat`), plus the Firecracker host setup
+> script that starts milestone 3. The API will change.
 
 ## Layout
 
@@ -29,6 +30,7 @@ The system has three parts:
 | `packages/computer` | `@gbot/computer` | Execution environments; `localComputer()` for development |
 | `packages/server` | `@gbot/server` | `AgentHost`: one agent on one Harness, with recovery on open |
 | `examples/` | | Runnable examples; see [examples/README.md](examples/README.md) |
+| `infra/firecracker` | | `setup.sh` prepares a KVM host to run the agent's microVMs |
 
 ## Getting started
 

@@ -51,6 +51,12 @@ describe("examples", () => {
 		expect(out).toContain("2 + 3 = 5");
 	});
 
+	it("the CLI prints usage for --help", async () => {
+		const out = await cli("cli-chat", ["--help"], "");
+		expect(out).toContain("usage: gbot chat <agent-module>");
+		expect(out).toContain("--faux");
+	});
+
 	it("cli-chat answers each line on stdin", async () => {
 		const data = await mkdtemp(join(tmpdir(), "gbot-cli-"));
 		try {

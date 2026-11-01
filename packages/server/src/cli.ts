@@ -20,14 +20,26 @@ import { localComputer } from "@gbot/computer";
 import { type AgentDefinition, defineAgent } from "@gbot/sdk";
 import { AgentHost, type AskResult } from "./agent-host.ts";
 
-const USAGE = "usage: gbot chat <agent-module> [--data <dir>] [--faux]";
+const USAGE = `usage: gbot chat <agent-module> [--data <dir>] [--faux]
+
+  chat <agent-module>  host the agent the module exports (default export or \`agent\`) and talk to it on stdin
+  --data <dir>         storage directory; the agent lives in <dir>/<name>.sqlite (default .data)
+  --faux               offline echo model instead of Claude; otherwise ANTHROPIC_API_KEY must be set
+  -h, --help           show this text`;
 
 async function main(argv: string[]): Promise<number> {
-	const { values, positionals } = parseArgs({
-		args: argv,
-		allowPositionals: true,
-		options: { data: { type: "string", default: ".data" }, faux: { type: "boolean", default: false } },
-	});
+	let parsed: ReturnType<typeof parseCli>;
+	try {
+		parsed = parseCli(argv);
+	} catch (error) {
+		console.error(`gbot: ${(error as Error).message}\n${USAGE}`);
+		return 2;
+	}
+	const { values, positionals } = parsed;
+	if (values.help || positionals[0] === "help") {
+		console.log(USAGE);
+		return 0;
+	}
 	const [command, modulePath] = positionals;
 	if (command !== "chat" || modulePath === undefined) {
 		console.error(USAGE);
@@ -83,6 +95,18 @@ async function main(argv: string[]): Promise<number> {
 		await host.close();
 	}
 	return 0;
+}
+
+function parseCli(argv: string[]) {
+	return parseArgs({
+		args: argv,
+		allowPositionals: true,
+		options: {
+			data: { type: "string", default: ".data" },
+			faux: { type: "boolean", default: false },
+			help: { type: "boolean", short: "h", default: false },
+		},
+	});
 }
 
 async function loadAgent(modulePath: string): Promise<AgentDefinition> {

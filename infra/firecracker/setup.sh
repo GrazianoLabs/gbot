@@ -1,0 +1,493 @@
+#!/usr/bin/env bash
+# Prepare a Linux host with KVM (nucbox) to run gbot's Firecracker microVMs, then boot one to prove it works.
+# Run it as your normal user; it calls sudo only for the network step. See docs/PROGRAMMERS_MANUAL.md, section 10.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source-path=SCRIPTDIR source=versions.env
+. "$HERE/versions.env"
+
+FC_HOME="${GBOT_FC_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/gbot/firecracker}"
+KVM_DEVICE="${GBOT_FC_KVM_DEVICE:-/dev/kvm}"
+TAP="${GBOT_FC_TAP:-gbot-tap0}"
+HOST_IP="${GBOT_FC_HOST_IP:-172.16.0.1}"
+GUEST_IP="${GBOT_FC_GUEST_IP:-172.16.0.2}"
+ROOTFS_SIZE="${GBOT_FC_ROOTFS_SIZE:-4G}"
+DNS="${GBOT_FC_DNS:-1.1.1.1 8.8.8.8}"
+VCPUS="${GBOT_FC_VCPUS:-2}"
+MEM_MIB="${GBOT_FC_MEM_MIB:-1024}"
+
+S3="https://s3.amazonaws.com/spec.ccfc.min"
+RELEASES="https://github.com/firecracker-microvm/firecracker/releases/download"
+SELF="$HERE/$(basename "${BASH_SOURCE[0]}")"
+KEY="$FC_HOME/keys/id_ed25519"
+KNOWN_HOSTS="$FC_HOME/keys/known_hosts"
+
+usage() {
+	cat <<EOF
+Usage: $0 [command]
+
+Commands (default: all):
+  all           check, install, network, then smoke
+  check         report whether this host can run Firecracker; changes nothing
+  install       download Firecracker $FIRECRACKER_VERSION, the jailer, guest kernel and rootfs into GBOT_FC_HOME,
+                verify each SHA-256, and build the guest disk image with an SSH key (no sudo needed with fakeroot)
+  network       create tap device $TAP owned by $(id -un), turn on IPv4 forwarding, add NAT rules (uses sudo)
+  network-down  undo what 'network' did
+  smoke         boot one microVM, run a command in it over SSH, and shut it down
+  help          show this text
+
+Environment:
+  GBOT_FC_HOME         where everything is installed (now: $FC_HOME)
+  GBOT_FC_TAP          tap device name (default gbot-tap0)
+  GBOT_FC_HOST_IP      host side of the guest link, a /30 (default 172.16.0.1)
+  GBOT_FC_GUEST_IP     guest address in the same /30 (default 172.16.0.2)
+  GBOT_FC_HOST_IFACE   interface to NAT out of (default: the one with the default route)
+  GBOT_FC_ROOTFS_SIZE  guest disk size, sparse (default 4G)
+  GBOT_FC_DNS          nameservers written into the guest (default "1.1.1.1 8.8.8.8")
+  GBOT_FC_VCPUS        vCPUs for the smoke-test VM (default 2)
+  GBOT_FC_MEM_MIB      memory for the smoke-test VM in MiB (default 1024)
+EOF
+}
+
+step() { printf '\n==> %s\n' "$*"; }
+ok() { printf '  ok    %s\n' "$*"; }
+bad() { printf '  FAIL  %s\n' "$*"; }
+note() { printf '  %s\n' "$*"; }
+die() {
+	printf 'error: %s\n' "$*" >&2
+	exit 1
+}
+have() { command -v "$1" >/dev/null 2>&1; }
+is_root() { [ "$(id -u)" -eq 0 ]; }
+as_root() {
+	if is_root; then "$@"; else sudo -- "$@"; fi
+}
+
+# Debian and Ubuntu package for each command the script uses.
+package_for() {
+	case "$1" in
+	unsquashfs) echo squashfs-tools ;;
+	mkfs.ext4) echo e2fsprogs ;;
+	ssh | ssh-keygen) echo openssh-client ;;
+	ip) echo iproute2 ;;
+	sha256sum) echo coreutils ;;
+	*) echo "$1" ;;
+	esac
+}
+
+need() {
+	local missing=() tool
+	for tool in "$@"; do have "$tool" || missing+=("$tool"); done
+	[ "${#missing[@]}" -eq 0 ] && return 0
+	local packages=() m
+	for m in "${missing[@]}"; do packages+=("$(package_for "$m")"); done
+	die "missing ${missing[*]}; install with: sudo apt install ${packages[*]}"
+}
+
+require_host() {
+	if [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ]; then die "needs Linux on x86_64 (found $(uname -sm))"; fi
+	if is_root && [ -n "${SUDO_USER:-}" ]; then
+		die "run this as your normal user, not with sudo; it calls sudo itself where it must"
+	fi
+}
+
+ip_valid() { [[ $1 =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; }
+ip_to_int() {
+	local a b c d
+	IFS=. read -r a b c d <<<"$1"
+	echo $(((a << 24) | (b << 16) | (c << 8) | d))
+}
+int_to_ip() { echo "$((($1 >> 24) & 255)).$((($1 >> 16) & 255)).$((($1 >> 8) & 255)).$(($1 & 255))"; }
+# The guest's MAC encodes its IP, which is what the image's fcnet service expects (06:00 + four address bytes).
+mac_for() {
+	local a b c d
+	IFS=. read -r a b c d <<<"$1"
+	printf '06:00:%02x:%02x:%02x:%02x' "$a" "$b" "$c" "$d"
+}
+subnet() { int_to_ip $(($(ip_to_int "$HOST_IP") & 0xFFFFFFFC)); }
+check_addresses() {
+	ip_valid "$HOST_IP" || die "GBOT_FC_HOST_IP is not an IPv4 address: $HOST_IP"
+	ip_valid "$GUEST_IP" || die "GBOT_FC_GUEST_IP is not an IPv4 address: $GUEST_IP"
+	local host guest
+	host=$(ip_to_int "$HOST_IP")
+	guest=$(ip_to_int "$GUEST_IP")
+	if [ $((host & 0xFFFFFFFC)) -ne $((guest & 0xFFFFFFFC)) ] || [ "$host" -eq "$guest" ]; then
+		die "GBOT_FC_HOST_IP ($HOST_IP) and GBOT_FC_GUEST_IP ($GUEST_IP) must be two addresses in one /30"
+	fi
+}
+
+tap_owner() { cat "/sys/class/net/$TAP/owner" 2>/dev/null || echo none; }
+default_iface() { ip -4 route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}'; }
+
+sha256_of() { sha256sum "$1" | cut -d' ' -f1; }
+
+# fetch URL DEST SHA256: download once, verify, and keep the verified file.
+fetch() {
+	local url=$1 dest=$2 sum=$3 progress=-sS
+	if [ -f "$dest" ] && [ "$(sha256_of "$dest")" = "$sum" ]; then
+		ok "$(basename "$dest") (already downloaded, SHA-256 matches)"
+		return
+	fi
+	[ -t 2 ] && progress=--progress-bar
+	curl -fL --retry 3 "$progress" -o "$dest.part" "$url"
+	if [ "$(sha256_of "$dest.part")" != "$sum" ]; then
+		rm -f "$dest.part"
+		die "SHA-256 mismatch for $url (expected $sum)"
+	fi
+	mv "$dest.part" "$dest"
+	ok "$(basename "$dest") (SHA-256 matches)"
+}
+
+cmd_check() {
+	step "Checking whether this host can run Firecracker"
+	local failed=0 user
+	user=$(id -un)
+	if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
+		ok "Linux on x86_64"
+	else
+		bad "needs Linux on x86_64 (found $(uname -sm))"
+		failed=1
+	fi
+	if grep -qwE 'vmx|svm' /proc/cpuinfo 2>/dev/null; then
+		ok "CPU reports hardware virtualization (vmx or svm)"
+	else
+		bad "the CPU does not report vmx or svm; turn on VT-x or AMD-V in the firmware"
+		failed=1
+	fi
+	if [ ! -e "$KVM_DEVICE" ]; then
+		bad "$KVM_DEVICE not found; load kvm_intel or kvm_amd (on a cloud VM, use one with nested virtualization)"
+		failed=1
+	elif [ -r "$KVM_DEVICE" ] && [ -w "$KVM_DEVICE" ]; then
+		ok "$KVM_DEVICE is readable and writable by $user"
+	else
+		bad "$user cannot open $KVM_DEVICE read-write; run: sudo usermod -aG kvm $user (then log in again)"
+		failed=1
+	fi
+	if [ -r /dev/net/tun ] && [ -w /dev/net/tun ]; then
+		ok "/dev/net/tun is usable by $user"
+	else
+		bad "$user cannot open /dev/net/tun read-write, which the microVM's network needs; load the tun module"
+		failed=1
+	fi
+
+	local tools=(curl tar sha256sum unsquashfs mkfs.ext4 ssh ssh-keygen ip iptables) missing=() packages=() t
+	for t in "${tools[@]}"; do have "$t" || missing+=("$t"); done
+	if [ "${#missing[@]}" -eq 0 ]; then
+		ok "tools: ${tools[*]}"
+	else
+		for t in "${missing[@]}"; do packages+=("$(package_for "$t")"); done
+		bad "missing ${missing[*]}; install with: sudo apt install ${packages[*]}"
+		failed=1
+	fi
+	if is_root || have fakeroot; then
+		ok "can build the guest image without sudo"
+	elif have sudo; then
+		note "note  install fakeroot to build the guest image without sudo (sudo apt install fakeroot)"
+	else
+		bad "building the guest image needs root, fakeroot or sudo"
+		failed=1
+	fi
+
+	local dir=$FC_HOME avail_kib
+	while [ ! -d "$dir" ]; do dir=$(dirname "$dir"); done
+	avail_kib=$(df -Pk "$dir" | awk 'NR == 2 {print $4}')
+	if [ "$avail_kib" -ge $((2 * 1024 * 1024)) ]; then
+		ok "$((avail_kib / 1024 / 1024)) GiB free for $FC_HOME"
+	else
+		bad "only $((avail_kib / 1024)) MiB free at $dir; the install needs about 2 GiB"
+		failed=1
+	fi
+
+	if [ "$failed" -eq 0 ]; then
+		note "This host is ready."
+	else
+		note "Fix the failures above, then run '$0 check' again."
+	fi
+	return "$failed"
+}
+
+cmd_install() {
+	require_host
+	need curl tar sha256sum unsquashfs mkfs.ext4 ssh-keygen
+	mkdir -p "$FC_HOME/bin" "$FC_HOME/kernels" "$FC_HOME/images" "$FC_HOME/keys" "$FC_HOME/downloads"
+
+	step "Firecracker $FIRECRACKER_VERSION and jailer"
+	local tgz="firecracker-$FIRECRACKER_VERSION-x86_64.tgz"
+	fetch "$RELEASES/$FIRECRACKER_VERSION/$tgz" "$FC_HOME/downloads/$tgz" "$FIRECRACKER_TGZ_SHA256"
+	local unpack
+	unpack=$(mktemp -d)
+	tar -xzf "$FC_HOME/downloads/$tgz" -C "$unpack"
+	local release="$unpack/release-$FIRECRACKER_VERSION-x86_64"
+	install -m 0755 "$release/firecracker-$FIRECRACKER_VERSION-x86_64" "$FC_HOME/bin/firecracker"
+	install -m 0755 "$release/jailer-$FIRECRACKER_VERSION-x86_64" "$FC_HOME/bin/jailer"
+	rm -rf "$unpack"
+	ok "$("$FC_HOME/bin/firecracker" --version | head -n 1) in $FC_HOME/bin"
+
+	step "Guest kernel $GUEST_KERNEL"
+	fetch "$S3/$FC_CI_ARTIFACTS/x86_64/$GUEST_KERNEL" "$FC_HOME/kernels/$GUEST_KERNEL" "$GUEST_KERNEL_SHA256"
+	ln -sfn "kernels/$GUEST_KERNEL" "$FC_HOME/vmlinux"
+
+	step "SSH key for the guest"
+	if [ -f "$KEY" ]; then
+		ok "$KEY (kept)"
+	else
+		ssh-keygen -q -t ed25519 -N '' -C "gbot-firecracker@$(hostname)" -f "$KEY"
+		ok "$KEY (new)"
+	fi
+
+	step "Guest root filesystem from $GUEST_ROOTFS"
+	local squashfs="$FC_HOME/downloads/$GUEST_ROOTFS"
+	fetch "$S3/$FC_CI_ARTIFACTS/x86_64/$GUEST_ROOTFS" "$squashfs" "$GUEST_ROOTFS_SHA256"
+	local image="$FC_HOME/images/${GUEST_ROOTFS%.squashfs}.ext4" stamp
+	stamp="$GUEST_ROOTFS_SHA256 $(ssh-keygen -lf "$KEY.pub" | awk '{print $2}') $ROOTFS_SIZE $DNS"
+	if [ -f "$image" ] && [ -f "$KNOWN_HOSTS" ] && [ "$(cat "$image.stamp" 2>/dev/null)" = "$stamp" ]; then
+		ok "$image (already built)"
+	else
+		build_image "$squashfs" "$image"
+		printf '%s\n' "$stamp" >"$image.stamp"
+	fi
+	ln -sfn "images/$(basename "$image")" "$FC_HOME/rootfs.ext4"
+	note "Installed in $FC_HOME. Next: '$0 network', then '$0 smoke'."
+}
+
+# Unpacking the squashfs and packing the ext4 image must keep root ownership inside the guest, so this part runs as
+# root: for real, under fakeroot, or with sudo.
+build_image() {
+	local squashfs=$1 image=$2 work owner=""
+	work=$(mktemp -d "$FC_HOME/build.XXXXXX")
+	if is_root; then
+		"$SELF" _build-image "$squashfs" "$work" "$KEY.pub" "$ROOTFS_SIZE" "$DNS" ""
+	elif have fakeroot; then
+		fakeroot -- "$SELF" _build-image "$squashfs" "$work" "$KEY.pub" "$ROOTFS_SIZE" "$DNS" ""
+	else
+		need sudo
+		owner="$(id -u):$(id -g)"
+		note "Using sudo to build the image (install fakeroot to avoid this)."
+		sudo -- "$SELF" _build-image "$squashfs" "$work" "$KEY.pub" "$ROOTFS_SIZE" "$DNS" "$owner"
+	fi
+	mv "$work/rootfs.ext4" "$image"
+	printf 'gbot-vm %s\n' "$(cut -d' ' -f1,2 "$work/ssh_host_ed25519_key.pub")" >"$KNOWN_HOSTS"
+	rm -rf "$work"
+	ok "$image ($ROOTFS_SIZE sparse, root key and fresh SSH host keys baked in)"
+}
+
+cmd_build_image() {
+	local squashfs=$1 work=$2 pub=$3 size=$4 dns=$5 owner=$6 root="$2/root" ns
+	unsquashfs -q -d "$root" "$squashfs" >/dev/null
+	install -d -m 0700 "$root/root/.ssh"
+	install -m 0600 "$pub" "$root/root/.ssh/authorized_keys"
+	# The published image ships the same SSH host keys to everyone, so make new ones.
+	rm -f "$root"/etc/ssh/ssh_host_*
+	ssh-keygen -q -A -f "$root" >/dev/null
+	: >"$root/etc/resolv.conf"
+	for ns in $dns; do printf 'nameserver %s\n' "$ns" >>"$root/etc/resolv.conf"; done
+	echo gbot-vm >"$root/etc/hostname"
+	cp "$root/etc/ssh/ssh_host_ed25519_key.pub" "$work/ssh_host_ed25519_key.pub"
+	truncate -s "$size" "$work/rootfs.ext4"
+	mkfs.ext4 -q -F -L gbot-root -d "$root" "$work/rootfs.ext4"
+	rm -rf "$root"
+	if [ -n "$owner" ]; then chown "$owner" "$work/rootfs.ext4" "$work/ssh_host_ed25519_key.pub"; fi
+}
+
+cmd_network() {
+	require_host
+	check_addresses
+	need ip iptables
+	is_root || need sudo
+	local user iface net state="$FC_HOME/network.env" forward_before
+	user=$(id -un)
+	iface=${GBOT_FC_HOST_IFACE:-$(default_iface)}
+	[ -n "$iface" ] || die "no default route found; set GBOT_FC_HOST_IFACE to the interface that reaches the internet"
+	net=$(subnet)
+
+	step "Network: $TAP ($HOST_IP/30) for $user, NAT to the internet through $iface"
+	note "This creates $TAP, turns on IPv4 forwarding and adds three iptables rules tagged 'gbot'."
+	note "They last until the host reboots. '$0 network-down' removes them."
+	is_root || note "sudo may ask for your password."
+
+	if ! ip link show "$TAP" >/dev/null 2>&1; then
+		as_root ip tuntap add dev "$TAP" mode tap user "$user"
+	fi
+	[ "$(tap_owner)" = "$(id -u)" ] ||
+		die "$TAP exists but is owned by uid $(tap_owner), not $user; remove it with: sudo ip link del $TAP"
+	if ! ip -4 -o addr show dev "$TAP" | grep -qF "inet $HOST_IP/30"; then
+		as_root ip addr add "$HOST_IP/30" dev "$TAP"
+	fi
+	as_root ip link set "$TAP" up
+	ok "$TAP is up with $HOST_IP/30 and owned by $user"
+
+	if [ -f "$state" ]; then
+		forward_before=$(sed -n 's/^IP_FORWARD_BEFORE=//p' "$state")
+	else
+		forward_before=$(cat /proc/sys/net/ipv4/ip_forward)
+	fi
+	as_root sysctl -q -w net.ipv4.ip_forward=1
+	ok "IPv4 forwarding is on"
+
+	add_rule nat POSTROUTING -s "$net/30" -o "$iface" -j MASQUERADE
+	add_rule filter FORWARD -i "$TAP" -o "$iface" -j ACCEPT
+	add_rule filter FORWARD -i "$iface" -o "$TAP" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+
+	mkdir -p "$FC_HOME"
+	printf 'TAP=%s\nIFACE=%s\nNET=%s\nIP_FORWARD_BEFORE=%s\n' "$TAP" "$iface" "$net" "$forward_before" >"$state"
+	note "Guest address $GUEST_IP, gateway $HOST_IP. Next: '$0 smoke'."
+}
+
+add_rule() {
+	local table=$1 chain=$2
+	shift 2
+	if as_root iptables -t "$table" -C "$chain" "$@" -m comment --comment gbot 2>/dev/null; then
+		ok "iptables $table $chain $* (already there)"
+	else
+		as_root iptables -t "$table" -I "$chain" 1 "$@" -m comment --comment gbot
+		ok "iptables $table $chain $*"
+	fi
+}
+
+delete_rule() {
+	local table=$1 chain=$2
+	shift 2
+	while as_root iptables -t "$table" -C "$chain" "$@" -m comment --comment gbot 2>/dev/null; do
+		as_root iptables -t "$table" -D "$chain" "$@" -m comment --comment gbot
+	done
+}
+
+cmd_network_down() {
+	require_host
+	need ip iptables
+	is_root || need sudo
+	local state="$FC_HOME/network.env" TAP_STATE IFACE NET IP_FORWARD_BEFORE
+	[ -f "$state" ] || die "no $state; nothing to undo"
+	TAP_STATE=$(sed -n 's/^TAP=//p' "$state")
+	IFACE=$(sed -n 's/^IFACE=//p' "$state")
+	NET=$(sed -n 's/^NET=//p' "$state")
+	IP_FORWARD_BEFORE=$(sed -n 's/^IP_FORWARD_BEFORE=//p' "$state")
+
+	step "Removing the gbot network on $TAP_STATE"
+	delete_rule nat POSTROUTING -s "$NET/30" -o "$IFACE" -j MASQUERADE
+	delete_rule filter FORWARD -i "$TAP_STATE" -o "$IFACE" -j ACCEPT
+	delete_rule filter FORWARD -i "$IFACE" -o "$TAP_STATE" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+	ok "iptables rules removed"
+	if ip link show "$TAP_STATE" >/dev/null 2>&1; then as_root ip link del "$TAP_STATE"; fi
+	ok "$TAP_STATE removed"
+	if [ "$IP_FORWARD_BEFORE" = 0 ]; then
+		as_root sysctl -q -w net.ipv4.ip_forward=0
+		ok "IPv4 forwarding is off again, as it was before"
+	fi
+	rm -f "$state"
+}
+
+ssh_vm() {
+	ssh -i "$KEY" -o BatchMode=yes -o ConnectTimeout=2 -o LogLevel=ERROR -o HostKeyAlias=gbot-vm \
+		-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KNOWN_HOSTS" "root@$GUEST_IP" "$@"
+}
+
+cmd_smoke() {
+	require_host
+	check_addresses
+	need ssh
+	if [ ! -x "$FC_HOME/bin/firecracker" ] || [ ! -e "$FC_HOME/vmlinux" ] || [ ! -e "$FC_HOME/rootfs.ext4" ]; then
+		die "nothing installed in $FC_HOME; run '$0 install' first"
+	fi
+	if [ ! -r "$KVM_DEVICE" ] || [ ! -w "$KVM_DEVICE" ]; then die "$(id -un) cannot use $KVM_DEVICE; run '$0 check'"; fi
+	[ "$(tap_owner)" = "$(id -u)" ] || die "$TAP is missing or not owned by $(id -un); run '$0 network' first"
+
+	step "Booting a microVM ($VCPUS vCPUs, $MEM_MIB MiB, $GUEST_KERNEL, ${GUEST_ROOTFS%.squashfs})"
+	mkdir -p "$FC_HOME/runs"
+	RUN=$(mktemp -d "$FC_HOME/runs/smoke.XXXXXX")
+	FC_PID=""
+	SMOKE_DONE=0
+	trap smoke_cleanup EXIT
+	# Each VM writes to its own copy of the disk, so the installed image stays clean.
+	cp --sparse=always "$(readlink -f "$FC_HOME/rootfs.ext4")" "$RUN/rootfs.ext4"
+	cat >"$RUN/vm.json" <<EOF
+{
+  "boot-source": {
+    "kernel_image_path": "$(readlink -f "$FC_HOME/vmlinux")",
+    "boot_args": "console=ttyS0 reboot=k panic=1 ip=$GUEST_IP::$HOST_IP:255.255.255.252::eth0:off"
+  },
+  "drives": [
+    { "drive_id": "rootfs", "path_on_host": "$RUN/rootfs.ext4", "is_root_device": true, "is_read_only": false }
+  ],
+  "network-interfaces": [
+    { "iface_id": "eth0", "guest_mac": "$(mac_for "$GUEST_IP")", "host_dev_name": "$TAP" }
+  ],
+  "machine-config": { "vcpu_count": $VCPUS, "mem_size_mib": $MEM_MIB }
+}
+EOF
+	local started now
+	started=$(date +%s%N)
+	"$FC_HOME/bin/firecracker" --no-api --config-file "$RUN/vm.json" </dev/null >"$RUN/console.log" 2>&1 &
+	FC_PID=$!
+
+	local deadline=$((SECONDS + 60))
+	until ssh_vm true 2>/dev/null; do
+		kill -0 "$FC_PID" 2>/dev/null || die "firecracker exited during boot; console output is in $RUN/console.log"
+		[ "$SECONDS" -lt "$deadline" ] || die "no SSH answer from $GUEST_IP within 60 s; console output is in $RUN/console.log"
+		sleep 0.2
+	done
+	now=$(date +%s%N)
+	ok "booted and answered SSH in $(((now - started) / 1000000)) ms"
+
+	# shellcheck disable=SC2016 # expanded in the guest
+	ssh_vm 'uname -srm; . /etc/os-release; echo "$PRETTY_NAME"; echo "$(nproc) vCPUs, $(($(awk "/MemTotal/ {print \$2}" /proc/meminfo) / 1024)) MiB"; df -h / | awk "NR == 2 {print \$2 \" disk, \" \$4 \" free\"}"' |
+		sed 's/^/  guest /'
+	if ssh_vm 'curl -fsS -o /dev/null --max-time 10 https://github.com'; then
+		ok "the guest reached https://github.com through NAT"
+	else
+		note "warn  the guest could not reach https://github.com; check DNS ($DNS) and the host firewall"
+	fi
+
+	ssh_vm reboot 2>/dev/null || true
+	local _
+	for _ in $(seq 1 50); do
+		kill -0 "$FC_PID" 2>/dev/null || break
+		sleep 0.2
+	done
+	if kill -0 "$FC_PID" 2>/dev/null; then
+		note "warn  the guest did not shut down in 10 s; stopping firecracker"
+	else
+		ok "the microVM shut down"
+	fi
+	SMOKE_DONE=1
+	note "Firecracker works on this host."
+}
+
+smoke_cleanup() {
+	if [ -n "${FC_PID:-}" ] && kill -0 "$FC_PID" 2>/dev/null; then
+		kill "$FC_PID" 2>/dev/null || true
+		wait "$FC_PID" 2>/dev/null || true
+	fi
+	if [ "${SMOKE_DONE:-0}" = 1 ]; then
+		rm -rf "$RUN"
+	elif [ -n "${RUN:-}" ]; then
+		rm -f "$RUN/rootfs.ext4"
+		printf 'Kept %s for its console log and VM config.\n' "$RUN" >&2
+	fi
+}
+
+cmd_all() {
+	cmd_check || exit 1
+	cmd_install
+	cmd_network
+	cmd_smoke
+}
+
+case "${1:-all}" in
+all) cmd_all ;;
+check) cmd_check ;;
+install) cmd_install ;;
+network) cmd_network ;;
+network-down) cmd_network_down ;;
+smoke) cmd_smoke ;;
+help | -h | --help) usage ;;
+_build-image)
+	shift
+	cmd_build_image "$@"
+	;;
+*)
+	usage >&2
+	exit 2
+	;;
+esac
