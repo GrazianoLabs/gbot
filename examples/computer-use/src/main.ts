@@ -107,7 +107,7 @@ try {
 	console.log(result.status === "done" ? `answer: ${result.text}` : `Unanswered: ${result.reason}`);
 	for (const [model, usage] of Object.entries((await host.harness.usage(BACKGROUND_CONTEXT)).models)) {
 		console.log(
-			`usage: ${model}: ${usage.input} input, ${usage.output} output, ${usage.cacheRead} cache-read tokens, $${usage.cost.total.toFixed(4)}`,
+			`usage: ${model}: ${usage.input} input, ${usage.output} output, ${usage.cacheRead} cache-read, ${usage.cacheWrite} cache-write tokens, $${usage.cost.total.toFixed(4)}`,
 		);
 	}
 	if (live && lastScreenshot !== undefined) {
