@@ -386,8 +386,8 @@ that runs the same pi-env daemon on this machine with no isolation, so tests and
 Example: [vm-computer](../examples/vm-computer/src/main.ts), which uses Firecracker with `GBOT_FC=1` on a prepared host
 and `testVm()` everywhere else. Add `GBOT_FC_IMAGE=desktop` to boot the desktop image.
 
-Not built yet: the computer-use tools, which let Claude see the screen and work the mouse and keyboard; the live view;
-and snapshot on idle, so that the VM resumes in milliseconds with its processes intact instead of booting again.
+Not built yet: the live view, and snapshot on idle, so that the VM resumes in milliseconds with its processes intact
+instead of booting again.
 
 ### The desktop image
 
@@ -420,6 +420,55 @@ What the VM has, on top of the tools image:
 Memory: on nucbox, with Chrome open on example.com, the guest used about 470 MiB and the Firecracker process held about
 870 MiB of host memory, the guest's page cache included. Firecracker gives the guest host memory only as it touches it,
 so a 2 GiB VM costs the host only what the guest has used. `setup.sh smoke desktop` prints the guest's figure.
+
+### Computer use
+
+`ComputerUse` lets Claude see the agent's screen and work it with the mouse and keyboard. It adds Claude's computer use
+tools to the agent and runs each action on the desktop image through xdotool:
+
+```typescript
+import { CodingTools } from "@earendil-works/pi-durable/tools";
+import { ComputerUse, firecrackerComputer } from "@gbot/computer";
+
+const computer = firecrackerComputer({ stateDir: "/var/lib/gbot/browser-vm", image: "desktop", memMib: 2048 });
+const agent = defineAgent({
+	name: "browser",
+	model: { provider: "anthropic", modelId: "claude-opus-5-5" },
+	instructions: "To open Chrome, run `gbot-chrome <url>` with bash. Finish each batch of actions with a screenshot.",
+	extensions: [CodingTools, ComputerUse],
+});
+const host = await AgentHost.open({ agent, storage, models, env: computer });
+```
+
+How it works:
+
+- **The tools:** the 17 members of Claude's `computer_toolset_20260801`: `screenshot`, `zoom`, `left_click`,
+  `right_click`, `middle_click`, `double_click`, `triple_click`, `left_click_drag`, `mouse_move`, `left_mouse_down`,
+  `left_mouse_up`, `cursor_position`, `scroll`, `type`, `key`, `hold_key` and `wait`. Coordinates are in screenshot
+  pixels, which on the desktop image are screen pixels, since its 1280×800 screen needs no scaling.
+- **Sent as the toolset:** Claude Opus 5.5 accepts computer use only as that toolset, and pi-ai 1.4.0 sends only plain
+  tools. `AgentHost.open()` wraps the models it is given with `withComputerToolset()`. That rewrites each Anthropic
+  request just before it is sent: the member tools become one `{ "type": "computer_toolset_20260801" }` entry, and their
+  calls and results carry `"toolset_name": "computer"`. Requests without these tools are not changed. Use
+  `withComputerToolset(models)` yourself if you call pi-durable without `AgentHost`.
+- **Batches:** Claude often sends several actions in one turn, such as click, type, Return, screenshot. They run in
+  order, and when one fails, the rest are answered with `Not executed: an earlier computer action in this turn failed.`
+  instead of running, as the API requires.
+- **Durability:** each action is a durable tool call like `bash`. After a crash, `screenshot`, `zoom` and
+  `cursor_position` run again; the others give Claude an `interrupted` error, because a click must not happen twice.
+- **Errors:** a failed command, such as no display because the VM runs the tools image, comes back to Claude as an error
+  result with xdotool's message.
+
+`computerUse(options)` builds a configured instance. `desktop` chooses where actions run: the default is
+`xdotoolDesktop(api.env)`, and `fakeDesktop()` records actions and returns plain PNG screenshots, for tests and offline
+examples. `omit` leaves members out, such as `["zoom"]`, and the request then turns them off in the toolset's `configs`.
+Give each instance its own `name`.
+
+Treat everything on the screen as untrusted input, as with web pages fetched any other way. The VM holds no
+credentials. Approval gates for consequential actions, such as purchases or sending messages, come in milestone 5.
+
+Example: [computer-use](../examples/computer-use/src/main.ts). It runs a scripted model on `fakeDesktop()` offline,
+and Claude Opus 5.5 on the desktop image with `GBOT_FC=1` and `ANTHROPIC_API_KEY`.
 
 ### Setting up the Firecracker host
 
@@ -570,7 +619,7 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | Export | Signature | Notes |
 | --- | --- | --- |
 | `AgentHost.open` | `(options: AgentHostOptions, context?) => Promise<AgentHost>` | Section 5 |
-| `AgentHostOptions` | `{ agent, storage, models, env?, onReport? }` | `onReport` receives pi-durable failure reports |
+| `AgentHostOptions` | `{ agent, storage, models, env?, onReport? }` | `onReport` receives pi-durable failure reports. `models` is wrapped with `withComputerToolset()` |
 | `host.ask` | `(text, { requestId? }?, context?) => Promise<AskResult>` | Idempotent by `requestId` |
 | `host.pending` | `(context?) => Promise<PendingInput[]>` | Unanswered inputs, for example after a crash (section 5) |
 | `host.waitForSubmission` | `(submissionId, context?) => Promise<AskResult>` | Waits for a pending input; `not_found` if unknown |
@@ -594,6 +643,13 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `MicrovmComputer` | `(target) => Promise<RemoteExecutionEnv>` plus `start()`, `stop()`, `close()`, `running`, `vm` | Pass it as `AgentHost.open({ env })` |
 | `testVm` | `({ root, name? }) => TestVm` | A `MicroVm` stand-in on this machine for tests; counts `starts` and `stops` |
 | `microvmConfig`, `guestMac` | | Firecracker's config file and the guest MAC, exported for tests |
+| `ComputerUse`, `computerUse` | `Extension`; `({ name?, desktop?, omit? }?) => Extension` | Claude's computer use tools; see [Computer use](#computer-use) |
+| `Desktop` | interface | The screen, mouse and keyboard the tools work |
+| `xdotoolDesktop` | `(env, { display?, typingDelayMs? }?) => Desktop` | A machine's X display through xdotool and ImageMagick |
+| `fakeDesktop` | `({ width?, height? }?) => FakeDesktop` | Records `actions`; `failNext(message)` makes the next action fail |
+| `withComputerToolset` | `(models) => models` | Sends computer use tools as Claude's toolset; `AgentHost` applies it |
+| `toComputerToolsetRequest` | `(payload) => payload \| undefined` | The request rewrite on its own, for tests |
+| `COMPUTER_MEMBERS`, `COMPUTER_TOOLSET`, `NOT_EXECUTED` | | The member names, the toolset type, the text for skipped actions |
 
 ## 14. Planned features
 
@@ -601,7 +657,7 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 
 | Feature | Milestone |
 | --- | --- |
-| Computer-use tools on the desktop image, live view, snapshot on idle | 3 |
+| Live view of the agent's screen, Chrome's browser toolset, snapshot on idle | 3 |
 | HTTP API, router, then email (SendGrid) and Telegram (webhooks) channels; cron routines | 4 |
 | Layered memory, compaction while the cache is warm, approval gates, NeMo Gym rollout export | 5 |
 | Postgres storage, helpers, shell-command auto-review, telemetry | 6 |

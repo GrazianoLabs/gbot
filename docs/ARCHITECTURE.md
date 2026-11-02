@@ -114,9 +114,11 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
      inside a build VM, without sudo. *(#6)*
    - Desktop image: `setup.sh desktop` adds a 1280×800 Xvfb screen, Openbox and Tint2, xdotool, ImageMagick, x11vnc
      and pinned Chrome for Testing, run by an unprivileged `agent` user; `firecrackerComputer({ image: "desktop" })`
-     boots it. *(this PR)*
-   - Next: computer-use tools (Claude's `computer_toolset_20260801`), the live view, then snapshot on idle and
-     restore.
+     boots it. *(#7)*
+   - Computer use: `ComputerUse` runs Claude's `computer_toolset_20260801` members on the desktop through xdotool,
+     in order, halting a batch at the first failure. pi-ai 1.4.0 sends only plain tools, so `withComputerToolset()`
+     rewrites each Anthropic request in pi-ai's `onPayload` hook into the toolset form. *(this PR)*
+   - Next: the live view, Chrome's browser toolset, then snapshot on idle and restore.
 4. **Server and channels:** Hono API, router feeding submissions, HTTP and WebSocket, then email and Telegram; cron
    routines as sleeping tasks.
 5. **Memory and context:** layered memory, compaction while warm, file offload, approval gates, NeMo Gym rollout
