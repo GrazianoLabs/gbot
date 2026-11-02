@@ -261,6 +261,7 @@ export default defineConfig({
 | `router.maxBatch` | `4` | A batch this full is submitted at once |
 | `routines` | none | Routines the server keeps in step with this list; see [Routines](#routines) |
 | `email` | off | `{ from, owners, fromName?, apiKey?, inboundSecret?, notify?, requireAuth? }`; see [Email](#email) |
+| `telegram` | off | `{ owners, botToken?, webhookSecret?, webhookUrl?, notify? }`; see [Telegram](#telegram) |
 | `view` | off | `{ listen?, vnc?, control?, token? }`: serve the live view next to the API, as `gbot view` does |
 
 Keep secrets out of the file. Read them from the environment, as `token: process.env.GBOT_TOKEN` does.
@@ -279,7 +280,7 @@ It prints the API's URL, and the token if it made one up.
 The server opens the agent (finishing whatever a previous process left unfinished, as in
 [After a crash](#after-a-crash)), serves the API until Ctrl-C or SIGTERM, then submits what the router still holds and
 closes the agent. `startGbot(config, { models?, storage? })` does the same from a program and returns
-`{ host, router, routines, email, api, view, close() }`; load the config with `loadConfig(path)` or build one with `resolveConfig()`.
+`{ host, router, routines, email, telegram, api, view, close() }`; load the config with `loadConfig(path)` or build one with `resolveConfig()`.
 
 ### The router
 
@@ -303,8 +304,8 @@ message twice.
 
 From a program: `router.accept({ channel, id?, text, priority? })` returns the message's ID at once,
 `router.status(id)` and `router.wait(id)` say where it stands, and `router.subscribe(listener)` receives the events
-below. Today every message the API takes is the owner's, since the token is the owner's; email and Telegram will map
-senders to owner or background through the config.
+below. Every message the API takes is the owner's, since the token is the owner's; email and Telegram take messages
+only from the owners listed in the config and drop the rest.
 
 ### The HTTP and WebSocket API
 
@@ -427,7 +428,7 @@ DNS is on Cloudflare (the free plan is enough).
 4. Check it from another network: `curl https://gbot.<your domain>/v1/health`.
 
 The bearer token is the only lock on the API. To add a sign-in in front of it, protect the hostname with a Cloudflare
-Access application and add a bypass policy for the webhook paths (`/v1/email/inbound/*`), which check their own
+Access application and add a bypass policy for the webhook paths (`/v1/email/inbound/*`, `/v1/telegram/webhook`), which check their own
 secrets. Do not put the live view (`view.listen`) on a public hostname without Access in front: it shows the agent's
 screen.
 
@@ -486,6 +487,54 @@ dropped mail and failed sends, so a reply that went out leaves no line; SendGrid
 Example: [email-agent](../examples/email-agent/src/main.ts) plays SendGrid and the owner offline; its
 [gbot.config.ts](../examples/email-agent/gbot.config.ts) runs the agent for real.
 
+### Telegram
+
+With `telegram` in the config, the owner messages the agent's bot and gets each answer in the same chat, as a reply to
+the message. Telegram posts each update for the bot to gbot's webhook, and gbot answers through the Bot API.
+
+```typescript
+export default defineConfig({
+	agent,
+	telegram: {
+		owners: [123456789],                                       // Telegram user IDs; anyone else is dropped
+		webhookUrl: "https://gbot.example.com/v1/telegram/webhook", // optional: gbot registers it at each start
+		// botToken: default TELEGRAM_BOT_TOKEN; webhookSecret: default GBOT_TELEGRAM_SECRET
+		// notify: true (default) also sends send_to_user messages to the first owner
+	},
+});
+```
+
+How a message flows:
+
+- Telegram posts the update to `https://<host>/v1/telegram/webhook` with the secret in the
+  `X-Telegram-Bot-Api-Secret-Token` header. A wrong or missing secret gets `401`.
+- Only text messages (or captions) from an owner in a private chat with the bot are taken. Anything else (another
+  user, a group, an edit) is dropped and logged; gbot still answers `200` so Telegram does not deliver it again.
+- An owner's message becomes an owner message `telegram:<update_id>` through the [router](#the-router). gbot answers
+  the webhook only once the input is stored, so if the server fails before that, Telegram delivers the update again,
+  and a delivery of a stored update is dropped as a repeat.
+- The answer is sent as plain text (no Markdown parsing, so nothing the model writes can fail to send), split into
+  messages of at most 4096 characters.
+- `send_to_user` messages arrive in the first owner's chat, unless `notify: false`.
+
+As with email, a message being sent when the process dies is lost.
+
+Setting up a bot:
+
+1. In Telegram, message **@BotFather**, send `/newbot`, and pick a name and a username. Put the token it gives you in
+   `gbot.env` as `TELEGRAM_BOT_TOKEN`. Anyone with it controls the bot.
+2. Learn your user ID: message **@userinfobot**, and put the number in the config's `owners` (the example reads
+   `GBOT_TELEGRAM_OWNERS`).
+3. Make the webhook secret with `openssl rand -hex 32` and put it in `gbot.env` as `GBOT_TELEGRAM_SECRET`.
+4. Set `webhookUrl` (the example reads `GBOT_TELEGRAM_WEBHOOK_URL`) to `https://gbot.<your domain>/v1/telegram/webhook`
+   behind the [tunnel](#reaching-the-server-from-the-internet-cloudflare-tunnel). gbot calls `setWebhook` at start;
+   a failure stops the start with Telegram's reason.
+5. Start `gbot serve`, open your bot in Telegram, press **Start**, and send it a message. The first message, `/start`,
+   is a message like any other.
+
+Example: [telegram-agent](../examples/telegram-agent/src/main.ts) plays the Bot API and the owner offline; its
+[gbot.config.ts](../examples/telegram-agent/gbot.config.ts) runs the agent for real.
+
 ### Running gbot on a server
 
 Everything an always-on agent needs on one Linux host: gbot, its secrets, the tunnel, the channels, and services that
@@ -520,12 +569,14 @@ touch ~/.config/gbot/gbot.env ~/.config/gbot/tunnel.env && chmod 600 ~/.config/g
 | `SENDGRID_API_KEY` | `gbot.env` | [Email](#email): a SendGrid key with Mail Send only |
 | `GBOT_EMAIL_SECRET` | `gbot.env` | Email: the secret at the end of the Inbound Parse URL (`openssl rand -hex 32`) |
 | `GBOT_EMAIL_FROM`, `GBOT_EMAIL_OWNERS`, `GBOT_EMAIL_NAME` | `gbot.env` | The email-agent config: the agent's address, the owners' addresses separated by commas, and the sender's display name (default `gbot-assistant`) |
+| `TELEGRAM_BOT_TOKEN`, `GBOT_TELEGRAM_SECRET` | `gbot.env` | [Telegram](#telegram): the bot's token from @BotFather, and the webhook secret (`openssl rand -hex 32`) |
+| `GBOT_TELEGRAM_OWNERS`, `GBOT_TELEGRAM_WEBHOOK_URL` | `gbot.env` | The telegram-agent config: the owners' user IDs separated by commas, and the public webhook URL |
 | `GBOT_VIEW_TOKEN` | `gbot.env` | The live view's link, when `view` is set |
 | `TUNNEL_TOKEN` | `tunnel.env` | The Cloudflare Tunnel connector |
 
 **4. Set up the outside.** [Cloudflare Tunnel](#reaching-the-server-from-the-internet-cloudflare-tunnel) for
-`gbot.<your domain>`, then the channels you use: [Email](#email) needs the SendGrid sender authentication, the MX record
-and the Inbound Parse URL. A SendGrid account whose trial ended cannot send (`401 Maximum credits exceeded`) until it
+`gbot.<your domain>`, then the channels you use: [Telegram](#telegram) needs a bot from @BotFather;
+[Email](#email) needs the SendGrid sender authentication, the MX record and the Inbound Parse URL. A SendGrid account whose trial ended cannot send (`401 Maximum credits exceeded`) until it
 has a plan.
 
 **5. Start it by hand first.**
@@ -1500,6 +1551,8 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `Router` | `new Router(host, { batchMs?, maxBatch?, outbox? })` | `accept(message)`, `status(id)`, `wait(id)`, `subscribe(listener)`, `close()`; see [The router](#the-router) |
 | `EmailChannel` | `new EmailChannel({ ...settings, router, agentName, outbox?, apiBase?, fetch?, onLog? })` | `webhook`, `receive(email)`, `send(email)`, `close()`; `gbot.email` is the server's. See [Email](#email) |
 | `address`, `authenticated`, `header`, `stripQuoted` | | The email helpers, exported for tests |
+| `TelegramChannel` | `new TelegramChannel({ ...settings, router, outbox?, apiBase?, fetch?, onLog? })` | `webhook`, `register()`, `receive(update)`, `send(chatId, text, replyTo?)`, `close()`; `gbot.telegram` is the server's. See [Telegram](#telegram) |
+| `splitText` | `splitText(text, max = 4096)` | Splits a text at paragraphs, lines or spaces into Telegram-sized parts |
 | `Webhook` | `{ path, handle(request, response) }` | A route that checks its own secret; `startApiServer({ webhooks })` |
 | `router.stored` | `(id) => Promise<MessageStatus>` | Resolves once the message's input is stored (or failed) |
 | `Outbox` | class | The `send_to_user` tool as `outbox.extension`; `subscribe(listener)` |
@@ -1552,7 +1605,7 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 
 | Feature | Milestone |
 | --- | --- |
-| Telegram channel (webhooks) | 4 |
-| Layered memory, compaction while the cache is warm, approval gates, NeMo Gym rollout export | 5 |
+| Durable outbound replies (email and Telegram retried after a failed send or a restart) | 4 follow-up |
+| Layered memory, compaction while the cache is warm, approval gates, MCP, a `send_email` tool for third parties (allowlist plus owner approval), NeMo Gym rollout export | 5 |
 | Postgres storage, helpers, shell-command auto-review, telemetry | 6 |
 | Eval runner, graders, simulated world | 7 |

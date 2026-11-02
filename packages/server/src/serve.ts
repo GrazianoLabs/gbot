@@ -11,6 +11,7 @@ import { configuredAgent, configuredComputer, type ResolvedConfig } from "./conf
 import { EmailChannel } from "./email.ts";
 import { Outbox, Router } from "./router.ts";
 import { Routines } from "./routines.ts";
+import { TelegramChannel } from "./telegram.ts";
 import { type HostPort, startViewServer, type ViewServer } from "./view.ts";
 
 export interface StartGbotOptions {
@@ -24,6 +25,8 @@ export interface StartGbotOptions {
 	readonly setTimer?: HarnessOptions["setTimer"];
 	/** Where the email channel sends mail; tests point it at a fake SendGrid. */
 	readonly sendgrid?: { readonly apiBase?: string; readonly fetch?: typeof fetch };
+	/** Where the Telegram channel calls the Bot API; tests point it at a fake. */
+	readonly telegram?: { readonly apiBase?: string; readonly fetch?: typeof fetch };
 	/** Lines worth logging, such as viewers of the live view. */
 	readonly onLog?: (line: string) => void;
 }
@@ -33,6 +36,7 @@ export interface Gbot {
 	readonly router: Router;
 	readonly routines: Routines;
 	readonly email?: EmailChannel;
+	readonly telegram?: TelegramChannel;
 	readonly api: ApiServer;
 	readonly view?: ViewServer;
 	/** Submit what the router holds, wait for it to be admitted, stop the API and the view, and close the agent. */
@@ -64,6 +68,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 	let api: ApiServer | undefined;
 	let view: ViewServer | undefined;
 	let email: EmailChannel | undefined;
+	let telegram: TelegramChannel | undefined;
 	try {
 		if (config.email !== undefined) {
 			email = new EmailChannel({
@@ -75,15 +80,25 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 				onLog: options.onLog,
 			});
 		}
+		if (config.telegram !== undefined) {
+			telegram = new TelegramChannel({
+				...config.telegram,
+				router,
+				outbox,
+				...options.telegram,
+				onLog: options.onLog,
+			});
+		}
 		await routines.sync(config.routines ?? []);
 		api = await startApiServer({
 			host,
 			router,
 			routines,
-			webhooks: email?.webhook === undefined ? [] : [email.webhook],
+			webhooks: [email?.webhook, telegram?.webhook].filter((webhook) => webhook !== undefined),
 			listen: hostPort(config.http?.listen ?? "127.0.0.1:8080", "http.listen"),
 			token: config.http?.token ?? (process.env.GBOT_TOKEN || undefined),
 		});
+		await telegram?.register();
 		if (config.view !== undefined) {
 			view = await startViewServer({
 				listen: hostPort(config.view.listen ?? "127.0.0.1:6080", "view.listen"),
@@ -96,6 +111,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 	} catch (error) {
 		await api?.close();
 		await email?.close();
+		await telegram?.close();
 		await host.close();
 		throw error;
 	}
@@ -105,6 +121,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 		router,
 		routines,
 		email,
+		telegram,
 		api: started,
 		view,
 		close: async () => {

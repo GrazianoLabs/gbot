@@ -1,5 +1,5 @@
 // The config for running this agent for real: `pnpm --filter @gbot/example-email-agent serve`, behind a Cloudflare
-// Tunnel, with SendGrid set up as in the manual's "Email" section. Secrets come from the environment.
+// Tunnel, with SendGrid set up as in the manual's "Email" section (and optionally a Telegram bot). Secrets come from the environment.
 import { defineConfig } from "@gbot/server";
 import agent from "./src/agent.ts";
 
@@ -15,4 +15,13 @@ export default defineConfig({
 		owners: (process.env.GBOT_EMAIL_OWNERS ?? "you@example.com").split(","),
 		// SENDGRID_API_KEY and GBOT_EMAIL_SECRET are read from the environment.
 	},
+	// The same assistant on Telegram too, when a bot token is set: see the manual's "Telegram" section.
+	...(process.env.TELEGRAM_BOT_TOKEN
+		? {
+				telegram: {
+					owners: (process.env.GBOT_TELEGRAM_OWNERS ?? "").split(",").map(Number),
+					webhookUrl: process.env.GBOT_TELEGRAM_WEBHOOK_URL,
+				},
+			}
+		: {}),
 });

@@ -5,6 +5,8 @@ export default defineAgent({
 	name: "mail-assistant",
 	model: { provider: "anthropic", modelId: "claude-haiku-5-5" },
 	instructions:
-		"You are a personal assistant the user reaches by email. Your answer is sent as the reply, so write it as the " +
-		"body of an email: plain text, no subject line, no greeting longer than a word, and sign nothing.",
+		"You are a personal assistant the user reaches by email, and on Telegram when it is set up. A message that " +
+		'starts with "Subject:" is an email: your answer is sent as the reply, so write it as the body of an email: ' +
+		"plain text, no subject line, no greeting longer than a word, and sign nothing. Any other message is a chat " +
+		"message: answer briefly, in plain text.",
 });

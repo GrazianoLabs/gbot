@@ -45,6 +45,14 @@ export {
 } from "./routines.ts";
 export { anthropicModels, echoModels, type Gbot, type StartGbotOptions, startGbot } from "./serve.ts";
 export {
+	splitText,
+	TELEGRAM_MAX_TEXT,
+	TelegramChannel,
+	type TelegramChannelOptions,
+	type TelegramSettings,
+	type TelegramUpdate,
+} from "./telegram.ts";
+export {
 	type HostPort,
 	startViewServer,
 	ViewOnlyFilter,

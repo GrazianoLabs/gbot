@@ -1,0 +1,256 @@
+// The Telegram channel: Telegram posts each update for the bot to a webhook, and the Bot API sends the agent's answers.
+// See "Telegram" in docs/PROGRAMMERS_MANUAL.md.
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Webhook } from "./api.ts";
+import { sameSecret } from "./email.ts";
+import type { Outbox, Router, RouterEvent } from "./router.ts";
+
+export interface TelegramSettings {
+	/** The bot's token from @BotFather. Default: `TELEGRAM_BOT_TOKEN`. */
+	readonly botToken?: string;
+	/** Telegram user IDs of the owner. Messages from anyone else are dropped. */
+	readonly owners: readonly number[];
+	/**
+	 * The secret Telegram sends in `X-Telegram-Bot-Api-Secret-Token` with each update: 16 to 256 letters, digits, `-`
+	 * or `_`. Default: `GBOT_TELEGRAM_SECRET`. Without one the bot sends messages but takes none in.
+	 */
+	readonly webhookSecret?: string;
+	/**
+	 * The public URL of the webhook, such as `https://gbot.example.com/v1/telegram/webhook`. When set, gbot registers it
+	 * with Telegram (`setWebhook`, with the secret) at each start. Leave it out to register the webhook yourself.
+	 */
+	readonly webhookUrl?: string;
+	/** Also send `send_to_user` messages to the first owner. Default true. */
+	readonly notify?: boolean;
+}
+
+/** The part of a Telegram `Update` gbot reads. */
+export interface TelegramUpdate {
+	readonly update_id: number;
+	readonly message?: {
+		readonly message_id: number;
+		readonly from?: { readonly id: number; readonly is_bot?: boolean };
+		readonly chat: { readonly id: number; readonly type: string };
+		readonly text?: string;
+		readonly caption?: string;
+	};
+}
+
+export interface TelegramChannelOptions extends TelegramSettings {
+	readonly router: Router;
+	readonly outbox?: Outbox;
+	/** The Bot API. Default `https://api.telegram.org`; tests point it at a fake. */
+	readonly apiBase?: string;
+	readonly fetch?: typeof fetch;
+	/** Lines worth logging: dropped updates, failed sends. */
+	readonly onLog?: (line: string) => void;
+}
+
+interface Chat {
+	readonly chatId: number;
+	readonly messageId: number;
+}
+
+/** Telegram's limit on one message's text. */
+export const TELEGRAM_MAX_TEXT = 4096;
+const MAX_UPDATE = 1024 * 1024;
+const CHATS_KEPT = 1000;
+
+/**
+ * The Telegram channel. A private message from an owner becomes an owner message (`telegram:<update_id>`), so an
+ * update Telegram delivers again is dropped as a repeat; its answer goes back to the chat as a reply to it. With
+ * `notify`, `send_to_user` messages go to the first owner too.
+ */
+export class TelegramChannel {
+	readonly webhook: Webhook | undefined;
+	private readonly options: TelegramChannelOptions;
+	private readonly owners: Set<number>;
+	private readonly token: string;
+	private readonly secret: string | undefined;
+	private readonly chats = new Map<string, Chat>();
+	private readonly replied = new Set<string>();
+	private readonly sends = new Set<Promise<void>>();
+	private readonly unsubscribe: (() => void)[] = [];
+
+	constructor(options: TelegramChannelOptions) {
+		this.options = options;
+		const token = options.botToken ?? process.env.TELEGRAM_BOT_TOKEN;
+		if (!token)
+			throw new Error("telegram: set TELEGRAM_BOT_TOKEN (or telegram.botToken) to the token from @BotFather");
+		if (!/^\d+:[\w-]+$/.test(token)) throw new Error("telegram: the bot token does not look like <id>:<secret>");
+		this.token = token;
+		if (options.owners.length === 0 || !options.owners.every((owner) => Number.isSafeInteger(owner))) {
+			throw new Error("telegram.owners: list the owner's Telegram user IDs, as numbers");
+		}
+		this.owners = new Set(options.owners);
+		const secret = options.webhookSecret ?? (process.env.GBOT_TELEGRAM_SECRET || undefined);
+		if (secret !== undefined && !/^[\w-]{16,256}$/.test(secret)) {
+			throw new Error("the Telegram webhook secret must be 16 to 256 letters, digits, - or _");
+		}
+		if (options.webhookUrl !== undefined && secret === undefined) {
+			throw new Error("telegram.webhookUrl needs a webhook secret: set GBOT_TELEGRAM_SECRET");
+		}
+		if (options.webhookUrl !== undefined && !options.webhookUrl.startsWith("https://")) {
+			throw new Error("telegram.webhookUrl must be an https:// URL");
+		}
+		this.secret = secret;
+		this.webhook =
+			secret === undefined
+				? undefined
+				: {
+						path: "/v1/telegram/webhook",
+						handle: (request, response) => {
+							const given = request.headers["x-telegram-bot-api-secret-token"];
+							if (typeof given !== "string" || !sameSecret(given, secret)) {
+								return Promise.resolve(reply(response, 401, "unauthorized"));
+							}
+							return this.inbound(request, response);
+						},
+					};
+		this.unsubscribe.push(options.router.subscribe((event) => this.onEvent(event)));
+		if (options.outbox !== undefined && (options.notify ?? true)) {
+			const first = options.owners[0] as number;
+			this.unsubscribe.push(options.outbox.subscribe((text) => this.track(this.send(first, text))));
+		}
+	}
+
+	/** Register `webhookUrl` with Telegram, when it is set. `gbot serve` calls this at start. */
+	async register(): Promise<void> {
+		if (this.options.webhookUrl === undefined) return;
+		await this.call("setWebhook", {
+			url: this.options.webhookUrl,
+			secret_token: this.secret,
+			allowed_updates: ["message"],
+		});
+	}
+
+	/** Take one update: an owner's private text message becomes a message, anything else is dropped. */
+	receive(update: TelegramUpdate): { id: string } | { dropped: string } {
+		const message = update.message;
+		if (message === undefined) return { dropped: "not a new message" };
+		const sender = message.from?.id;
+		if (sender === undefined || !this.owners.has(sender)) return { dropped: `user ${sender ?? "?"} is not an owner` };
+		if (message.chat.type !== "private") return { dropped: `a message in a ${message.chat.type} chat` };
+		const text = (message.text ?? message.caption ?? "").trim();
+		if (text === "") return { dropped: "the message has no text" };
+		const id = this.options.router.accept({
+			channel: "telegram",
+			id: String(update.update_id),
+			text,
+			priority: "owner",
+		});
+		this.chats.set(id, { chatId: message.chat.id, messageId: message.message_id });
+		if (this.chats.size > CHATS_KEPT) this.chats.delete(this.chats.keys().next().value as string);
+		return { id };
+	}
+
+	/** Send a text to a chat, split into Telegram-sized messages; the first replies to `replyTo` when given. */
+	async send(chatId: number, text: string, replyTo?: number): Promise<void> {
+		const parts = splitText(text.trim() === "" ? "(no answer)" : text);
+		for (const [index, part] of parts.entries()) {
+			await this.call("sendMessage", {
+				chat_id: chatId,
+				text: part,
+				...(index === 0 && replyTo !== undefined
+					? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } }
+					: {}),
+			});
+		}
+	}
+
+	/** Wait for the messages being sent, and stop listening. */
+	async close(): Promise<void> {
+		for (const stop of this.unsubscribe) stop();
+		await Promise.allSettled([...this.sends]);
+	}
+
+	private async call(method: string, body: Record<string, unknown>): Promise<void> {
+		// The token is in the URL: never put the URL in an error.
+		const response = await (this.options.fetch ?? fetch)(
+			`${this.options.apiBase ?? "https://api.telegram.org"}/bot${this.token}/${method}`,
+			{ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) },
+		);
+		if (!response.ok) {
+			const answer = (await response.text()).slice(0, 500).replaceAll(this.token, "<token>");
+			throw new Error(`Telegram ${method} answered ${response.status}: ${answer}`);
+		}
+	}
+
+	private onEvent(event: RouterEvent): void {
+		if (event.type !== "answer") return;
+		for (const id of event.ids) {
+			const chat = this.chats.get(id);
+			if (chat === undefined) continue;
+			// A steer shares its answer with the input it joined; send it to each chat once.
+			const key = `${event.answerId ?? id}:${chat.chatId}`;
+			if (this.replied.has(key)) continue;
+			this.replied.add(key);
+			if (this.replied.size > CHATS_KEPT) this.replied.delete(this.replied.values().next().value as string);
+			const text = event.status === "done" ? event.text : `I could not answer this: ${event.text}`;
+			this.track(this.send(chat.chatId, text, chat.messageId));
+		}
+	}
+
+	private track(send: Promise<void>): void {
+		const tracked = send.catch((error: unknown) =>
+			this.options.onLog?.(`telegram: sending failed: ${error instanceof Error ? error.message : String(error)}`),
+		);
+		this.sends.add(tracked);
+		void tracked.finally(() => this.sends.delete(tracked));
+	}
+
+	private async inbound(request: IncomingMessage, response: ServerResponse): Promise<void> {
+		if (request.method !== "POST") return reply(response, 405, "POST only");
+		let update: TelegramUpdate;
+		try {
+			update = JSON.parse((await readBytes(request, MAX_UPDATE)).toString("utf8")) as TelegramUpdate;
+			if (typeof update?.update_id !== "number") throw new Error("no update_id");
+		} catch (error) {
+			return reply(response, 400, `not a Telegram update: ${(error as Error).message}`);
+		}
+		const result = this.receive(update);
+		if ("dropped" in result) {
+			this.options.onLog?.(`telegram: dropped: ${result.dropped}`);
+			// 200, or Telegram would deliver it again.
+			return reply(response, 200, "dropped");
+		}
+		// Answer only once the message is stored: until then a failure gets Telegram to deliver the update again, and
+		// a delivery of a stored update is dropped as a repeat.
+		const stored = await this.options.router.stored(result.id);
+		if (stored?.status === "unanswered") return reply(response, 503, stored.reason);
+		reply(response, 200, "ok");
+	}
+}
+
+/** Split a text into parts of at most `max` characters, at a paragraph, line or space when there is one. */
+export function splitText(text: string, max = TELEGRAM_MAX_TEXT): string[] {
+	const parts: string[] = [];
+	let rest = text;
+	while (rest.length > max) {
+		const window = rest.slice(0, max);
+		let cut = window.lastIndexOf("\n\n");
+		if (cut < max / 2) cut = window.lastIndexOf("\n");
+		if (cut < max / 2) cut = window.lastIndexOf(" ");
+		if (cut < max / 2) cut = max;
+		parts.push(rest.slice(0, cut).trimEnd());
+		rest = rest.slice(cut).trimStart();
+	}
+	if (rest !== "" || parts.length === 0) parts.push(rest);
+	return parts;
+}
+
+async function readBytes(request: IncomingMessage, limit: number): Promise<Buffer> {
+	let size = 0;
+	const chunks: Buffer[] = [];
+	for await (const chunk of request as AsyncIterable<Buffer>) {
+		size += chunk.length;
+		if (size > limit) throw new Error(`the body is larger than ${limit} bytes`);
+		chunks.push(chunk);
+	}
+	return Buffer.concat(chunks);
+}
+
+function reply(response: ServerResponse, status: number, text: string): void {
+	response.writeHead(status, { "content-type": "text/plain" });
+	response.end(text);
+}

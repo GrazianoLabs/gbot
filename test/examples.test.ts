@@ -217,6 +217,14 @@ describe("examples", () => {
 		expect(out).toContain("replies sent: 1");
 	});
 
+	it("telegram-agent answers the owner in the chat and drops repeats, strangers and unsigned updates", async () => {
+		const out = await example("telegram-agent");
+		expect(out).toContain('telegram: sendMessage to chat 1001 (reply to message 10): "echo: What is gbot?"');
+		expect(out).toContain("telegram: dropped: user 666 is not an owner");
+		expect(out).toContain("webhook 401: no secret, not Telegram");
+		expect(out).toContain("messages sent: 1");
+	});
+
 	it("gbot serve runs the example's config until it is stopped", async () => {
 		const data = await mkdtemp(join(tmpdir(), "gbot-serve-"));
 		const token = "test-token-0123456789";
