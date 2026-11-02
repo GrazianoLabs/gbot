@@ -32,7 +32,7 @@ gbot is a server for durable, always-on agents. It follows the system model from
   built on [pi-durable](https://github.com/earendil-works/pi/tree/main/packages/durable), which commits each step to
   storage before anything is shown, so a killed process resumes where it stopped. Package: `@gbot/server`.
 - **The agent's computer:** a machine the agent's tools run commands and edit files on. It holds no agent state, so it
-  can be stopped when idle and rebuilt at any time. Package: `@gbot/computer`.
+  can be saved or stopped when idle and rebuilt at any time. Package: `@gbot/computer`.
 
 One gbot server hosts one agent.
 
@@ -343,15 +343,21 @@ const agent = defineAgent({ name: "builder", model, extensions: [CodingTools] })
 const host = await AgentHost.open({ agent, storage, models, env: computer });
 // ...
 await host.close();
-await computer.close(); // shuts the VM down
+await computer.close(); // saves the VM, or shuts it down with idle: "stop"
 ```
 
 How it behaves:
 
 - **Boot on demand:** the VM boots at the first tool call, not when the host opens. `computer.start()` boots it
   ahead of time. A boot takes a few seconds.
-- **Stop when idle:** after `idleTimeoutMs` with no request in flight (default 10 minutes; `0` keeps it running), the
-  computer shuts the guest down cleanly. The next tool call boots it again. `computer.stop()` does the same at once.
+- **Save when idle:** after `idleTimeoutMs` with no request in flight (default 10 minutes; `0` keeps it running), the
+  computer saves the whole VM, memory included, and Firecracker exits. The next tool call restores it as it was, with
+  its processes, open programs and logins, instead of booting it. `close()` saves it too, so a restarted gbot gets the
+  same machine back. With `idle: "stop"` the computer shuts the guest down cleanly instead, and only the disk survives.
+  See [Snapshot on idle](#snapshot-on-idle).
+- **Saving or stopping at once:** `computer.suspend()` saves the VM now, whatever `idle` says. `computer.stop()` shuts
+  it down and discards a saved VM, so the next tool call boots it cold. `computer.suspended` says whether a saved VM is
+  waiting.
 - **Persistent disk:** the VM's disk is `stateDir/disk.ext4`, a sparse copy of its image made at first boot: the
   installed `rootfs.ext4`, or the one named by `image`. Files survive shutdowns, idle stops and gbot restarts. Delete
   the file to start from a clean image, and after `setup.sh install` rebuilds the base image with new keys, because the
@@ -365,7 +371,8 @@ How it behaves:
   make, Node.js 22 with npm, pip and venv, ripgrep and jq. The guest reaches the internet through NAT, so the agent can
   `apt-get install` or `npm install` more as it needs. `image: "desktop"` adds a screen and Chrome; see
   [The desktop image](#the-desktop-image).
-- **Logs:** `onLog` receives boots, adoptions and shutdowns. The guest's serial console goes to `stateDir/console.log`.
+- **Logs:** `onLog` receives boots, saves, restores, adoptions and shutdowns, and why a snapshot was not used. The
+  guest's serial console goes to `stateDir/console.log`.
 
 Under the hood, tools reach the guest through [pi-env](https://www.npmjs.com/package/@earendil-works/pi-env) 1.4.0. It
 is pi's remote execution environment: a small daemon that the computer deploys into the guest over SSH, checking its
@@ -376,11 +383,12 @@ Options of `firecrackerComputer()`:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `stateDir` | required | The VM's disk, config, console log and pid file |
+| `stateDir` | required | The VM's disk, config, console log and pid file, and its snapshot while it is saved |
 | `home` | `GBOT_FC_HOME`, else `~/.local/share/gbot/firecracker` | Where `setup.sh install` put Firecracker, the kernel, the base image and the keys |
 | `image` | `rootfs` | The image a new disk is copied from: a name, meaning `<home>/<name>.ext4`, or a path to an ext4 file. `rootfs` is the tools image, or the base image before `setup.sh tools`; `desktop` is the image `setup.sh desktop` builds |
 | `vcpus`, `memMib` | 2, 1024 | Guest size. Firecracker gives the guest memory only as it touches it, so on nucbox an idle 512 MiB VM used about 130 MiB of host memory |
-| `idleTimeoutMs` | 600 000 | Stop the VM after this long without requests; 0 never |
+| `idleTimeoutMs` | 600 000 | Save or stop the VM after this long without requests; 0 never |
+| `idle` | `"snapshot"` | What to do when idle and at `close()`: `"snapshot"` saves the VM, memory included; `"stop"` shuts it down |
 | `tap`, `hostIp`, `guestIp` | `gbot-tap0`, `172.16.0.1`, `172.16.0.2` | Must match `setup.sh network` |
 | `bootTimeoutMs` | 60 000 | How long to wait for the guest to answer SSH |
 | `name`, `onLog` | `gbot-vm`, none | The name used in logs; the log callback |
@@ -390,13 +398,45 @@ image, no `/dev/kvm`, or no tap device, with the `setup.sh` step that fixes it. 
 ready.
 
 `firecrackerComputer()` is `microvmComputer(firecrackerVm(options), options)`. `microvmComputer()` accepts any
-`MicroVm`, which is an object with `start()`, `stop()`, a `name` and a `workspace` directory. `testVm({ root })` is one
-that runs the same pi-env daemon on this machine with no isolation, so tests and examples run where there is no KVM.
-Example: [vm-computer](../examples/vm-computer/src/main.ts), which uses Firecracker with `GBOT_FC=1` on a prepared host
-and `testVm()` everywhere else. Add `GBOT_FC_IMAGE=desktop` to boot the desktop image.
+`MicroVm`, which is an object with `start()`, `stop()`, an optional `suspend()`, a `name` and a `workspace` directory. A
+`MicroVm` without `suspend()` is stopped when idle. `testVm({ root })` is one that runs the same pi-env daemon on this
+machine with no isolation, so tests and examples run where there is no KVM. Its `suspend()` only records the save, and
+`failNextSuspend()` and `failNextRestore()` make the next save or restore fail, to test the fallbacks.
+Example: [vm-computer](../examples/vm-computer/src/main.ts), which saves the machine between two questions and restores
+it at the next tool call. It uses Firecracker with `GBOT_FC=1` on a prepared host and `testVm()` everywhere else. Add
+`GBOT_FC_IMAGE=desktop` to boot the desktop image.
 
-Not built yet: the live view, and snapshot on idle, so that the VM resumes in milliseconds with its processes intact
-instead of booting again.
+### Snapshot on idle
+
+To save the VM, the computer:
+
+1. Runs `sync` in the guest, so the disk holds everything the guest has written.
+2. Pauses the VM and has Firecracker write a full snapshot to `stateDir/snapshot`: `vm.state` with the devices, and
+   `memory`, which is as large as `memMib`.
+3. Writes `snapshot.json` last, recording Firecracker's version, the kernel's SHA-256 and the machine's configuration,
+   then stops Firecracker.
+
+At the next tool call it checks `snapshot.json` against the machine, starts Firecracker, loads the snapshot, and deletes
+the files at once. Firecracker maps the memory file and reads pages as the guest touches them, so the file's space comes
+back when Firecracker exits. The computer then sets the guest's clock from the host's, because the guest's clock
+resumes from the moment it was saved, and deploys pi-env's daemon as after a boot.
+
+- **At most once:** after a restore the guest changes its disk, so the same memory must never run again. That is why
+  the files are deleted as soon as Firecracker has loaded them. If gbot dies while saving, the next computer adopts the
+  VM, resumes it if it was paused, and deletes the snapshot.
+- **Cold boot as the fallback:** the snapshot is deleted and the VM boots from its disk, as after an idle stop, when
+  `snapshot.json` is missing (gbot died while saving); when Firecracker, the kernel, `image`, `vcpus`, `memMib`, the
+  tap device or the addresses changed; when `stateDir` moved, because the snapshot records the disk by its path; when
+  the load fails; or when the guest does not answer SSH within `bootTimeoutMs`. The guest ran `sync`, so its disk is
+  sound. `onLog` says why.
+- **Disk space:** saving needs `memMib` plus 1 GiB free on `stateDir`'s file system. With less, the computer stops the
+  VM instead and logs why.
+- **Secrets:** the memory file holds everything in the guest's RAM, such as Chrome's cookies and anything the agent
+  typed. The files are mode 0600 in a 0700 directory. Keep `stateDir` where only gbot's user can read it, and treat a
+  copy of it taken while the VM is saved as holding those secrets.
+- **Network connections:** the guest's connections are saved with it. An idle one carries on after a restore, as
+  `desktopBrowser()`'s connection to Chrome does; one the other end gave up on while the VM was saved is closed, and
+  programs reconnect as they would after a network outage.
 
 ### The desktop image
 
@@ -505,8 +545,10 @@ const host = await AgentHost.open({ agent, storage, models, env: computer });
 `desktopBrowser()` connects to the DevTools the desktop image serves on the VM's port 9223. When Chrome isn't running,
 it opens it with `gbot-chrome` in the agent's computer, which boots the VM first if needed. So the agent browses in the
 same Chrome that computer use and [`gbot view`](#watching-the-agents-screen) see, and an agent can have both toolsets.
-Each action also makes a small request to the agent's computer, so a VM that only browses isn't stopped as idle, and
-one that was stopped boots again.
+Each action also reads the guest's boot ID through the agent's computer, so a VM that only browses isn't saved or
+stopped as idle, and one that was comes back first. A restored VM runs the same Chrome, so the connection, tab IDs and
+references carry on. After a cold boot the boot ID is new, so `desktopBrowser()` drops the old connection and opens a
+new one.
 Its options are `cdpBrowser()`'s, below, plus `address` (default `172.16.0.2`; pass your `guestIp` if you changed it),
 `port` (default 9223) and `startTimeoutMs` (default 30 s).
 
@@ -578,8 +620,8 @@ open http://192.168.1.20:6080/#mWq3Jx0bVd1c8kq9Z2lH4A
 
 The page connects to x11vnc in the desktop VM through the server, using [noVNC](https://github.com/novnc/noVNC). It
 scales the screen to the window, and shows whether it is live. When the VM is not running, the page says so and keeps
-trying, so you can open it first and then start the agent: the VM boots at the agent's first tool call, and stops when
-the agent has been idle for 10 minutes.
+trying, so you can open it first and then start the agent: the VM boots at the agent's first tool call, and is saved
+when the agent has been idle for 10 minutes. The page then waits for it to come back.
 
 - **View only:** by default viewers only watch. The server enforces this, whatever the viewer's software does: it reads
   the VNC protocol the viewer sends and passes on only the messages that ask for screen updates. Key presses, pointer
@@ -791,9 +833,9 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `firecrackerComputer` | `(options) => MicrovmComputer` | The agent's Firecracker microVM; see section 10 |
 | `firecrackerHostProblem` | `({ home?, tap?, image? }?) => Promise<string \| undefined>` | Why this host cannot boot the VM, or `undefined` |
 | `firecrackerVm` | `(options) => MicroVm` | The Firecracker machine on its own |
-| `microvmComputer` | `(vm, { idleTimeoutMs?, onLog? }?) => MicrovmComputer` | Boot on first use, stop when idle, one directory per conversation |
-| `MicrovmComputer` | `(target) => Promise<RemoteExecutionEnv>` plus `start()`, `stop()`, `close()`, `running`, `vm` | Pass it as `AgentHost.open({ env })` |
-| `testVm` | `({ root, name? }) => TestVm` | A `MicroVm` stand-in on this machine for tests; counts `starts` and `stops` |
+| `microvmComputer` | `(vm, { idleTimeoutMs?, idle?, onLog? }?) => MicrovmComputer` | Boot on first use, save or stop when idle, one directory per conversation |
+| `MicrovmComputer` | `(target) => Promise<RemoteExecutionEnv>` plus `start()`, `suspend()`, `stop()`, `close()`, `running`, `suspended`, `vm` | Pass it as `AgentHost.open({ env })` |
+| `testVm` | `({ root, name?, snapshots? }) => TestVm` | A `MicroVm` stand-in on this machine for tests; counts `starts`, `stops`, `suspends` and `restores`; `failNextSuspend()`, `failNextRestore()` |
 | `microvmConfig`, `guestMac` | | Firecracker's config file and the guest MAC, exported for tests |
 | `ComputerUse`, `computerUse` | `Extension`; `({ name?, desktop?, omit? }?) => Extension` | Claude's computer use tools; see [Computer use](#computer-use) |
 | `Desktop` | interface | The screen, mouse and keyboard the tools work |
@@ -820,7 +862,6 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 
 | Feature | Milestone |
 | --- | --- |
-| Snapshot on idle | 3 |
 | HTTP API, router, then email (SendGrid) and Telegram (webhooks) channels; cron routines | 4 |
 | Layered memory, compaction while the cache is warm, approval gates, NeMo Gym rollout export | 5 |
 | Postgres storage, helpers, shell-command auto-review, telemetry | 6 |

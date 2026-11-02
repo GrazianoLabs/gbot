@@ -293,15 +293,17 @@ describe.skipIf(executable === undefined)("cdpBrowser with Chrome", () => {
 		const commands: unknown[] = [];
 		let launched: TestChrome | undefined;
 		let touched = 0;
+		let bootId = "boot-1";
 		const env = {
 			exec: async (command: unknown) => {
 				commands.push(command);
 				launched = await launchChrome(executable as string, devtools);
 				return { ok: true, value: { exitCode: 0 } };
 			},
-			fileInfo: async () => {
+			readTextFile: async (path: string) => {
+				expect(path).toBe("/proc/sys/kernel/random/boot_id");
 				touched++;
-				return { ok: true, value: {} };
+				return { ok: true, value: `${bootId}\n` };
 			},
 		} as unknown as ExecutionEnv;
 		const desktop = await desktopBrowser({ address: "127.0.0.1", port: devtools })(
@@ -313,15 +315,28 @@ describe.skipIf(executable === undefined)("cdpBrowser with Chrome", () => {
 			expect(opened.text).toBe(`Navigated to ${base}/two.`);
 			await desktop.run({ member: "list_tabs", input: {} }, BACKGROUND_CONTEXT);
 			expect(commands).toEqual([["gbot-chrome", "about:blank"]]);
-			// Each action counted as activity on the agent's computer, so its VM isn't stopped as idle.
+			// Each action counted as activity on the agent's computer, so its VM isn't saved or stopped as idle.
 			expect(touched).toBe(2);
+			// With the same boot ID, as after a restore, the connection and the references it handed out carry on.
+			await desktop.run({ member: "navigate", input: { url: `${base}/` } }, BACKGROUND_CONTEXT);
+			const tree = (await desktop.run({ member: "read_page", input: {} }, BACKGROUND_CONTEXT)).text;
+			const ref = /link "Second page" \[(ref_\d+)\]/.exec(tree ?? "")?.[1] ?? "";
+			expect(ref).not.toBe("");
+			const hover = { member: "hover", input: { target: { type: "ref", ref } } } as const;
+			await desktop.run(hover, BACKGROUND_CONTEXT);
+			// A new boot ID means Chrome started afresh, so the old connection, and its references, are dropped.
+			bootId = "boot-2";
+			await expect(desktop.run(hover, BACKGROUND_CONTEXT)).rejects.toThrow(/stale or not found/);
+			expect(commands).toHaveLength(1);
 		} finally {
 			(desktop as CdpBrowser).close();
 			await launched?.close();
 		}
 
+		// A computer without /proc still counts the action as activity.
 		const nothing = {
 			exec: async () => ({ ok: true, value: { exitCode: 0 } }),
+			readTextFile: async () => ({ ok: false, error: new Error("no such file") }),
 			fileInfo: async () => ({ ok: true, value: {} }),
 		} as unknown as ExecutionEnv;
 		const missing = await desktopBrowser({ address: "127.0.0.1", port: devtools, startTimeoutMs: 500 })(

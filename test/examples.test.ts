@@ -80,11 +80,16 @@ describe("examples", () => {
 		expect(out).toContain("answer: Done: deployed build 42.");
 	});
 
-	it("vm-computer runs the agent's tools on its machine", async () => {
+	it("vm-computer runs the agent's tools on its machine, and saves and restores it", async () => {
 		const out = await example("vm-computer");
 		expect(out).toContain("machine: testVm");
 		expect(out).toContain("The computer printed:\nhello from the agent's computer\nLinux\n");
-		expect(out).toContain("[computer] test-vm: stopping (closing)");
+		expect(out).toMatch(
+			/\[computer\] test-vm: suspending \(asked to suspend\)\n\[computer\] test-vm: saved in \d+ ms\n/,
+		);
+		expect(out).toContain("suspended: true\n");
+		expect(out).toContain("The file still says: hello from the agent's computer");
+		expect(out).toContain("[computer] test-vm: stopping (asked to stop)");
 	});
 
 	it("computer-use runs a batch of actions on a fake desktop", async () => {

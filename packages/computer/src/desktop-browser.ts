@@ -18,14 +18,16 @@ export interface DesktopBrowserOptions extends Omit<CdpBrowserOptions, "endpoint
  * The Chrome on the agent's desktop image, for `browserUse({ browser: desktopBrowser() })`. It works Chrome through
  * the DevTools the image serves on the VM's port 9223. When Chrome is not running, it opens it with `gbot-chrome` in
  * the agent's computer, which also boots the VM. So the agent browses in the same Chrome that computer use and
- * `gbot view` see. Each action also makes a small request to the agent's computer, so a VM that only browses is not
- * stopped as idle, and one that was stopped boots again. Use one per agent: it holds the tab IDs and references it
- * handed out.
+ * `gbot view` see. Each action also reads the guest's boot ID through the agent's computer, so a VM that only browses
+ * is not saved or stopped as idle, and one that was comes back first. A restored VM has the same boot ID and the same
+ * Chrome, so the connection, tab IDs and references carry on; a new boot ID means Chrome started afresh, so it drops the
+ * old connection. Use one per agent: it holds the tab IDs and references it handed out.
  */
 export function desktopBrowser(options: DesktopBrowserOptions = {}): BrowserUseOptions["browser"] {
 	const { address = "172.16.0.2", port = 9223, startTimeoutMs = 30_000, ...rest } = options;
 	const base = `http://${address}:${port}`;
 	let env: ExecutionEnv | undefined;
+	let bootId: string | undefined;
 
 	async function endpoint(context: Context): Promise<string> {
 		try {
@@ -67,11 +69,21 @@ export function desktopBrowser(options: DesktopBrowserOptions = {}): BrowserUseO
 	const chrome = cdpBrowser({ ...rest, endpoint });
 	const browser: CdpBrowser = {
 		run: async (call, context) => {
-			// Browser actions reach Chrome directly, not through the agent's computer, which stops the VM when it sees no
-			// requests for a while. A small request first counts as activity, and boots the VM again if it had stopped.
-			const live = await env?.fileInfo("/", context);
-			if (live !== undefined && !live.ok)
-				throw new Error(`the agent's computer is not reachable: ${live.error.message}`);
+			if (env !== undefined) {
+				// Browser actions reach Chrome directly, not through the agent's computer, which saves or stops the VM when
+				// it sees no requests for a while. A small request first counts as activity, and brings the VM back if it
+				// was away.
+				const boot = await env.readTextFile("/proc/sys/kernel/random/boot_id", context);
+				if (boot.ok) {
+					const id = boot.value.trim();
+					// The guest booted cold, so Chrome is new and the old connection leads nowhere.
+					if (bootId !== undefined && id !== bootId) chrome.close();
+					bootId = id;
+				} else {
+					const live = await env.fileInfo("/", context);
+					if (!live.ok) throw new Error(`the agent's computer is not reachable: ${live.error.message}`);
+				}
+			}
 			return await chrome.run(call, context);
 		},
 		close: () => chrome.close(),

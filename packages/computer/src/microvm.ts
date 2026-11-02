@@ -16,8 +16,17 @@ export interface MicroVm {
 	 * before the daemon's `serve` arguments.
 	 */
 	start(): Promise<readonly string[]>;
-	/** Shut the machine down. Its disk is kept, so the next `start()` finds the same files. */
+	/**
+	 * Shut the machine down. Its disk is kept, so the next `start()` finds the same files. A saved machine is
+	 * discarded, so the next `start()` boots cold.
+	 */
 	stop(): Promise<void>;
+	/**
+	 * Save the whole machine, memory included, and shut it down, so the next `start()` restores it with its processes
+	 * as they were. Resolves `"stopped"` when the machine could not be saved and was stopped instead. Optional: a
+	 * machine without it is stopped when idle.
+	 */
+	suspend?(): Promise<"suspended" | "stopped">;
 }
 
 export interface MicrovmComputerOptions {
@@ -26,6 +35,12 @@ export interface MicrovmComputerOptions {
 	 * minutes; 0 keeps it running until `stop()` or `close()`.
 	 */
 	readonly idleTimeoutMs?: number;
+	/**
+	 * What to do with the machine when it is idle and at `close()`: `"snapshot"`, the default, saves it with
+	 * `vm.suspend()` so the next tool call finds its processes as they were; `"stop"` shuts it down, keeping only its
+	 * disk. A machine that cannot be saved is stopped either way.
+	 */
+	readonly idle?: "snapshot" | "stop";
 	/** Lifecycle messages and the daemon's diagnostics. */
 	readonly onLog?: (text: string) => void;
 }
@@ -36,11 +51,20 @@ export interface MicrovmComputer {
 	readonly vm: MicroVm;
 	/** Whether the machine is up as far as this computer knows. */
 	readonly running: boolean;
+	/** Whether this computer saved the machine and the next tool call will restore it. */
+	readonly suspended: boolean;
 	/** Boot now instead of at the first tool call. */
 	start(): Promise<void>;
-	/** Stop the machine now. Requests still in flight fail; the next tool call boots it again. */
+	/**
+	 * Save the machine now, whatever `idle` says, so the next tool call restores it. Requests still in flight fail. A
+	 * machine that cannot be saved is stopped.
+	 */
+	suspend(): Promise<void>;
+	/**
+	 * Stop the machine now and discard a saved one. Requests still in flight fail; the next tool call boots it cold.
+	 */
 	stop(): Promise<void>;
-	/** Stop the machine and the idle timer, for shutdown. */
+	/** Save or stop the machine, as `idle` says, and stop the idle timer, for shutdown. */
 	close(): Promise<void>;
 }
 
@@ -48,14 +72,17 @@ const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 
 /**
  * Give an agent a machine of its own: each conversation gets a working directory under `vm.workspace`, and tools reach
- * it through a pi-env `RemoteExecutionEnv`. The machine boots at the first tool call and stops after
- * `idleTimeoutMs` without requests. Its disk outlives it, so a stopped computer is rebuilt with the same files.
+ * it through a pi-env `RemoteExecutionEnv`. The machine boots at the first tool call. After `idleTimeoutMs` without
+ * requests it is saved, memory included, when the machine supports it, and stopped otherwise; the next tool call
+ * restores or boots it. Its disk outlives it either way, so the files are always there.
  */
 export function microvmComputer(vm: MicroVm, options: MicrovmComputerOptions = {}): MicrovmComputer {
 	const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+	const save = (options.idle ?? "snapshot") === "snapshot";
 	const log = options.onLog ?? (() => {});
 	let connection: TrackedConnection | undefined;
 	let running = false;
+	let suspended = false;
 	let inFlight = 0;
 	let idleTimer: NodeJS.Timeout | undefined;
 	// Boots and shutdowns run one at a time, in the order asked.
@@ -72,20 +99,35 @@ export function microvmComputer(vm: MicroVm, options: MicrovmComputerOptions = {
 			const command = await vm.start();
 			if (!running) log(`${vm.name}: up in ${Date.now() - started} ms\n`);
 			running = true;
+			suspended = false;
 			return command;
 		});
 
-	const shutdown = (why: string) =>
+	/** Save the machine when `how` is "suspend" and it can be saved; otherwise stop it. */
+	const shutdown = (why: string, how: "suspend" | "stop") =>
 		serially(async () => {
 			clearTimeout(idleTimer);
 			idleTimer = undefined;
 			connection?.close();
 			connection = undefined;
-			if (!running) return;
+			if (how === "suspend" && vm.suspend !== undefined) {
+				if (!running) return;
+				log(`${vm.name}: suspending (${why})\n`);
+				const started = Date.now();
+				const outcome = await vm.suspend();
+				running = false;
+				suspended = outcome === "suspended";
+				log(suspended ? `${vm.name}: saved in ${Date.now() - started} ms\n` : `${vm.name}: stopped instead\n`);
+				return;
+			}
+			// An explicit stop also discards a saved machine.
+			if (!running && !(how === "stop" && suspended)) return;
 			log(`${vm.name}: stopping (${why})\n`);
 			await vm.stop();
 			running = false;
+			suspended = false;
 		});
+	const policy = save ? "suspend" : "stop";
 
 	const hooks = {
 		begin() {
@@ -97,7 +139,10 @@ export function microvmComputer(vm: MicroVm, options: MicrovmComputerOptions = {
 			inFlight--;
 			if (inFlight === 0 && idleTimeoutMs > 0) {
 				idleTimer = setTimeout(() => {
-					if (inFlight === 0) void shutdown(`idle for ${idleTimeoutMs} ms`);
+					if (inFlight === 0)
+						void shutdown(`idle for ${idleTimeoutMs} ms`, policy).catch((error: unknown) =>
+							log(`${vm.name}: ${error instanceof Error ? error.message : String(error)}\n`),
+						);
 				}, idleTimeoutMs);
 				idleTimer.unref();
 			}
@@ -120,6 +165,7 @@ export function microvmComputer(vm: MicroVm, options: MicrovmComputerOptions = {
 	return Object.defineProperties(computer, {
 		vm: { value: vm },
 		running: { get: () => running },
+		suspended: { get: () => suspended },
 		start: {
 			value: async () => {
 				hooks.begin();
@@ -130,8 +176,9 @@ export function microvmComputer(vm: MicroVm, options: MicrovmComputerOptions = {
 				}
 			},
 		},
-		stop: { value: () => shutdown("asked to stop") },
-		close: { value: () => shutdown("closing") },
+		suspend: { value: () => shutdown("asked to suspend", "suspend") },
+		stop: { value: () => shutdown("asked to stop", "stop") },
+		close: { value: () => shutdown("closing", policy) },
 	}) as MicrovmComputer;
 }
 

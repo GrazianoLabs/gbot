@@ -1,7 +1,8 @@
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	type CdpBrowser,
@@ -16,6 +17,23 @@ import {
 } from "../src/index.ts";
 
 const target = (conversationId: string) => ({ conversationId }) as never;
+
+/** Run a shell command in the guest and return its output, failing on a non-zero exit. */
+async function sh(env: ExecutionEnv, command: string): Promise<string> {
+	let output = "";
+	const result = await env.exec(
+		command,
+		{
+			onOutput: (text) => {
+				output += text;
+			},
+		},
+		BACKGROUND_CONTEXT,
+	);
+	if (!result.ok) throw result.error;
+	if (result.value.exitCode !== 0) throw new Error(`${command} exited with ${result.value.exitCode}: ${output}`);
+	return output;
+}
 
 describe("firecracker config", () => {
 	it("encodes the guest address in its MAC", () => {
@@ -103,6 +121,8 @@ describe.runIf(process.env.GBOT_FC_TEST === "1")("firecrackerComputer on this ho
 		stateDir,
 		memMib: Number(process.env.GBOT_FC_MEM_MIB ?? 512),
 		idleTimeoutMs: 0,
+		// The tests save the machine when they mean to; teardown shuts it down.
+		idle: "stop" as const,
 		onLog: (text: string) => void log.push(text),
 	});
 
@@ -150,6 +170,52 @@ describe.runIf(process.env.GBOT_FC_TEST === "1")("firecrackerComputer on this ho
 		expect(text.ok && text.value).toBe("on the VM's disk");
 		await next.close();
 	}, 180_000);
+
+	it("saves the VM with its processes, restores it once, and boots cold after stop()", async () => {
+		const env = await computer(target("conv-a"));
+		// A process, and a file in /run, which is in memory: both are gone after a cold boot.
+		await sh(env, "setsid sleep 100000 </dev/null >/dev/null 2>&1 & echo $! > /run/gbot-test.pid");
+		const bootId = await sh(env, "cat /proc/sys/kernel/random/boot_id");
+
+		await computer.suspend();
+		expect(computer.suspended).toBe(true);
+		const snapshot = join(stateDir, "snapshot");
+		expect((await readdir(snapshot)).sort()).toEqual(["memory", "snapshot.json", "vm.state"]);
+		for (const file of ["memory", "vm.state", "snapshot.json"]) {
+			expect((await stat(join(snapshot, file))).mode & 0o777).toBe(0o600);
+		}
+		expect(log.join("")).toMatch(/gbot-vm: saved in \d+ ms\n/);
+
+		const again = await computer(target("conv-a"));
+		expect(log.join("")).toContain("gbot-vm: restoring it from its snapshot\n");
+		expect(await sh(again, "cat /proc/sys/kernel/random/boot_id")).toBe(bootId);
+		expect(await sh(again, "kill -0 $(cat /run/gbot-test.pid) && echo alive")).toBe("alive\n");
+		// Restored at most once: the files are gone as soon as Firecracker has loaded them.
+		await expect(access(snapshot)).rejects.toThrow();
+		// The guest's clock was set from the host's.
+		const skew = Number(await sh(again, "date +%s")) - Date.now() / 1000;
+		expect(Math.abs(skew)).toBeLessThan(5);
+
+		await computer.suspend();
+		await computer.stop();
+		await expect(access(snapshot)).rejects.toThrow();
+		const cold = await computer(target("conv-a"));
+		expect(await sh(cold, "cat /proc/sys/kernel/random/boot_id")).not.toBe(bootId);
+		expect(await sh(cold, "test -e /run/gbot-test.pid || echo gone")).toBe("gone\n");
+	}, 300_000);
+
+	it("deletes a snapshot that does not fit the machine, and boots cold", async () => {
+		await computer.start();
+		await computer.suspend();
+		// The same directory with more memory, as after a change to the agent's options.
+		const bigger = firecrackerComputer({ ...options(), memMib: options().memMib + 256 });
+		const env = await bigger(target("conv-a"));
+		expect(log.join("")).toMatch(/its snapshot was made with memMib \d+, and this machine has \d+; deleting it/);
+		await expect(access(join(stateDir, "snapshot"))).rejects.toThrow();
+		const text = await env.readTextFile("kept.txt", BACKGROUND_CONTEXT);
+		expect(text.ok && text.value).toBe("on the VM's disk");
+		await bigger.stop();
+	}, 300_000);
 });
 
 /**
@@ -166,7 +232,7 @@ describe.runIf(process.env.GBOT_FC_TEST === "1" && desktopBuilt)("firecrackerCom
 
 	beforeAll(async () => {
 		stateDir = await mkdtemp(join(tmpdir(), "gbot-fc-desktop-"));
-		computer = firecrackerComputer({ stateDir, image: "desktop", memMib: 2048, idleTimeoutMs: 0 });
+		computer = firecrackerComputer({ stateDir, image: "desktop", memMib: 2048, idleTimeoutMs: 0, idle: "stop" });
 	});
 	afterAll(async () => {
 		await computer?.close();
@@ -204,4 +270,28 @@ describe.runIf(process.env.GBOT_FC_TEST === "1" && desktopBuilt)("firecrackerCom
 			(browser as CdpBrowser).close();
 		}
 	}, 180_000);
+
+	it("keeps Chrome, its tabs and the DevTools connection across a suspend", async () => {
+		const env = await computer(target("conv-desktop"));
+		const browser = await desktopBrowser()({ env } as never, BACKGROUND_CONTEXT);
+		try {
+			await browser.run({ member: "navigate", input: { url: "example.com" } }, BACKGROUND_CONTEXT);
+			const page = await browser.run({ member: "read_page", input: { filter: "all" } }, BACKGROUND_CONTEXT);
+			const ref = /link ".+" \[(ref_\d+)\]/.exec(page.text ?? "")?.[1] ?? "";
+			expect(ref).not.toBe("");
+
+			await computer.suspend();
+			expect(computer.suspended).toBe(true);
+			// The next action restores the VM, and the reference handed out before the suspend still works.
+			const hovered = await browser.run(
+				{ member: "hover", input: { target: { type: "ref", ref } } },
+				BACKGROUND_CONTEXT,
+			);
+			expect(hovered.text).toContain(ref);
+			const tabs = await browser.run({ member: "list_tabs", input: {} }, BACKGROUND_CONTEXT);
+			expect(tabs.state?.tabs.find((tab) => tab.active)?.url).toBe("https://example.com/");
+		} finally {
+			(browser as CdpBrowser).close();
+		}
+	}, 300_000);
 });
