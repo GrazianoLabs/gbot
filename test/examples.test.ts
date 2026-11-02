@@ -12,6 +12,7 @@ function offlineEnv(): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = { ...process.env, NODE_NO_WARNINGS: "1" };
 	delete env.ANTHROPIC_API_KEY; // always the faux model in tests
 	delete env.GBOT_FC; // and never a real microVM
+	delete env.GBOT_CDP; // or a real browser
 	return env;
 }
 
@@ -91,6 +92,16 @@ describe("examples", () => {
 		expect(out).toContain("machine: fakeDesktop");
 		expect(out).toContain('action: click "left" 1 [640,62]\naction: type "example.com"\naction: key "Return" 1\n');
 		expect(out).toContain("answer: I ran 5 actions and looked at the screen 2 times.");
+	});
+
+	it("browser-use searches a fake site by element reference", async () => {
+		const out = await example("browser-use");
+		expect(out).toContain("browser: fakeBrowser");
+		expect(out).toContain(
+			'action: form_input target={"type":"ref","ref":"ref_3"} value="durable tasks"\n' +
+				'action: left_click target={"type":"ref","ref":"ref_4"}\naction: get_page_text\n',
+		);
+		expect(out).toContain("answer: The docs say: 1 result. Durable tasks: a task sleeps");
 	});
 
 	it("live-view shows the agent's screen to a viewer whose input goes nowhere", async () => {

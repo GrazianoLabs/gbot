@@ -1,17 +1,15 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Context } from "@earendil-works/chord/context";
 import {
-	type ConversationId,
 	defineExtension,
 	defineTool,
 	type Extension,
-	GenerationTask,
-	hook,
 	type ToolExecutionApi,
 	type ToolExecutionResult,
 	type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
+import { batchHalted, endBatchHook, haltBatch } from "./batch.ts";
 import type { ComputerMember } from "./toolset.ts";
 import { xdotoolDesktop } from "./xdotool.ts";
 
@@ -84,13 +82,11 @@ const Seconds = Type.Number({ minimum: 0, maximum: 300 });
  * safe to rerun after a crash, and the rest are not. When an action fails, the rest of the batch is answered with
  * `NOT_EXECUTED` instead of running, as the API requires.
  *
- * gbot sends these tools to Claude as the toolset (see `withComputerToolset()`), so the request has one toolset entry
+ * gbot sends these tools to Claude as the toolset (see `withClientToolsets()`), so the request has one toolset entry
  * instead of 17 tool definitions. The descriptions and schemas here are for other providers and for tests.
  */
 export function computerUse(options: ComputerUseOptions = {}): Extension {
 	const desktopFor = options.desktop ?? ((api: ToolExecutionApi) => xdotoolDesktop(api.env));
-	// Conversations whose current batch has a failed action. The generation's afterTools hook ends the batch.
-	const halted = new Set<ConversationId>();
 
 	function member<P extends Parameters<typeof defineTool>[0]["parameters"]>(
 		name: ComputerMember,
@@ -106,11 +102,11 @@ export function computerUse(options: ComputerUseOptions = {}): Extension {
 			replay,
 			executionMode: "sequential",
 			execute: async (args, api, context) => {
-				if (halted.has(api.conversationId)) return error(NOT_EXECUTED);
+				if (batchHalted(api.conversationId)) return error(NOT_EXECUTED);
 				try {
 					return await run(args as never, desktopFor(api, context), context);
 				} catch (cause) {
-					halted.add(api.conversationId);
+					haltBatch(api.conversationId);
 					return error(cause instanceof Error ? cause.message : String(cause));
 				}
 			},
@@ -260,13 +256,7 @@ export function computerUse(options: ComputerUseOptions = {}): Extension {
 	return defineExtension({
 		name: options.name ?? "gbot.computer-use",
 		tools: tools.filter((tool) => !omitted.has(tool.name)),
-		hooks: [
-			hook(GenerationTask, {
-				afterTools: (_assistant, _results, api) => {
-					halted.delete(api.conversationId);
-				},
-			}),
-		],
+		hooks: [endBatchHook()],
 	});
 }
 

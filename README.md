@@ -21,7 +21,8 @@ The system has three parts:
 
 > Status: milestones 1 and 2 (scaffold, durable tasks, crash recovery, `gbot chat`), and milestone 3 in progress: the
 > Firecracker host setup script, guest images with developer tools and with a desktop and Chrome,
-> `firecrackerComputer()`, Claude's computer use on that desktop, and `gbot view` to watch it live. The API will change.
+> `firecrackerComputer()`, Claude's computer use on that desktop, `gbot view` to watch it live, and Claude's browser use
+> on Chrome over the DevTools Protocol. The API will change.
 
 ## Layout
 

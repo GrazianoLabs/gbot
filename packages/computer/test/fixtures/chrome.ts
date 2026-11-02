@@ -1,0 +1,72 @@
+// Launch a headless Chrome for the CDP tests: GBOT_TEST_CHROME, else Playwright's Chromium, else google-chrome.
+import { type ChildProcess, spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+export function findChrome(): string | undefined {
+	const fromEnv = process.env.GBOT_TEST_CHROME;
+	if (fromEnv) return fromEnv;
+	const playwright = "/opt/pw-browsers";
+	const candidates: string[] = [];
+	if (existsSync(playwright)) {
+		for (const name of readdirSync(playwright).sort().reverse()) {
+			if (/^chromium-\d+$/.test(name)) candidates.push(join(playwright, name, "chrome-linux64", "chrome"));
+		}
+	}
+	candidates.push("/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser");
+	return candidates.find((path) => existsSync(path));
+}
+
+export interface TestChrome {
+	readonly endpoint: string;
+	close(): Promise<void>;
+}
+
+export async function launchChrome(executable: string): Promise<TestChrome> {
+	const profile = mkdtempSync(join(tmpdir(), "gbot-chrome-"));
+	const args = [
+		"--headless=new",
+		"--remote-debugging-port=0",
+		"--remote-debugging-address=127.0.0.1",
+		`--user-data-dir=${profile}`,
+		"--no-first-run",
+		"--no-default-browser-check",
+		"--no-proxy-server",
+		"--disable-gpu",
+		"--window-size=1280,800",
+		// Root can't use the sandbox, and Ubuntu 24.04 (GitHub's runners) blocks the user namespaces it needs. The tests
+		// open only their own local pages.
+		"--no-sandbox",
+		"about:blank",
+	];
+	const child: ChildProcess = spawn(executable, args, { stdio: ["ignore", "ignore", "pipe"] });
+	const endpoint = await new Promise<string>((resolve, reject) => {
+		let output = "";
+		const timer = setTimeout(() => reject(new Error(`Chrome did not start:\n${output}`)), 15_000);
+		child.stderr?.on("data", (chunk: Buffer) => {
+			output += chunk.toString();
+			const match = /DevTools listening on (ws:\/\/\S+)/.exec(output);
+			if (match?.[1] !== undefined) {
+				clearTimeout(timer);
+				resolve(match[1]);
+			}
+		});
+		child.once("exit", (code) => {
+			clearTimeout(timer);
+			reject(new Error(`Chrome exited with ${code}:\n${output}`));
+		});
+	});
+	return {
+		endpoint,
+		close: async () => {
+			if (child.exitCode === null) {
+				const exited = new Promise((resolve) => child.once("exit", resolve));
+				child.kill("SIGTERM");
+				await exited;
+			}
+			// Chrome's helpers can still be writing to the profile for a moment after it exits.
+			rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+		},
+	};
+}

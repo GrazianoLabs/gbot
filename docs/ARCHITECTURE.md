@@ -116,12 +116,18 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
      and pinned Chrome for Testing, run by an unprivileged `agent` user; `firecrackerComputer({ image: "desktop" })`
      boots it. *(#7)*
    - Computer use: `ComputerUse` runs Claude's `computer_toolset_20260801` members on the desktop through xdotool,
-     in order, halting a batch at the first failure. pi-ai 1.4.0 sends only plain tools, so `withComputerToolset()`
-     rewrites each Anthropic request in pi-ai's `onPayload` hook into the toolset form. *(#8)*
+     in order, halting a batch at the first failure. pi-ai 1.4.0 sends only plain tools, so the bridge (now
+     `withClientToolsets()`) rewrites each Anthropic request in pi-ai's `onPayload` hook into the toolset form. *(#8)*
    - Live view: `gbot view` and `startViewServer()` serve noVNC and a WebSocket bridge to the desktop's x11vnc, behind
      a random token. Viewers only watch unless `--control`: the bridge parses the viewer's RFB stream and passes only
-     screen update requests, so view-only holds whatever the viewer's software does. *(this PR)*
-   - Next: Chrome's browser toolset, then snapshot on idle and restore.
+     screen update requests, so view-only holds whatever the viewer's software does. *(#9)*
+   - Browser use: `browserUse()` runs Claude's `browser_toolset_20260801` members on a `Browser`; `cdpBrowser()` works
+     Chrome over the DevTools Protocol, with accessibility-tree reads, element references per document, tab IDs that
+     survive reconnects, and an allowlist for `navigate`. The members share names with computer use, so gbot registers
+     them as `browser_<member>`; `withClientToolsets()` strips the prefix in `onPayload`, puts it back on Claude's calls
+     in pi-ai's `onProviderStreamEvent` hook, and adds each result's `browser_state` block, kept in the tool result's
+     `details`. *(this PR)*
+   - Next: DevTools from the desktop image to the host, a live run, then snapshot on idle and restore.
 4. **Server and channels:** Hono API, router feeding submissions, HTTP and WebSocket, then email and Telegram; cron
    routines as sleeping tasks.
 5. **Memory and context:** layered memory, compaction while warm, file offload, approval gates, NeMo Gym rollout

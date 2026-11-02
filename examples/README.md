@@ -11,6 +11,7 @@ scripted model, so they run offline and in CI. With the key set, the model-backe
 | [crash-recovery](crash-recovery/src/main.ts) | Kill the server with SIGKILL mid-tool-call; a new server finishes the run | `pnpm --filter @gbot/example-crash-recovery start` |
 | [vm-computer](vm-computer/src/main.ts) | Give an agent a machine of its own: a Firecracker microVM with `GBOT_FC=1` on a prepared host (add `GBOT_FC_IMAGE=desktop` for the desktop image), else `testVm()` | `pnpm --filter @gbot/example-vm-computer start` |
 | [computer-use](computer-use/src/main.ts) | Let Claude see a screen and use the mouse and keyboard: `computerUse()` on a fake desktop offline, or Chrome on the desktop image with `GBOT_FC=1` and `ANTHROPIC_API_KEY` | `pnpm --filter @gbot/example-computer-use start` |
+| [browser-use](browser-use/src/main.ts) | Let Claude browse with its browser use tools: `browserUse()` reads pages as accessibility trees and clicks and fills forms by element reference, on `fakeBrowser()` offline, or a real Chrome through `cdpBrowser()` with `GBOT_CDP` and `ANTHROPIC_API_KEY` | `pnpm --filter @gbot/example-browser-use start` |
 | [live-view](live-view/src/main.ts) | Watch the agent's screen in a browser with `startViewServer()` (or `gbot view`): view only by default, enforced by the server; a fake desktop offline, the desktop VM with `GBOT_FC=1` | `pnpm --filter @gbot/example-live-view start` |
 | [cli-chat](cli-chat/src/agent.ts) | An agent module for the `gbot chat` CLI | `pnpm --filter @gbot/example-cli-chat start` (or `start:faux` offline) |
 

@@ -6,8 +6,8 @@ import {
 	encodePng,
 	keyNames,
 	parseCursor,
-	toComputerToolsetRequest,
-	withComputerToolset,
+	toClientToolsetRequest,
+	withClientToolsets,
 	xdotoolCommands,
 } from "../src/index.ts";
 
@@ -19,10 +19,10 @@ const tool = (name: string, extra: object = {}) => ({
 	...extra,
 });
 
-describe("toComputerToolsetRequest", () => {
+describe("toClientToolsetRequest", () => {
 	it("leaves a request without computer tools alone", () => {
-		expect(toComputerToolsetRequest({ model: "m", tools: [tool("bash")], messages: [] })).toBeUndefined();
-		expect(toComputerToolsetRequest({ model: "m", messages: [] })).toBeUndefined();
+		expect(toClientToolsetRequest({ model: "m", tools: [tool("bash")], messages: [] })).toBeUndefined();
+		expect(toClientToolsetRequest({ model: "m", messages: [] })).toBeUndefined();
 	});
 
 	it("sends the members as one toolset entry and tags their calls and results", () => {
@@ -57,7 +57,7 @@ describe("toComputerToolsetRequest", () => {
 			],
 		};
 		const before = JSON.stringify(payload);
-		const request = toComputerToolsetRequest(payload);
+		const request = toClientToolsetRequest(payload);
 		expect(JSON.stringify(payload)).toBe(before);
 
 		expect(request?.tools).toEqual([
@@ -71,7 +71,7 @@ describe("toComputerToolsetRequest", () => {
 	});
 
 	it("drops the betas field when the only beta is the one the toolset rejects", () => {
-		const request = toComputerToolsetRequest({
+		const request = toClientToolsetRequest({
 			betas: ["fine-grained-tool-streaming-2025-05-14"],
 			tools: COMPUTER_MEMBERS.map((name) => tool(name)),
 			messages: [],
@@ -81,7 +81,7 @@ describe("toComputerToolsetRequest", () => {
 	});
 });
 
-describe("withComputerToolset", () => {
+describe("withClientToolsets", () => {
 	function recordingModels() {
 		const calls: { method: string; options: { onPayload?: (p: unknown, m: unknown) => unknown } | undefined }[] = [];
 		const models = {
@@ -97,8 +97,8 @@ describe("withComputerToolset", () => {
 
 	it("rewrites Anthropic requests after the caller's own onPayload", async () => {
 		const { calls, models } = recordingModels();
-		const bridged = withComputerToolset(models);
-		expect(withComputerToolset(bridged)).toBe(bridged);
+		const bridged = withClientToolsets(models);
+		expect(withClientToolsets(bridged)).toBe(bridged);
 		expect(bridged.getModel("anthropic", "x")).toBe("a model");
 
 		const seen: unknown[] = [];
@@ -117,7 +117,7 @@ describe("withComputerToolset", () => {
 
 	it("passes other providers' requests through untouched", () => {
 		const { calls, models } = recordingModels();
-		withComputerToolset(models).streamSimple({ api: "openai-responses" } as never, { messages: [] });
+		withClientToolsets(models).streamSimple({ api: "openai-responses" } as never, { messages: [] });
 		expect(calls[0]?.options).toBeUndefined();
 	});
 });

@@ -456,10 +456,10 @@ How it works:
   `left_mouse_up`, `cursor_position`, `scroll`, `type`, `key`, `hold_key` and `wait`. Coordinates are in screenshot
   pixels, which on the desktop image are screen pixels, since its 1280×800 screen needs no scaling.
 - **Sent as the toolset:** Claude Opus 5.5 accepts computer use only as that toolset, and pi-ai 1.4.0 sends only plain
-  tools. `AgentHost.open()` wraps the models it is given with `withComputerToolset()`. That rewrites each Anthropic
+  tools. `AgentHost.open()` wraps the models it is given with `withClientToolsets()`. That rewrites each Anthropic
   request just before it is sent: the member tools become one `{ "type": "computer_toolset_20260801" }` entry, and their
   calls and results carry `"toolset_name": "computer"`. Requests without these tools are not changed. Use
-  `withComputerToolset(models)` yourself if you call pi-durable without `AgentHost`.
+  `withClientToolsets(models)` yourself if you call pi-durable without `AgentHost`.
 - **Batches:** Claude often sends several actions in one turn, such as click, type, Return, screenshot. They run in
   order, and when one fails, the rest are answered with `Not executed: an earlier computer action in this turn failed.`
   instead of running, as the API requires.
@@ -478,6 +478,78 @@ credentials. Approval gates for consequential actions, such as purchases or send
 
 Example: [computer-use](../examples/computer-use/src/main.ts). It runs a scripted model on `fakeDesktop()` offline,
 and Claude Opus 5.5 on the desktop image with `GBOT_FC=1` and `ANTHROPIC_API_KEY`.
+
+### Browser use
+
+`browserUse()` gives Claude its browser use tools. Claude reads a page as an accessibility tree in which each element
+has a reference such as `ref_3`, clicks and fills in forms by reference or by coordinates, and opens, switches and
+closes tabs. The tools work a `Browser`; `cdpBrowser()` works Chrome through the DevTools Protocol:
+
+```typescript
+import { browserUse, cdpBrowser } from "@gbot/computer";
+
+const chrome = cdpBrowser({ endpoint: "http://127.0.0.1:9222" });
+const agent = defineAgent({
+	name: "researcher",
+	model: { provider: "anthropic", modelId: "claude-opus-5-5" },
+	instructions: "You have a web browser. Use the browser tools to read pages and work them.",
+	extensions: [browserUse({ browser: () => chrome })],
+});
+```
+
+How it works:
+
+- **The tools:** the 27 default members of Claude's `browser_toolset_20260801`. `navigate` opens a URL, or goes `back`,
+  `forward` or `reload`. `screenshot` and `zoom` show the viewport. `read_page`, `find` and `get_page_text` read the
+  page. The mouse members are `left_click`, `right_click`, `middle_click`, `double_click`, `triple_click`, `hover`,
+  `left_click_drag`, `left_mouse_down`, `left_mouse_up`, `mouse_move`, `scroll` and `scroll_to`; the keyboard ones are
+  `type`, `key` and `hold_key`. Then `wait`, `form_input`, and the tab members `new_tab`, `list_tabs`, `switch_tab` and
+  `close_tab`. A click's target is `{ "type": "ref", "ref": "ref_3" }` or `{ "type": "coordinate", "x": 640, "y": 400 }`
+  in screenshot pixels.
+- **Optional members:** `file_upload`, `read_console`, `read_network` and `javascript_exec` are off unless `enable`
+  lists them, as in the API. `javascript_exec` runs any script in the page, so turn it on only when the agent needs it.
+- **Next to computer use:** both toolsets have members named `screenshot`, `left_click` and so on, and pi-durable needs
+  unique tool names. So the browser tools are registered as `browser_navigate`, `browser_screenshot` and so on.
+  `withClientToolsets()`, which `AgentHost` applies, sends them to Claude as one `{ "type": "browser_toolset_20260801" }`
+  entry under their own names, and renames Claude's calls back. An agent can have both toolsets.
+- **Tabs:** each tab action, and each action that changes the tabs, returns a `browser_state` block. It lists the tabs
+  with their IDs (`tab-1`, `tab-2`, and so on), titles and URLs, marks the active one, and names the tabs the action
+  opened, popups included. The block is kept in the tool result's `details`, so it survives a restart, and
+  `withClientToolsets()` adds it to the request. Other providers see the tab list as text.
+- **References:** a reference names one element until the page loads a new document. After that it fails with
+  `Error: ref_3 is stale or not found on the current page.`, and Claude reads the page again. Numbers are never reused.
+  Elements in frames from the same site get references; in frames from another site, Claude uses coordinates.
+- **Batches and durability:** as with computer use. A failed action stops the batch, and the rest are answered with
+  `Not executed: an earlier action in this turn failed.` After a crash the reading members (`screenshot`, `zoom`,
+  `read_page`, `find`, `get_page_text`, `list_tabs`, `read_console` and `read_network`) run again; the others answer
+  `interrupted`, so a click never happens twice.
+
+`cdpBrowser(options)` takes:
+
+- `endpoint`: Chrome's DevTools, as `http://host:port` (Chrome's `--remote-debugging-port`), a `ws://` URL, or a function
+  that returns one and may start Chrome first. It connects on first use and again after the connection drops. Tab IDs
+  survive a reconnect.
+- `allowHosts`: the hosts `navigate` may open, each with its subdomains, such as `["example.com"]`. It checks the URL
+  after redirects too, and sends a page that ended up elsewhere to `about:blank`. Links the page follows by itself are
+  not checked; restricting the network is the way to stop those.
+- `loadTimeoutMs`: how long `navigate` waits for the page to load, default 15 s. After that it returns, saying the page
+  is still loading.
+
+It works the tab, not the window: input goes to the page and screenshots show the viewport, so it works the same with
+headless Chrome. It accepts `alert` and `beforeunload` dialogs, dismisses the others, and says so in the next result.
+`navigate` opens only http and https URLs, and gives a URL without a scheme https. Keep one `cdpBrowser` per Chrome,
+since it holds the tab IDs and references it handed out.
+
+A Chrome's DevTools port gives full control of that Chrome, cookies included. Keep it on `127.0.0.1` or a private
+address, and give the agent a profile without your sign-ins. **Planned:** Chrome on the desktop image with its DevTools
+reachable from the host, so the agent browses inside its VM and [`gbot view`](#watching-the-agents-screen) shows it.
+
+`fakeBrowser({ pages })` serves a few pages from memory, for tests and offline examples. Each page has a `title`,
+`text`, `links`, `fields` and `buttons`; a button opens a URL in which `{Label}` stands for that field's value. It lays
+the elements out in a column, so clicks by coordinate land too, and records each action in `actions`.
+
+Example: [browser-use](../examples/browser-use/src/main.ts). It runs a scripted model on `fakeBrowser()` offline, and
+Claude Opus 5.5 on a Chrome you start with `GBOT_CDP` and `ANTHROPIC_API_KEY`.
 
 ### Watching the agent's screen
 
@@ -680,7 +752,7 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | Export | Signature | Notes |
 | --- | --- | --- |
 | `AgentHost.open` | `(options: AgentHostOptions, context?) => Promise<AgentHost>` | Section 5 |
-| `AgentHostOptions` | `{ agent, storage, models, env?, onReport? }` | `onReport` receives pi-durable failure reports. `models` is wrapped with `withComputerToolset()` |
+| `AgentHostOptions` | `{ agent, storage, models, env?, onReport? }` | `onReport` receives pi-durable failure reports. `models` is wrapped with `withClientToolsets()` |
 | `host.ask` | `(text, { requestId? }?, context?) => Promise<AskResult>` | Idempotent by `requestId` |
 | `host.pending` | `(context?) => Promise<PendingInput[]>` | Unanswered inputs, for example after a crash (section 5) |
 | `host.waitForSubmission` | `(submissionId, context?) => Promise<AskResult>` | Waits for a pending input; `not_found` if unknown |
@@ -714,9 +786,18 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `xdotoolDesktop` | `(env, { display?, typingDelayMs? }?) => Desktop` | A machine's X display through xdotool and ImageMagick |
 | `fakeDesktop` | `({ width?, height? }?) => FakeDesktop` | Records `actions`; `failNext(message)` makes the next action fail; `pixel(x, y)` and `onChange(listener)` show its screen |
 | `fakeVncServer` | `(desktop, { host?, port?, name? }?) => Promise<FakeVncServer>` | Serves a `FakeDesktop` over VNC (RFB 3.8, no password); records viewers' `inputs` |
-| `withComputerToolset` | `(models) => models` | Sends computer use tools as Claude's toolset; `AgentHost` applies it |
-| `toComputerToolsetRequest` | `(payload) => payload \| undefined` | The request rewrite on its own, for tests |
+| `browserUse` | `({ browser, name?, enable?, omit? }) => Extension` | Claude's browser use tools; see [Browser use](#browser-use) |
+| `Browser` | `{ run(call, context) => Promise<BrowserResult> }` | What the tools work. `BrowserCall` is `{ member, input }`; `BrowserResult` is `{ text?, image?, state? }` |
+| `cdpBrowser` | `({ endpoint, allowHosts?, loadTimeoutMs? }) => CdpBrowser` | Chrome through the DevTools Protocol; `close()` disconnects and leaves Chrome running |
+| `fakeBrowser` | `({ pages?, width?, height? }?) => FakeBrowser` | Pages from memory; records `actions`; `fields()` shows typed values; `failNext(message)` |
+| `devtoolsEndpoint` | `(url, timeoutMs?) => Promise<string>` | Chrome's DevTools WebSocket URL from its `http://host:port` |
+| `checkUrl` | `(url, allowHosts?) => string` | The URL `navigate` opens for this text, or an error saying why not |
+| `CdpConnection`, `CdpError` | classes | A minimal DevTools Protocol client with flattened sessions |
+| `withClientToolsets` | `(models) => models` | Sends computer use and browser use tools as Claude's toolsets; `AgentHost` applies it |
+| `toClientToolsetRequest` | `(payload, browserStates?) => payload \| undefined` | The request rewrite on its own, for tests |
 | `COMPUTER_MEMBERS`, `COMPUTER_TOOLSET`, `NOT_EXECUTED` | | The member names, the toolset type, the text for skipped actions |
+| `BROWSER_MEMBERS`, `OPTIONAL_BROWSER_MEMBERS`, `BROWSER_TOOLSET`, `BROWSER_TOOL_PREFIX`, `BROWSER_NOT_EXECUTED`, `BROWSER_INPUTS` | | The same for browser use; `BROWSER_INPUTS` holds each member's input schema |
+| `describeTabs`, `parseChord`, `keyDefinition` | | The tab list as text; key chords such as `ctrl+shift+t` for CDP |
 
 ## 14. Planned features
 
@@ -724,7 +805,7 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 
 | Feature | Milestone |
 | --- | --- |
-| Chrome's browser toolset, snapshot on idle | 3 |
+| Browser use with Chrome inside the desktop VM, snapshot on idle | 3 |
 | HTTP API, router, then email (SendGrid) and Telegram (webhooks) channels; cron routines | 4 |
 | Layered memory, compaction while the cache is warm, approval gates, NeMo Gym rollout export | 5 |
 | Postgres storage, helpers, shell-command auto-review, telemetry | 6 |
