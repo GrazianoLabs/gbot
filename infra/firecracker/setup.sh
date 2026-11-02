@@ -19,7 +19,7 @@ MEM_MIB="${GBOT_FC_MEM_MIB:-1024}"
 # Ubuntu packages baked into the tools image, on top of Node.js from versions.env.
 PACKAGES="${GBOT_FC_PACKAGES:-git build-essential python3-pip python3-venv jq ripgrep unzip zip wget xz-utils less vim-tiny file procps ca-certificates}"
 # Ubuntu packages for the desktop image, on top of the tools image and Chrome for Testing from versions.env.
-DESKTOP_PACKAGES="${GBOT_FC_DESKTOP_PACKAGES:-xvfb x11-utils x11-xserver-utils openbox tint2 xterm xdotool imagemagick x11vnc fonts-dejavu-core fonts-liberation fonts-noto-color-emoji}"
+DESKTOP_PACKAGES="${GBOT_FC_DESKTOP_PACKAGES:-xvfb x11-utils x11-xserver-utils openbox tint2 xterm xdotool imagemagick x11vnc fonts-dejavu-core fonts-liberation fonts-noto-cjk fonts-noto-color-emoji}"
 SCREEN="${GBOT_FC_SCREEN:-1280x800}"
 
 S3="https://s3.amazonaws.com/spec.ccfc.min"
@@ -621,7 +621,7 @@ cmd_desktop() {
 	ssh_vm bash "$work/install.sh" "$SCREEN" $DESKTOP_PACKAGES >"$log" 2>&1 ||
 		die "building the desktop failed; the end of $log says why"
 	ok "installed $(grep -c '^Setting up ' "$log") packages, with dependencies"
-	ok "$(ssh_vm '/opt/chrome/chrome --version') in /opt/chrome, for user agent"
+	ok "$(ssh_vm '/opt/chrome/chrome --version' | sed 's/ *$//') in /opt/chrome, for user agent"
 
 	local manifest="$RUN/manifest"
 	{

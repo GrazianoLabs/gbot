@@ -60,4 +60,4 @@ sed 's#<number>4</number>#<number>1</number>#' /etc/xdg/openbox/rc.xml >/home/ag
 chown -R agent:agent /home/agent
 systemctl enable gbot-display.service gbot-wm.service gbot-panel.service gbot-vnc.service
 
-echo "== Done: $(/opt/chrome/chrome --version), screen $SCREEN, $(df -h / | awk 'NR == 2 {print $4}') free on /"
+echo "== Done: $(/opt/chrome/chrome --version | sed 's/ *$//'), screen $SCREEN, $(df -h / | awk 'NR == 2 {print $4}') free on /"

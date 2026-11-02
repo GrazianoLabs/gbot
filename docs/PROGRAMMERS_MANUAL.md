@@ -402,12 +402,14 @@ What the VM has, on top of the tools image:
 
 - **Screen:** display `:0`, an Xvfb virtual screen of 1280×800, one of the sizes Anthropic recommends for computer use.
   Openbox manages the windows, with one workspace, and a Tint2 panel along the bottom has launchers for Chrome and a
-  terminal, the open windows and a clock.
+  terminal, the open windows and a clock in UTC. Fonts cover Latin, Greek, Cyrillic, Arabic, Chinese, Japanese,
+  Korean and emoji.
 - **The `agent` user:** the desktop and every app on it run as `agent`, not root, so Chrome keeps its sandbox. The
   agent's tools still run as root, and can reach the screen by setting `DISPLAY=:0`.
 - **Chrome:** Chrome for Testing, pinned in `versions.env`, in `/opt/chrome`. `gbot-chrome [URL...]` opens it as
   `agent` from any shell, including the agent's `bash` tool, and returns at once. It uses a fresh profile in
-  `/home/agent/.config/gbot-chrome` and no stored credentials.
+  `/home/agent/.config/gbot-chrome` and no stored credentials. Chrome for Testing always shows a notice under the
+  address bar saying it is for automated testing, which takes about 55 pixels of the screen.
 - **Input and screenshots:** `xdotool` moves the pointer, clicks and types, and ImageMagick's `import` captures the
   screen. For example: `DISPLAY=:0 xdotool mousemove 640 400 click 1` and `DISPLAY=:0 import -window root shot.png`.
 - **VNC:** x11vnc serves the screen on port 5900 of the guest's address. Only the host reaches that address, over the
@@ -415,8 +417,9 @@ What the VM has, on top of the tools image:
 - **Startup:** systemd starts all of this at boot, as `gbot-display`, `gbot-wm`, `gbot-panel` and `gbot-vnc`, in about
   a second. `systemctl status gbot-display` and `journalctl -u gbot-display` show how they are doing.
 
-`setup.sh smoke desktop` prints how much guest memory is in use with Chrome open on one page. Firecracker gives the
-guest host memory only as it touches it, so a 2 GiB VM costs the host only what the guest uses.
+Memory: on nucbox, with Chrome open on example.com, the guest used about 470 MiB and the Firecracker process held about
+870 MiB of host memory, the guest's page cache included. Firecracker gives the guest host memory only as it touches it,
+so a 2 GiB VM costs the host only what the guest has used. `setup.sh smoke desktop` prints the guest's figure.
 
 ### Setting up the Firecracker host
 
