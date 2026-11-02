@@ -178,6 +178,8 @@ describe("routines", () => {
 					action: "create",
 					name: "stretch",
 					at: "2026-01-01T07:30:00Z",
+					// Listed times are in the routine's time zone, which defaults to the server's.
+					timezone: "UTC",
 					prompt: "Stretch.",
 				}),
 				{ stopReason: "toolUse" },
