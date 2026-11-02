@@ -3,5 +3,12 @@
 	"compilerOptions": {
 		"noEmit": true
 	},
-	"include": ["packages/*/src", "packages/*/test", "examples/*/src", "test", "vitest.config.ts"]
+	"include": [
+		"packages/*/src",
+		"packages/*/test",
+		"examples/*/src",
+		"examples/*/gbot.config.ts",
+		"test",
+		"vitest.config.ts"
+	]
 }

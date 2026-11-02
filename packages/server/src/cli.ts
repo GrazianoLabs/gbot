@@ -1,12 +1,16 @@
 // gbot command line.
 //
-//   node packages/server/src/cli.ts chat <agent-module> [--data <dir>] [--faux]
+//   node packages/server/src/cli.ts serve [--config <file>] [--data <dir>] [--faux]
+//   node packages/server/src/cli.ts chat [<agent-module>] [--config <file>] [--data <dir>] [--faux]
 //   node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]
 //
-// `chat` hosts the agent exported by <agent-module> (its default export, or `agent`) and talks to it on stdin and
-// stdout. Its storage is <dir>/<agent name>.sqlite (default dir: .data). On start it first finishes any input a
-// previous process accepted but never answered, for example because it was killed. `--faux` replaces the model with
-// an offline echo model, for trying the CLI without an API key.
+// `serve` runs the gbot server for a config file (default ./gbot.config.ts): the agent, its router, and its HTTP and
+// WebSocket API, until Ctrl-C. See "The gbot server" in docs/PROGRAMMERS_MANUAL.md.
+//
+// `chat` talks to an agent on stdin and stdout: the one <agent-module> exports (its default export, or `agent`), else
+// the config file's. Its storage is <dir>/<agent name>.sqlite (default dir: the config's storage, else .data). On start
+// it first finishes any input a previous process accepted but never answered, for example because it was killed.
+// `--faux` replaces the model with an offline echo model, for trying gbot without an API key.
 //
 // `view` serves a web page that shows the agent's screen, the desktop image's VNC server, until Ctrl-C. Viewers only
 // watch unless `--control` is given. The page's link carries a token: GBOT_VIEW_TOKEN, or a new random one.
@@ -18,20 +22,31 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { createModels } from "@earendil-works/pi-ai/models";
-import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import { localComputer } from "@gbot/computer";
-import { type AgentDefinition, defineAgent } from "@gbot/sdk";
+import type { Models } from "@earendil-works/pi-ai/models";
+import type { AgentDefinition } from "@gbot/sdk";
 import { AgentHost, type AskResult } from "./agent-host.ts";
+import {
+	CONFIG_FILE,
+	configuredAgent,
+	configuredComputer,
+	loadConfig,
+	type ResolvedConfig,
+	resolveConfig,
+} from "./config.ts";
+import { anthropicModels, echoModels, hostPort, openSqlite, startGbot } from "./serve.ts";
 import { type HostPort, startViewServer, viewUrl } from "./view.ts";
 
-const USAGE = `usage: gbot chat <agent-module> [--data <dir>] [--faux]
+const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
+       gbot chat [<agent-module>] [--config <file>] [--data <dir>] [--faux]
        gbot view [--listen <host:port>] [--vnc <host:port>] [--control]
 
-  chat <agent-module>  host the agent the module exports (default export or \`agent\`) and talk to it on stdin
-  --data <dir>         storage directory; the agent lives in <dir>/<name>.sqlite (default .data)
+  serve                run the gbot server for the config file until Ctrl-C: the agent and its HTTP and WebSocket API
+  --config <file>      the config file (default ./${CONFIG_FILE}); it exports defineConfig({ agent, ... })
   --faux               offline echo model instead of Claude; otherwise ANTHROPIC_API_KEY must be set
+                       the API's token is http.token, else GBOT_TOKEN, else new each time (and printed)
+
+  chat [<agent-module>] talk to an agent on stdin: the module's (default export or \`agent\`), else the config's
+  --data <dir>         storage directory; the agent lives in <dir>/<name>.sqlite (default: the config's, else .data)
 
   view                 serve a page that shows the agent's screen, until Ctrl-C
   --listen <host:port> where the page listens (default 127.0.0.1:6080; 0.0.0.0:6080 for other machines)
@@ -55,47 +70,78 @@ async function main(argv: string[]): Promise<number> {
 		return 0;
 	}
 	const [command, modulePath] = positionals;
-	if (command === "view" && positionals.length === 1) return await view(values);
-	if (command !== "chat" || modulePath === undefined) {
-		console.error(USAGE);
-		return 2;
+	try {
+		if (command === "view" && positionals.length === 1) return await view(values);
+		if (command === "serve" && positionals.length === 1) return await serve(values);
+		if (command === "chat" && positionals.length <= 2) return await chat(modulePath, values);
+	} catch (error) {
+		console.error(`gbot: ${(error as Error).message}`);
+		return 1;
 	}
-	return await chat(modulePath, values);
+	console.error(USAGE);
+	return 2;
 }
 
 type Values = ReturnType<typeof parseCli>["values"];
 
-async function chat(modulePath: string, values: Values): Promise<number> {
-	let agent = await loadAgent(modulePath);
-	const models = createModels();
-	let beforeAsk = () => {};
+/** The models to use, and the config with the faux model in place when `--faux` is given. */
+function models(config: ResolvedConfig, values: Values): { config: ResolvedConfig; models: Models } | undefined {
 	if (values.faux) {
-		const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
-		models.setProvider(faux.provider);
-		agent = defineAgent({ ...agent, model: { provider: "faux", modelId: "faux-1" } });
-		beforeAsk = () =>
-			faux.appendResponses([(context) => fauxAssistantMessage(`echo: ${lastUserText(context.messages)}`)]);
-	} else if (process.env.ANTHROPIC_API_KEY) {
-		models.setProvider(anthropicProvider());
-	} else {
-		console.error("ANTHROPIC_API_KEY is not set. Set it, or pass --faux for an offline echo model.");
-		return 2;
+		const echo = echoModels();
+		return { config: { ...config, model: echo.model }, models: echo.models };
 	}
+	if (!process.env.ANTHROPIC_API_KEY) {
+		console.error("ANTHROPIC_API_KEY is not set. Set it, or pass --faux for an offline echo model.");
+		return undefined;
+	}
+	return { config, models: anthropicModels() };
+}
 
-	const data = resolve(values.data);
-	await mkdir(data, { recursive: true });
-	const storagePath = join(data, `${agent.name}.sqlite`);
-	const host = await AgentHost.open({
-		agent,
-		storage: await openSqlite(storagePath),
-		models,
-		env: localComputer({ root: join(data, "computer") }),
+async function serve(values: Values): Promise<number> {
+	let config = await loadConfig(values.config ?? CONFIG_FILE);
+	if (values.data !== undefined) config = { ...config, storage: resolve(values.data) };
+	const chosen = models(config, values);
+	if (chosen === undefined) return 2;
+	const tokenGiven = Boolean(chosen.config.http?.token ?? process.env.GBOT_TOKEN);
+	const gbot = await startGbot(chosen.config, {
+		models: chosen.models,
+		onLog: (line) => console.error(`gbot: ${line}`),
+		onReport: (error, info) => console.error(`gbot: ${info.type}: ${(error as Error)?.message ?? String(error)}`),
 	});
+	const { api, host } = gbot;
+	console.log(`gbot: ${host.agent.name} serving on ${api.url}, storage ${chosen.config.storage}`);
+	if (!tokenGiven) console.log(`gbot: token ${api.token} (set GBOT_TOKEN to keep one)`);
+	if (gbot.view !== undefined) console.log(`gbot: live view at ${gbot.view.url}`);
+	console.error("gbot: Ctrl-C to stop.");
+	await new Promise<void>((done) => {
+		process.once("SIGINT", done);
+		process.once("SIGTERM", done);
+	});
+	await gbot.close();
+	return 0;
+}
+
+async function chat(modulePath: string | undefined, values: Values): Promise<number> {
+	let config: ResolvedConfig;
+	if (modulePath !== undefined) {
+		config = resolveConfig({ agent: await loadAgent(modulePath), storage: resolve(values.data ?? ".data") });
+	} else {
+		config = await loadConfig(values.config ?? CONFIG_FILE);
+		if (values.data !== undefined) config = { ...config, storage: resolve(values.data) };
+	}
+	const chosen = models(config, values);
+	if (chosen === undefined) return 2;
+	config = chosen.config;
+	const agent = configuredAgent(config);
+
+	await mkdir(config.storage, { recursive: true });
+	const storagePath = join(config.storage, `${agent.name}.sqlite`);
+	const env = configuredComputer(config);
+	const host = await AgentHost.open({ agent, storage: await openSqlite(storagePath), models: chosen.models, env });
 	console.error(`gbot: ${agent.name} ready, storage ${storagePath}. Type a message; Ctrl-D to quit.`);
 
 	try {
 		for (const input of await host.pending()) {
-			beforeAsk();
 			console.log(
 				`agent (resumed${input.requestId ? ` ${input.requestId}` : ""})> ${show(await host.waitForSubmission(input.submissionId))}`,
 			);
@@ -105,14 +151,13 @@ async function chat(modulePath: string, values: Values): Promise<number> {
 		lines.prompt();
 		for await (const line of lines) {
 			const text = line.trim();
-			if (text !== "") {
-				beforeAsk();
-				console.log(`agent> ${show(await host.ask(text, { requestId: `cli:${randomUUID()}` }))}`);
-			}
+			if (text !== "") console.log(`agent> ${show(await host.ask(text, { requestId: `cli:${randomUUID()}` }))}`);
 			lines.prompt();
 		}
 	} finally {
 		await host.close();
+		const closable = env as { close?: () => Promise<void> };
+		if (typeof closable.close === "function") await closable.close();
 	}
 	return 0;
 }
@@ -122,7 +167,8 @@ function parseCli(argv: string[]) {
 		args: argv,
 		allowPositionals: true,
 		options: {
-			data: { type: "string", default: ".data" },
+			config: { type: "string" },
+			data: { type: "string" },
 			faux: { type: "boolean", default: false },
 			listen: { type: "string", default: "127.0.0.1:6080" },
 			vnc: { type: "string", default: "172.16.0.2:5900" },
@@ -170,15 +216,6 @@ async function view(values: Values): Promise<number> {
 	return 0;
 }
 
-function hostPort(value: string, flag: string): HostPort {
-	const match = /^(?:\[([^\]]+)\]|([^:]+)):(\d+)$/.exec(value);
-	const port = Number(match?.[3]);
-	if (match === null || !Number.isInteger(port) || port < 0 || port > 65535) {
-		throw new Error(`${flag} wants host:port, such as 127.0.0.1:6080, not ${JSON.stringify(value)}`);
-	}
-	return { host: match[1] ?? match[2] ?? "", port };
-}
-
 /** This machine's IPv4 addresses that other machines can reach, skipping loopback and gbot's own tap devices. */
 function lanAddresses(): string[] {
 	return Object.entries(networkInterfaces()).flatMap(([name, addresses]) =>
@@ -204,12 +241,6 @@ function reachable(target: HostPort): Promise<boolean> {
 	});
 }
 
-/** Imported only by `chat`, so that `view` does not print Node's warning that SQLite is experimental. */
-async function openSqlite(path: string) {
-	const { openNodeSqliteStorage } = await import("@earendil-works/pi-durable/storage/sqlite/node");
-	return await openNodeSqliteStorage(path);
-}
-
 async function loadAgent(modulePath: string): Promise<AgentDefinition> {
 	const module = (await import(pathToFileURL(resolve(modulePath)).href)) as {
 		default?: AgentDefinition;
@@ -224,13 +255,6 @@ async function loadAgent(modulePath: string): Promise<AgentDefinition> {
 
 function show(result: AskResult): string {
 	return result.status === "done" ? result.text : `[unanswered: ${result.reason}]`;
-}
-
-function lastUserText(messages: readonly { role: string; content: unknown }[]): string {
-	const content = messages.findLast((message) => message.role === "user")?.content;
-	if (typeof content === "string") return content;
-	if (!Array.isArray(content)) return "";
-	return content.map((block) => (block?.type === "text" ? block.text : "")).join("");
 }
 
 process.exitCode = await main(process.argv.slice(2));

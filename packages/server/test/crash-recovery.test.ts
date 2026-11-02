@@ -52,7 +52,7 @@ describe("crash recovery", () => {
 		});
 		const pending = await host.pending();
 		expect(pending.map((input) => input.requestId)).toEqual(["job-1"]);
-		expect(await host.waitForSubmission(pending[0]!.submissionId)).toEqual({
+		expect(await host.waitForSubmission(pending[0]!.submissionId)).toMatchObject({
 			status: "done",
 			text: "recovered after the model call",
 		});
@@ -79,7 +79,7 @@ describe("crash recovery", () => {
 		const host = await AgentHost.open({ agent, storage: await openNodeSqliteStorage(path), models });
 		const [input] = await host.pending();
 		expect(input?.requestId).toBe("job-1");
-		expect(await host.waitForSubmission(input!.submissionId)).toEqual({
+		expect(await host.waitForSubmission(input!.submissionId)).toMatchObject({
 			status: "done",
 			text: "recovered: step done",
 		});

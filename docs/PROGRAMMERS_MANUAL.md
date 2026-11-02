@@ -12,7 +12,7 @@ Every change to a public API updates this manual and the [examples](../examples/
 3. [Concepts](#3-concepts)
 4. [Defining an agent](#4-defining-an-agent)
 5. [Hosting an agent](#5-hosting-an-agent)
-6. [The gbot CLI](#6-the-gbot-cli)
+6. [The gbot server and CLI](#6-the-gbot-server-and-cli)
 7. [Tools](#7-tools)
 8. [Durable tasks](#8-durable-tasks)
 9. [Models](#9-models)
@@ -53,6 +53,7 @@ pnpm --filter @gbot/example-hello-agent start
 ANTHROPIC_API_KEY=sk-... pnpm --filter @gbot/example-hello-agent start   # with Claude
 pnpm gbot chat examples/cli-chat/src/agent.ts --faux                      # chat in the terminal (section 6)
 pnpm gbot view                                                            # watch the agent's screen (section 10)
+pnpm --filter @gbot/example-http-api serve:faux                          # the HTTP and WebSocket API (section 6)
 ```
 
 Packages are TypeScript sources run directly by Node's type stripping; there is no build step yet. Import local files
@@ -186,7 +187,7 @@ call and starts a second one that finishes the run. The tests in
 [packages/server/test/crash-recovery.test.ts](../packages/server/test/crash-recovery.test.ts) do the same for a kill
 during the model call.
 
-## 6. The gbot CLI
+## 6. The gbot server and CLI
 
 `gbot chat` hosts an agent module and talks to it on the terminal:
 
@@ -194,6 +195,7 @@ during the model call.
 pnpm gbot chat examples/cli-chat/src/agent.ts            # Claude; needs ANTHROPIC_API_KEY
 pnpm gbot chat examples/cli-chat/src/agent.ts --faux     # offline echo model
 pnpm gbot chat path/to/agent.ts --data /var/lib/gbot     # storage directory (default .data)
+pnpm gbot chat --config examples/http-api/gbot.config.ts --faux   # no module: the config's agent, model and computer
 pnpm gbot --help                                         # usage
 ```
 
@@ -222,6 +224,111 @@ pnpm gbot view                          # this machine only, on 127.0.0.1:6080
 pnpm gbot view --listen 0.0.0.0:6080    # other machines on the network too
 pnpm gbot view --control                # viewers may use the mouse and keyboard
 ```
+
+### The config file
+
+`gbot serve` and `gbot chat` read `gbot.config.ts` from the current directory (`--config <file>` names another). It
+exports a config made with `defineConfig()`; being TypeScript, it imports the agent and builds the computer directly:
+
+```typescript
+import { firecrackerComputer } from "@gbot/computer";
+import { defineConfig } from "@gbot/server";
+import agent from "./src/agent.ts";
+
+export default defineConfig({
+	agent,                                                        // made with defineAgent()
+	model: { provider: "anthropic", modelId: "claude-haiku-5-5" }, // optional: replaces agent.model
+	storage: ".data",                                             // the agent lives in .data/<name>.sqlite
+	computer: "local",                                            // or ({ storage }) => firecrackerComputer({ ... })
+	http: { listen: "127.0.0.1:8080", token: process.env.GBOT_TOKEN },
+	router: { batchMs: 800, maxBatch: 4 },
+	view: { listen: "127.0.0.1:6080" },                           // optional: serve the live view too
+});
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `agent` | required | The agent this server hosts. One server hosts one agent |
+| `model` | the agent's | Replaces the agent's model, for example to run it on Haiku 5.5 or Sonnet 5.5 |
+| `storage` | `.data` | Storage directory. Relative paths in the config are relative to the config file |
+| `computer` | `"local"` | `"local"` (a directory per conversation under `<storage>/computer`), or a function that returns a computer, such as `({ storage }) => firecrackerComputer({ stateDir: storage, image: "desktop" })`. The server closes it on exit |
+| `http.listen` | `127.0.0.1:8080` | Where the API listens. Use `0.0.0.0:8080` only behind a tunnel or on a trusted network |
+| `http.token` | `GBOT_TOKEN`, else random | The bearer token. A random one is printed at start; a configured one never is |
+| `router.batchMs` | `800` | How long the router waits for more messages before submitting a batch; `0` submits each at once |
+| `router.maxBatch` | `4` | A batch this full is submitted at once |
+| `view` | off | `{ listen?, vnc?, control?, token? }`: serve the live view next to the API, as `gbot view` does |
+
+Keep secrets out of the file. Read them from the environment, as `token: process.env.GBOT_TOKEN` does.
+
+### `gbot serve`
+
+```bash
+pnpm gbot serve --config examples/http-api/gbot.config.ts          # Claude; needs ANTHROPIC_API_KEY
+pnpm gbot serve --config examples/http-api/gbot.config.ts --faux   # offline echo model
+pnpm --filter @gbot/example-http-api serve:faux                    # the same, from the example's directory
+pnpm gbot serve --config /etc/gbot/gbot.config.ts --data /var/lib/gbot
+```
+
+It prints the API's URL, and the token if it made one up.
+
+The server opens the agent (finishing whatever a previous process left unfinished, as in
+[After a crash](#after-a-crash)), serves the API until Ctrl-C or SIGTERM, then submits what the router still holds and
+closes the agent. `startGbot(config, { models?, storage? })` does the same from a program and returns
+`{ host, router, api, view, close() }`; load the config with `loadConfig(path)` or build one with `resolveConfig()`.
+
+### The router
+
+Every message from a channel goes through the router before it reaches the agent:
+
+- **Repeats are dropped.** A message is `<channel>:<id>`; one that arrives again with the same ID, such as a client's
+  retry, gets the same record and is not submitted twice. A single message is submitted with its ID as pi-durable's
+  `requestId`, so a retry after a restart is dropped too. The router keeps the last 1000 messages' status in memory.
+- **Quick messages are batched.** Messages that arrive within `batchMs` of each other become one input, their texts
+  joined by blank lines, up to `maxBatch` messages or three times `batchMs` of waiting.
+- **The owner steers.** An owner message submitted while the agent is working joins the running turn
+  (`whenBusy: "steer"`), so "use pnpm, not npm" lands before the next model request. Background messages, such as
+  routines, queue behind the running work (`followUp`).
+- **Notify or stay quiet.** The answer to an owner message goes to the owner's clients. The answer to a background
+  message goes nowhere: the agent reaches the user only by calling `send_to_user`.
+
+The server gives every agent the tool `send_to_user({ text })`, which pushes a `message` event to connected clients.
+The agent uses it for background work; its final answer to the owner's message arrives without it. The tool is not
+replay-safe: if the process dies mid-call, the agent is told the call was interrupted instead of the user getting the
+message twice.
+
+From a program: `router.accept({ channel, id?, text, priority? })` returns the message's ID at once,
+`router.status(id)` and `router.wait(id)` say where it stands, and `router.subscribe(listener)` receives the events
+below. Today every message the API takes is the owner's, since the token is the owner's; email and Telegram will map
+senders to owner or background through the config.
+
+### The HTTP and WebSocket API
+
+Every route except `/v1/health` needs `Authorization: Bearer <token>`.
+
+| Route | Does |
+| --- | --- |
+| `GET /v1/health` | `{ ok: true, agent }`, without a token |
+| `POST /v1/messages` | Body `{ text, id?, wait? }`. Answers `202 { id, status }` at once, or with `wait: true` (or `?wait=true`) `200 { id, status: "done", text }` once answered |
+| `GET /v1/messages/:id` | The message's status: `waiting` (batching), `submitted`, `done` with `text`, or `unanswered` with `reason`. `?wait=true` waits. `404` for a message this process has not seen |
+| `GET /v1/transcript` | `{ items: [{ entryId, role, text }] }`: the active transcript's inputs (`user`), answers (`assistant`) and `send_to_user` messages |
+| `GET /v1/events` (WebSocket) | Pushes events as JSON; takes the token as `?token=` too, since browsers cannot set its headers |
+
+A WebSocket client sends `{ "type": "message", "text": "...", "id": "..." }` and receives:
+
+| Event | When |
+| --- | --- |
+| `{ type: "ready", agent }` | On connect |
+| `{ type: "accepted", id }` | An owner message was taken in |
+| `{ type: "answer", ids, status, text, answerId? }` | Owner messages were answered (`text` is the reason when `status` is `unanswered`). A steer and the input it joined share one answer, so two events can carry the same `answerId`; show it once |
+| `{ type: "message", text }` | The agent called `send_to_user` |
+
+```bash
+curl -s localhost:8080/v1/messages -H "Authorization: Bearer $GBOT_TOKEN" \
+  -H 'content-type: application/json' -d '{"text":"What is on my calendar?","wait":true}'
+```
+
+Example: [http-api](../examples/http-api/src/main.ts) runs the server from its `gbot.config.ts` in-process, posts a
+message, retries it, and sends three quick messages over the WebSocket that come back as one answer.
 
 ## 7. Tools
 
@@ -1095,13 +1202,24 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `host.waitForTask` | `(id, context?) => Promise<SettledTask>` | Works across restarts |
 | `host.close` | `(context?) => Promise<void>` | Stops scheduling; unfinished work resumes on the next open |
 | `host.harness`, `host.root` | pi-durable `Harness` and root `Conversation` | Full pi-durable API |
-| `AskResult` | `{ status: "done", text } \| { status: "unanswered", reason }` | |
+| `AskResult` | `{ status: "done", text, answerId? } \| { status: "unanswered", reason }` | `answerId` is the answer's entry |
 | `PendingInput` | `{ submissionId, requestId? }` | |
 | `startViewServer` | `({ vnc?, listen?, control?, token?, onLog? }?) => Promise<ViewServer>` | The live view; see [Watching the agent's screen](#watching-the-agents-screen) |
 | `ViewServer` | `{ url, host, port, token, control, close() }` | `url` includes the token |
 | `viewUrl` | `(host, port, token) => string` | The page's link on another address |
 | `ViewOnlyFilter` | class | The view-only filter on its own, for tests: `fromViewer(bytes)`, `fromServer(bytes)`, `dropped` |
-| CLI | `node packages/server/src/cli.ts chat <agent-module> [--data <dir>] [--faux]` | Section 6; `pnpm gbot` from the repo root |
+| `defineConfig` | `(config: GbotConfig) => GbotConfig` | The default export of `gbot.config.ts`; see [The config file](#the-config-file) |
+| `loadConfig`, `resolveConfig` | `(path?) => Promise<ResolvedConfig>`; `(config, base?, file?) => ResolvedConfig` | Import a config file; make a config's paths absolute |
+| `configuredAgent`, `configuredComputer` | `(config) => AgentDefinition`; `(config) => env` | The agent with `model` applied; the computer the config names |
+| `startGbot` | `(config, { models?, storage?, onReport?, onLog? }?) => Promise<Gbot>` | What `gbot serve` runs; `Gbot` is `{ host, router, api, view?, close() }` |
+| `Router` | `new Router(host, { batchMs?, maxBatch?, outbox? })` | `accept(message)`, `status(id)`, `wait(id)`, `subscribe(listener)`, `close()`; see [The router](#the-router) |
+| `Outbox` | class | The `send_to_user` tool as `outbox.extension`; `subscribe(listener)` |
+| `startApiServer` | `({ host, router, listen?, token? }) => Promise<ApiServer>` | The HTTP and WebSocket API on its own; `ApiServer` is `{ url, host, port, token, close() }` |
+| `transcript` | `(host) => Promise<TranscriptItem[]>` | What `GET /v1/transcript` returns |
+| `echoModels`, `anthropicModels` | `() => { models, model }`; `() => Models` | The offline echo model of `--faux`; Claude from `ANTHROPIC_API_KEY` |
+| `AgentHostOptions.extensions` | `Extension[]` | Extra extensions installed and selected next to the agent's own |
+| CLI | `node packages/server/src/cli.ts serve [--config <file>] [--data <dir>] [--faux]` | Section 6 |
+| CLI | `node packages/server/src/cli.ts chat [<agent-module>] [--config <file>] [--data <dir>] [--faux]` | Section 6; `pnpm gbot` from the repo root |
 | CLI | `node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]` | Section 6; token from `GBOT_VIEW_TOKEN` or random |
 
 ### `@gbot/computer`
@@ -1141,7 +1259,7 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 
 | Feature | Milestone |
 | --- | --- |
-| HTTP API, router, then email (SendGrid) and Telegram (webhooks) channels; cron routines | 4 |
+| Cron routines and the `schedule` tool, then email (SendGrid) and Telegram (webhooks) channels behind a Cloudflare Tunnel | 4 |
 | Layered memory, compaction while the cache is warm, approval gates, NeMo Gym rollout export | 5 |
 | Postgres storage, helpers, shell-command auto-review, telemetry | 6 |
 | Eval runner, graders, simulated world | 7 |

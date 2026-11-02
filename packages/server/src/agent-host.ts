@@ -4,6 +4,8 @@ import {
 	AssistantEntry,
 	type Conversation,
 	createRegistry,
+	type EntryId,
+	type Extension,
 	Harness,
 	type HarnessOptions,
 	type SettledTask,
@@ -13,7 +15,7 @@ import {
 	type TaskId,
 } from "@earendil-works/pi-durable";
 import { withClientToolsets } from "@gbot/computer";
-import { type AgentDefinition, agentChoices, agentExtensions } from "@gbot/sdk";
+import { type AgentDefinition, agentChoices, agentExtensions, defineAgent } from "@gbot/sdk";
 
 export interface AgentHostOptions {
 	readonly agent: AgentDefinition;
@@ -27,10 +29,17 @@ export interface AgentHostOptions {
 	/** The agent's computer, for example `localComputer()` from `@gbot/computer`. */
 	readonly env?: HarnessOptions["env"];
 	readonly onReport?: HarnessOptions["onReport"];
+	/** Extra extensions to install and select next to the agent's own, such as the server's `send_to_user`. */
+	readonly extensions?: readonly Extension[];
 }
 
 export type AskResult =
-	| { readonly status: "done"; readonly text: string }
+	| {
+			readonly status: "done";
+			readonly text: string;
+			/** The answer's entry. Inputs answered by one run, such as a steer and the input it joined, share it. */
+			readonly answerId?: EntryId;
+	  }
 	| { readonly status: "unanswered"; readonly reason: string };
 
 /** An input that was admitted but not yet answered, for example because the process that admitted it was killed. */
@@ -55,18 +64,25 @@ export class AgentHost {
 	}
 
 	static async open(options: AgentHostOptions, context: Context = BACKGROUND_CONTEXT): Promise<AgentHost> {
+		const agent =
+			options.extensions === undefined || options.extensions.length === 0
+				? options.agent
+				: defineAgent({
+						...options.agent,
+						extensions: [...(options.agent.extensions ?? []), ...options.extensions],
+					});
 		const registry = createRegistry();
-		for (const extension of agentExtensions(options.agent)) registry.install(extension);
+		for (const extension of agentExtensions(agent)) registry.install(extension);
 		const harness = await Harness.open(
 			options.storage,
 			{ models: withClientToolsets(options.models), registry, env: options.env, onReport: options.onReport },
 			context,
 		);
-		const root = await harness.root(context, { agent: agentChoices(options.agent) });
+		const root = await harness.root(context, { agent: agentChoices(agent) });
 		// Keep the stored choices in step with the definition this process loaded.
-		await root.configure(agentChoices(options.agent), context);
+		await root.configure(agentChoices(agent), context);
 		harness.resume();
-		return new AgentHost(options.agent, harness, root);
+		return new AgentHost(agent, harness, root);
 	}
 
 	/**
@@ -129,7 +145,7 @@ export class AgentHost {
 			return { status: "unanswered", reason: "reason" in settled && settled.reason ? settled.reason : "unknown" };
 		}
 		const answer = await this.root.commit((tx) => tx.entry(AssistantEntry, settled.answer), context);
-		return { status: "done", text: assistantText(answer?.model) };
+		return { status: "done", text: assistantText(answer?.model), answerId: settled.answer };
 	}
 }
 

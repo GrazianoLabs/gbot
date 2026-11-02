@@ -30,9 +30,10 @@ GBOT_FC=1 GBOT_FC_JAILER=1 pnpm --filter @gbot/example-signup-agent start   # pr
 | [bugfix-agent](bugfix-agent/src/main.ts) | **A real agent.** Claude gets a project with a failing test on its microVM, finds the bug, fixes it, runs the tests and commits; the program then checks the tests, the work tree and the commit itself. Live with `GBOT_FC=1` and `ANTHROPIC_API_KEY` | `pnpm --filter @gbot/example-bugfix-agent start` |
 | [research-agent](research-agent/src/main.ts) | **A real agent.** Claude browses GitHub with browser use on the desktop VM's Chrome (allowlisted to github.com) and writes a report on the VM; the program checks the version in it against GitHub's API. Live with `GBOT_FC=1` and `ANTHROPIC_API_KEY` | `pnpm --filter @gbot/example-research-agent start` |
 | [signup-agent](signup-agent/src/main.ts) | **A real agent.** Claude uses only computer use (screenshots, mouse, keyboard) to open Chrome and fill in a sign-up form on a site served inside the VM, while the live view shows it; the program checks the site's request log. Live with `GBOT_FC=1` and `ANTHROPIC_API_KEY` | `pnpm --filter @gbot/example-signup-agent start` |
+| [http-api](http-api/src/main.ts) | The gbot server from a `gbot.config.ts`: the HTTP and WebSocket API, a retry the router drops, and three quick messages it batches into one answer; `pnpm --filter @gbot/example-http-api serve` (or `serve:faux`) runs the same config with `gbot serve` | `pnpm --filter @gbot/example-http-api start` |
 | [cli-chat](cli-chat/src/agent.ts) | An agent module for the `gbot chat` CLI | `pnpm --filter @gbot/example-cli-chat start` (or `start:faux` offline) |
 
-`test/examples.test.ts` runs every example in CI (cli-chat with `--faux`) and checks its output, so an example that stops working fails the
+`test/examples.test.ts` runs every example in CI (cli-chat and `gbot serve` with `--faux`) and checks its output, so an example that stops working fails the
 build. The Firecracker paths (`GBOT_FC=1`) need a host prepared as in
 [Setting up the Firecracker host](../docs/PROGRAMMERS_MANUAL.md#setting-up-the-firecracker-host). When you add an example, add a row here, a case there, and a section in the
 [Programmer's Manual](../docs/PROGRAMMERS_MANUAL.md).

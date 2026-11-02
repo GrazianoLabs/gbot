@@ -50,7 +50,7 @@ describe("ComputerUse", () => {
 		]);
 		const host = await AgentHost.open({ agent, storage: new MemoryStorage(), models });
 		try {
-			expect(await host.ask("Search for cats.")).toEqual({ status: "done", text: "Searched." });
+			expect(await host.ask("Search for cats.")).toMatchObject({ status: "done", text: "Searched." });
 		} finally {
 			await host.close();
 		}
@@ -85,7 +85,7 @@ describe("ComputerUse", () => {
 		]);
 		const host = await AgentHost.open({ agent, storage: new MemoryStorage(), models });
 		try {
-			expect(await host.ask("Click.")).toEqual({ status: "done", text: "Done." });
+			expect(await host.ask("Click.")).toMatchObject({ status: "done", text: "Done." });
 		} finally {
 			await host.close();
 		}
