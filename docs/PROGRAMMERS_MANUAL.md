@@ -34,7 +34,9 @@ gbot is a server for durable, always-on agents. It follows the system model from
 - **The agent's computer:** a machine the agent's tools run commands and edit files on. It holds no agent state, so it
   can be saved or stopped when idle and rebuilt at any time. Package: `@gbot/computer`.
 
-One gbot server hosts one agent.
+One gbot server hosts one agent or several. Each agent has its own storage, router, routines and channels; they share
+the process, the API's port and token, the tunnel and the email domain. See
+[Several agents on one server](#several-agents-on-one-server).
 
 ## 2. Setup
 
@@ -251,7 +253,8 @@ export default defineConfig({
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `agent` | required | The agent this server hosts. One server hosts one agent |
+| `agent` | required, unless `agents` | The agent this server hosts |
+| `agents` | none | Several agents, each `{ agent, model?, computer?, router?, routines?, email?, telegram? }`; see [Several agents on one server](#several-agents-on-one-server). Give either `agents` or the one agent's fields at the top level |
 | `model` | the agent's | Replaces the agent's model, for example to run it on Haiku 5.5 or Sonnet 5.5 |
 | `storage` | `.data` | Storage directory. Relative paths in the config are relative to the config file |
 | `computer` | `"local"` | `"local"` (a directory per conversation under `<storage>/computer`), or a function that returns a computer, such as `({ storage }) => firecrackerComputer({ stateDir: storage, image: "desktop" })`. The server closes it on exit |
@@ -265,6 +268,58 @@ export default defineConfig({
 | `view` | off | `{ listen?, vnc?, control?, token? }`: serve the live view next to the API, as `gbot view` does |
 
 Keep secrets out of the file. Read them from the environment, as `token: process.env.GBOT_TOKEN` does.
+
+### Several agents on one server
+
+List the agents under `agents`. Each entry takes the same per-agent fields a single-agent config has at its top level;
+`storage`, `http` and `view` stay at the top and are shared:
+
+```typescript
+import { defineConfig } from "@gbot/server";
+import { assistant, researcher } from "./src/agents.ts";
+
+export default defineConfig({
+	storage: ".data",                     // .data/assistant.sqlite and .data/researcher.sqlite
+	http: { listen: "127.0.0.1:8080", token: process.env.GBOT_TOKEN },
+	agents: [
+		{
+			agent: assistant,
+			email: { from: "bot@agent.example.com", owners: ["you@example.com"] },
+			telegram: { owners: [123456789], webhookUrl: "https://gbot.example.com/v1/telegram/assistant/webhook" },
+		},
+		{
+			agent: researcher,
+			model: { provider: "anthropic", modelId: "claude-sonnet-5-5" },
+			email: { from: "research@agent.example.com", owners: ["you@example.com"] },
+			routines: [{ name: "digest", cron: "0 9 * * 1", prompt: "Send me three things worth reading." }],
+		},
+	],
+});
+```
+
+What each agent gets, and what they share:
+
+| | Per agent | Shared |
+| --- | --- | --- |
+| Storage | `<storage>/<name>.sqlite`: its own Harness, transcript, tasks and routines | The storage directory |
+| Computer | Its own: a local computer lives in `<storage>/computer/<name>`; a function gets `{ storage, agent }` | |
+| HTTP API | Routes under `/v1/agents/<name>/`: `messages`, `transcript`, `routines`, `events` | The port and the bearer token; `GET /v1/agents` lists the agents |
+| Email | Its own address (`email.from`) and owners | The SendGrid domain, API key and one Inbound Parse URL: each email goes to the agent whose address it was sent to (the envelope's recipients, else To and Cc); mail for no agent is dropped |
+| Telegram | Its own bot, at `/v1/telegram/<name>/webhook` | |
+| `send_to_user` | Goes to that agent's own channels and WebSocket clients | |
+
+With one agent, its routes are at `/v1/...` as well, so single-agent clients keep working. With several, the unscoped
+routes answer `404` with the path to use. Agent names must differ, and so must their email addresses and Telegram
+bots; the server refuses to start otherwise.
+
+Each agent with a Firecracker computer needs its own `stateDir` and network: the setup script makes one TAP device
+(`gbot-tap0`, guest `172.16.0.2`), so on one host give the microVM to one agent, or add TAP devices and pass `tap` and
+`guestIp`.
+
+`gbot chat --config <file> --agent <name>` talks to one of the agents (default: the first).
+
+Example: [multi-agent](../examples/multi-agent/src/main.ts) serves two agents, talks to each over HTTP, and emails the
+researcher through the shared Inbound Parse URL.
 
 ### `gbot serve`
 
@@ -280,7 +335,8 @@ It prints the API's URL, and the token if it made one up.
 The server opens the agent (finishing whatever a previous process left unfinished, as in
 [After a crash](#after-a-crash)), serves the API until Ctrl-C or SIGTERM, then submits what the router still holds and
 closes the agent. `startGbot(config, { models?, storage? })` does the same from a program and returns
-`{ host, router, routines, email, telegram, api, view, close() }`; load the config with `loadConfig(path)` or build one with `resolveConfig()`.
+`{ agents, agent(name), host, router, routines, email, telegram, api, view, close() }` (`host` to `telegram` are the
+first agent's); load the config with `loadConfig(path)` or build one with `resolveConfig()`.
 
 ### The router
 
@@ -309,11 +365,14 @@ only from the owners listed in the config and drop the rest.
 
 ### The HTTP and WebSocket API
 
-Every route except `/v1/health` needs `Authorization: Bearer <token>`.
+Every route except `/v1/health` needs `Authorization: Bearer <token>`. The routes below are for a server with one agent;
+with several, each agent's are under `/v1/agents/<name>/`, such as `POST /v1/agents/researcher/messages` and the
+WebSocket at `/v1/agents/researcher/events`.
 
 | Route | Does |
 | --- | --- |
-| `GET /v1/health` | `{ ok: true, agent }`, without a token |
+| `GET /v1/health` | `{ ok: true, agent, agents }` without a token (`agent` only when the server hosts one) |
+| `GET /v1/agents` | `{ agents: [names] }` |
 | `POST /v1/messages` | Body `{ text, id?, wait? }`. Answers `202 { id, status }` at once, or with `wait: true` (or `?wait=true`) `200 { id, status: "done", text }` once answered |
 | `GET /v1/messages/:id` | The message's status: `waiting` (batching), `submitted`, `done` with `text`, or `unanswered` with `reason`. `?wait=true` waits. `404` for a message this process has not seen |
 | `GET /v1/transcript` | `{ items: [{ entryId, role, text }] }`: the active transcript's inputs (`user`), answers (`assistant`) and `send_to_user` messages |
@@ -453,7 +512,8 @@ export default defineConfig({
 
 How a message flows:
 
-- SendGrid posts the parsed email to `https://<host>/v1/email/inbound/<secret>`. Mail from an address not in `owners`,
+- SendGrid posts the parsed email to `https://<host>/v1/email/inbound/<secret>`. On a server with several agents,
+  that one URL serves them all: each email goes to the agent whose `from` it was sent to. Mail from an address not in `owners`,
   or whose sender SendGrid could not authenticate (DKIM for the From domain, or SPF with an envelope sender in it), is
   dropped and logged; gbot still answers `200` so SendGrid does not retry it.
 - An owner's email becomes an owner message `email:<Message-ID>` through the [router](#the-router): the subject is kept,
@@ -506,7 +566,8 @@ export default defineConfig({
 
 How a message flows:
 
-- Telegram posts the update to `https://<host>/v1/telegram/webhook` with the secret in the
+- Telegram posts the update to `https://<host>/v1/telegram/webhook` (`/v1/telegram/<agent>/webhook` on a server with
+  several agents) with the secret in the
   `X-Telegram-Bot-Api-Secret-Token` header. A wrong or missing secret gets `401`.
 - Only text messages (or captions) from an owner in a private chat with the bot are taken. Anything else (another
   user, a group, an edit) is dropped and logged; gbot still answers `200` so Telegram does not deliver it again.
@@ -1546,17 +1607,19 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `ViewOnlyFilter` | class | The view-only filter on its own, for tests: `fromViewer(bytes)`, `fromServer(bytes)`, `dropped` |
 | `defineConfig` | `(config: GbotConfig) => GbotConfig` | The default export of `gbot.config.ts`; see [The config file](#the-config-file) |
 | `loadConfig`, `resolveConfig` | `(path?) => Promise<ResolvedConfig>`; `(config, base?, file?) => ResolvedConfig` | Import a config file; make a config's paths absolute |
-| `configuredAgent`, `configuredComputer` | `(config) => AgentDefinition`; `(config) => env` | The agent with `model` applied; the computer the config names |
-| `startGbot` | `(config, { models?, storage?, onReport?, onLog?, now?, setTimer? }?) => Promise<Gbot>` | What `gbot serve` runs; `Gbot` is `{ host, router, routines, api, view?, close() }` |
+| `agentConfigs` | `(config) => AgentConfig[]` | The config's agents: `agents`, or the one at its top level |
+| `configuredAgent`, `configuredComputer` | `(agentConfig) => AgentDefinition`; `(config, agentConfig?) => env` | The agent with `model` applied; the computer the config names for it |
+| `startGbot` | `(config, { models?, storage?, onReport?, onLog?, now?, setTimer?, sendgrid?, telegram? }?) => Promise<Gbot>` | What `gbot serve` runs; `Gbot` is `{ agents, agent(name), host, router, routines, email?, telegram?, api, view?, close() }`. With several agents, `storage` is a function of the agent's name |
 | `Router` | `new Router(host, { batchMs?, maxBatch?, outbox? })` | `accept(message)`, `status(id)`, `wait(id)`, `subscribe(listener)`, `close()`; see [The router](#the-router) |
 | `EmailChannel` | `new EmailChannel({ ...settings, router, agentName, outbox?, apiBase?, fetch?, onLog? })` | `webhook`, `receive(email)`, `send(email)`, `close()`; `gbot.email` is the server's. See [Email](#email) |
-| `address`, `authenticated`, `header`, `stripQuoted` | | The email helpers, exported for tests |
+| `emailWebhook` | `(secret, channels, onLog?) => Webhook` | One Inbound Parse webhook for several agents' email channels, routing by recipient |
+| `address`, `authenticated`, `header`, `recipients`, `stripQuoted` | | The email helpers, exported for tests |
 | `TelegramChannel` | `new TelegramChannel({ ...settings, router, outbox?, apiBase?, fetch?, onLog? })` | `webhook`, `register()`, `receive(update)`, `send(chatId, text, replyTo?)`, `close()`; `gbot.telegram` is the server's. See [Telegram](#telegram) |
 | `splitText` | `splitText(text, max = 4096)` | Splits a text at paragraphs, lines or spaces into Telegram-sized parts |
 | `Webhook` | `{ path, handle(request, response) }` | A route that checks its own secret; `startApiServer({ webhooks })` |
 | `router.stored` | `(id) => Promise<MessageStatus>` | Resolves once the message's input is stored (or failed) |
 | `Outbox` | class | The `send_to_user` tool as `outbox.extension`; `subscribe(listener)` |
-| `startApiServer` | `({ host, router, listen?, token? }) => Promise<ApiServer>` | The HTTP and WebSocket API on its own; `ApiServer` is `{ url, host, port, token, close() }` |
+| `startApiServer` | `({ agents \| host, router, routines?, webhooks?, listen?, token? }) => Promise<ApiServer>` | The HTTP and WebSocket API on its own; `ApiServer` is `{ url, host, port, token, close() }` |
 | `transcript` | `(host) => Promise<TranscriptItem[]>` | What `GET /v1/transcript` returns |
 | `echoModels`, `anthropicModels` | `() => { models, model }`; `() => Models` | The offline echo model of `--faux`; Claude from `ANTHROPIC_API_KEY` |
 | `AgentHostOptions.extensions` | `Extension[]` | Extra extensions installed and selected next to the agent's own |

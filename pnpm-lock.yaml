@@ -244,6 +244,15 @@ importers:
         specifier: 8.18.1
         version: 8.18.1
 
+  examples/multi-agent:
+    dependencies:
+      '@gbot/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+      '@gbot/server':
+        specifier: workspace:*
+        version: link:../../packages/server
+
   examples/research-agent:
     dependencies:
       '@earendil-works/chord':

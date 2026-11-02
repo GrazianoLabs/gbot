@@ -8,29 +8,22 @@ import type { EmailSettings } from "./email.ts";
 import { type RoutineSpec, routineInput } from "./routines.ts";
 import type { TelegramSettings } from "./telegram.ts";
 
-/** Where the agent's computer comes from: `"local"`, or a function that builds one, such as `firecrackerComputer()`. */
-export type ComputerSetting = "local" | ((paths: { readonly storage: string }) => NonNullable<HarnessOptions["env"]>);
-
 /**
- * A gbot server's configuration, the default export of `gbot.config.ts`. Relative paths are relative to the config
- * file's directory. Keep secrets out of it: read them from the environment, as `token: process.env.GBOT_TOKEN`.
+ * Where the agent's computer comes from: `"local"`, or a function that builds one, such as `firecrackerComputer()`.
+ * The function gets the storage directory and the agent's name.
  */
-export interface GbotConfig {
-	/** The agent this server hosts, made with `defineAgent()`. */
+export type ComputerSetting =
+	| "local"
+	| ((paths: { readonly storage: string; readonly agent: string }) => NonNullable<HarnessOptions["env"]>);
+
+/** One agent a server hosts, and what belongs to it alone. An entry of `agents`, or the top level of a config. */
+export interface AgentConfig {
+	/** The agent, made with `defineAgent()`. Its name names its storage, `<storage>/<name>.sqlite`, and its API paths. */
 	readonly agent: AgentDefinition;
 	/** Replaces the agent's model, for example to run the same agent on Haiku 5.5. */
 	readonly model?: ModelRef;
-	/** Storage directory: the agent lives in `<storage>/<agent name>.sqlite`. Default `.data`. */
-	readonly storage?: string;
 	/** The agent's computer. Default `"local"`: a directory per conversation under `<storage>/computer`. */
 	readonly computer?: ComputerSetting;
-	/** The HTTP and WebSocket API of `gbot serve`. */
-	readonly http?: {
-		/** `host:port`. Default `127.0.0.1:8080`. */
-		readonly listen?: string;
-		/** Bearer token clients must send. Default: `GBOT_TOKEN`, else a new random one each start. */
-		readonly token?: string;
-	};
 	/** How the router turns inbound messages into agent inputs. */
 	readonly router?: RouterSettings;
 	/**
@@ -39,15 +32,34 @@ export interface GbotConfig {
 	 */
 	readonly routines?: readonly RoutineSpec[];
 	/**
-	 * The email channel through Twilio SendGrid: owners email the agent and get its answers as replies. Keep the API
-	 * key and the inbound secret in the environment (`SENDGRID_API_KEY`, `GBOT_EMAIL_SECRET`).
+	 * The email channel through Twilio SendGrid: owners email the agent at `from` and get its answers as replies.
+	 * Agents on one server share one Inbound Parse URL; each email goes to the agent whose `from` it was sent to.
 	 */
 	readonly email?: EmailSettings;
-	/**
-	 * The Telegram channel: the owner messages the agent's bot and gets its answers in the same chat. Keep the bot
-	 * token and the webhook secret in the environment (`TELEGRAM_BOT_TOKEN`, `GBOT_TELEGRAM_SECRET`).
-	 */
+	/** The Telegram channel: the owner messages the agent's own bot. Each agent needs its own bot. */
 	readonly telegram?: TelegramSettings;
+}
+
+/**
+ * A gbot server's configuration, the default export of `gbot.config.ts`. Relative paths are relative to the config
+ * file's directory. Keep secrets out of it: read them from the environment, as `token: process.env.GBOT_TOKEN`.
+ */
+export interface GbotConfig extends Partial<AgentConfig> {
+	/**
+	 * The agents this server hosts, each with its own storage, router, routines and channels. Give either `agents` or
+	 * the fields of one agent (`agent`, `model`, `computer`, `router`, `routines`, `email`, `telegram`) at the top
+	 * level, not both.
+	 */
+	readonly agents?: readonly AgentConfig[];
+	/** Storage directory, shared by the agents: each lives in `<storage>/<agent name>.sqlite`. Default `.data`. */
+	readonly storage?: string;
+	/** The HTTP and WebSocket API of `gbot serve`, for every agent on the server. */
+	readonly http?: {
+		/** `host:port`. Default `127.0.0.1:8080`. */
+		readonly listen?: string;
+		/** Bearer token clients must send. Default: `GBOT_TOKEN`, else a new random one each start. */
+		readonly token?: string;
+	};
 	/** Serve the live view of the agent's screen next to the API (see `gbot view`). Off unless set. */
 	readonly view?: {
 		readonly listen?: string;
@@ -96,21 +108,76 @@ export function resolveConfig(config: GbotConfig, base = process.cwd(), file?: s
 	return { ...config, storage: isAbsolute(storage) ? storage : join(base, storage), file };
 }
 
-/** The agent as configured: its model replaced by `config.model` when set. */
-export function configuredAgent(config: GbotConfig): AgentDefinition {
+/** The agents a config hosts: its `agents`, or the one agent at its top level. */
+export function agentConfigs(config: GbotConfig): readonly AgentConfig[] {
+	if (config.agents !== undefined) return config.agents;
+	if (config.agent === undefined) return [];
+	const { agent, model, computer, router, routines, email, telegram } = config;
+	return [{ agent, model, computer, router, routines, email, telegram }];
+}
+
+/** The agent as configured: its model replaced by `model` when set. */
+export function configuredAgent(config: AgentConfig): AgentDefinition {
 	return config.model === undefined ? config.agent : Object.freeze({ ...config.agent, model: config.model });
 }
 
-/** The agent's computer as configured. */
-export function configuredComputer(config: ResolvedConfig): NonNullable<HarnessOptions["env"]> {
-	const computer = config.computer ?? "local";
-	if (computer === "local") return localComputer({ root: join(config.storage, "computer") });
-	return computer({ storage: config.storage });
+/**
+ * The agent's computer as configured. A local computer lives in `<storage>/computer` for a single agent, and in
+ * `<storage>/computer/<agent name>` when the config lists `agents`.
+ */
+export function configuredComputer(
+	config: ResolvedConfig,
+	agentConfig: AgentConfig = agentConfigs(config)[0] as AgentConfig,
+): NonNullable<HarnessOptions["env"]> {
+	const computer = agentConfig.computer ?? "local";
+	const name = agentConfig.agent.name;
+	if (computer === "local") {
+		const root =
+			config.agents === undefined ? join(config.storage, "computer") : join(config.storage, "computer", name);
+		return localComputer({ root });
+	}
+	return computer({ storage: config.storage, agent: name });
 }
 
 function validate(config: GbotConfig, where: string): void {
 	if (config === null || typeof config !== "object") throw new TypeError(`${where}: the config must be an object`);
-	if (config.agent === undefined || typeof config.agent.name !== "string") {
+	if (config.agents !== undefined) {
+		const single = (["agent", "model", "computer", "router", "routines", "email", "telegram"] as const).filter(
+			(field) => config[field] !== undefined,
+		);
+		if (single.length > 0) {
+			throw new TypeError(
+				`${where}: with \`agents\`, put ${single.map((field) => `\`${field}\``).join(", ")} in an agent's entry`,
+			);
+		}
+		if (!Array.isArray(config.agents) || config.agents.length === 0) {
+			throw new TypeError(`${where}: \`agents\` must list at least one agent`);
+		}
+	} else if (config.agent === undefined) {
+		throw new TypeError(`${where}: give \`agent\`, an agent made with defineAgent(), or \`agents\``);
+	}
+	const names = new Set<string>();
+	const addresses = new Set<string>();
+	for (const entry of agentConfigs(config)) {
+		const label = config.agents === undefined ? where : `${where}: agent ${entry?.agent?.name ?? "?"}`;
+		validateAgent(entry, label);
+		if (names.has(entry.agent.name)) throw new TypeError(`${where}: two agents are named ${entry.agent.name}`);
+		names.add(entry.agent.name);
+		const from = entry.email?.from?.trim().toLowerCase();
+		if (from !== undefined) {
+			if (addresses.has(from)) throw new TypeError(`${where}: two agents send email as ${from}`);
+			addresses.add(from);
+		}
+	}
+}
+
+function validateAgent(config: AgentConfig, where: string): void {
+	if (
+		config === null ||
+		typeof config !== "object" ||
+		config.agent === undefined ||
+		typeof config.agent.name !== "string"
+	) {
 		throw new TypeError(`${where}: \`agent\` must be an agent made with defineAgent()`);
 	}
 	if (config.computer !== undefined && config.computer !== "local" && typeof config.computer !== "function") {

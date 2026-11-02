@@ -225,6 +225,20 @@ describe("examples", () => {
 		expect(out).toContain("messages sent: 1");
 	});
 
+	it("multi-agent serves two agents under their names and routes email by recipient", async () => {
+		const out = await example("multi-agent");
+		expect(out).toContain('agents: ["assistant","researcher"]');
+		expect(out).toContain('http researcher: "echo: Hello researcher"');
+		expect(out).toContain(
+			"http unscoped 404: this server hosts assistant, researcher: use /v1/agents/<name>/messages",
+		);
+		expect(out).toContain(
+			'sendgrid: from research@agent.example.com, "Re: A question": "echo: Subject: A question\\n\\nWhat do you do?"',
+		);
+		expect(out).toContain("email: dropped: no agent has the address nobody@agent.example.com");
+		expect(out).toContain("replies sent: 1");
+	});
+
 	it("gbot serve runs the example's config until it is stopped", async () => {
 		const data = await mkdtemp(join(tmpdir(), "gbot-serve-"));
 		const token = "test-token-0123456789";

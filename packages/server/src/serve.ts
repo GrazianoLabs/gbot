@@ -6,9 +6,9 @@ import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import type { HarnessOptions, Storage } from "@earendil-works/pi-durable";
 import { AgentHost } from "./agent-host.ts";
-import { type ApiServer, startApiServer } from "./api.ts";
-import { configuredAgent, configuredComputer, type ResolvedConfig } from "./config.ts";
-import { EmailChannel } from "./email.ts";
+import { type ApiServer, startApiServer, type Webhook } from "./api.ts";
+import { type AgentConfig, agentConfigs, configuredAgent, configuredComputer, type ResolvedConfig } from "./config.ts";
+import { EmailChannel, emailWebhook } from "./email.ts";
 import { Outbox, Router } from "./router.ts";
 import { Routines } from "./routines.ts";
 import { TelegramChannel } from "./telegram.ts";
@@ -17,8 +17,11 @@ import { type HostPort, startViewServer, type ViewServer } from "./view.ts";
 export interface StartGbotOptions {
 	/** The model catalog and credentials. Default: Anthropic, from `ANTHROPIC_API_KEY`. */
 	readonly models?: Models;
-	/** Default: SQLite at `<storage>/<agent name>.sqlite`. */
-	readonly storage?: Storage;
+	/**
+	 * Default: SQLite at `<storage>/<agent name>.sqlite`. With several agents, a function that gives each agent's
+	 * storage by its name.
+	 */
+	readonly storage?: Storage | ((agent: string) => Storage | Promise<Storage>);
 	readonly onReport?: HarnessOptions["onReport"];
 	/** The Harness clock, for tests on a fake clock. */
 	readonly now?: HarnessOptions["now"];
@@ -31,7 +34,20 @@ export interface StartGbotOptions {
 	readonly onLog?: (line: string) => void;
 }
 
+/** One agent of a running server, with its router, routines and channels. */
+export interface GbotAgent {
+	readonly name: string;
+	readonly host: AgentHost;
+	readonly router: Router;
+	readonly routines: Routines;
+	readonly email?: EmailChannel;
+	readonly telegram?: TelegramChannel;
+}
+
 export interface Gbot {
+	/** The agents, in the config's order. */
+	readonly agents: readonly GbotAgent[];
+	/** The first agent's, for a server with one agent. */
 	readonly host: AgentHost;
 	readonly router: Router;
 	readonly routines: Routines;
@@ -39,66 +55,65 @@ export interface Gbot {
 	readonly telegram?: TelegramChannel;
 	readonly api: ApiServer;
 	readonly view?: ViewServer;
-	/** Submit what the router holds, wait for it to be admitted, stop the API and the view, and close the agent. */
+	/** One agent by name. */
+	agent(name: string): GbotAgent | undefined;
+	/** Submit what the routers hold, wait for it to be admitted, stop the API and the view, and close the agents. */
 	close(): Promise<void>;
 }
 
+interface Opened extends GbotAgent {
+	readonly env: NonNullable<ReturnType<typeof configuredComputer>>;
+}
+
 /**
- * Start a gbot server for a config: open the agent (finishing whatever a previous process left), and serve its API.
- * This is what `gbot serve` runs.
+ * Start a gbot server for a config: open its agents (each finishing whatever a previous process left), and serve
+ * their API. This is what `gbot serve` runs.
  */
 export async function startGbot(config: ResolvedConfig, options: StartGbotOptions = {}): Promise<Gbot> {
-	const agent = configuredAgent(config);
+	const entries = agentConfigs(config);
+	if (entries.length === 0) throw new Error("the config has no agent");
+	if (entries.length > 1 && options.storage !== undefined && typeof options.storage !== "function") {
+		throw new Error("with several agents, `storage` must be a function of the agent's name");
+	}
 	await mkdir(config.storage, { recursive: true });
-	const outbox = new Outbox();
-	const routines = new Routines();
-	const env = configuredComputer(config);
-	const host = await AgentHost.open({
-		agent,
-		storage: options.storage ?? (await openSqlite(join(config.storage, `${agent.name}.sqlite`))),
-		models: options.models ?? anthropicModels(),
-		env,
-		onReport: options.onReport,
-		now: options.now,
-		setTimer: options.setTimer,
-		extensions: [outbox.extension, routines.extension],
-	});
-	routines.attach(host.harness, host.root);
-	const router = new Router(host, { ...config.router, outbox });
+	const models = options.models ?? anthropicModels();
+	const opened: Opened[] = [];
 	let api: ApiServer | undefined;
 	let view: ViewServer | undefined;
-	let email: EmailChannel | undefined;
-	let telegram: TelegramChannel | undefined;
+	const closeAgents = async () => {
+		for (const agent of opened) {
+			await agent.router.close();
+			await agent.email?.close();
+			await agent.telegram?.close();
+			await agent.host.close();
+			const closable = agent.env as { close?: () => Promise<void> };
+			if (typeof closable.close === "function") await closable.close();
+		}
+	};
 	try {
-		if (config.email !== undefined) {
-			email = new EmailChannel({
-				...config.email,
-				router,
-				outbox,
-				agentName: agent.name,
-				...options.sendgrid,
-				onLog: options.onLog,
-			});
+		for (const entry of entries) opened.push(await openAgent(config, entry, models, options));
+		const webhooks: Webhook[] = [];
+		const mail = opened.flatMap((agent) => (agent.email === undefined ? [] : [agent.email]));
+		const secrets = [...new Set(mail.flatMap((channel) => channel.inboundSecret ?? []))];
+		if (secrets.length > 1) {
+			throw new Error("the agents' email channels share one Inbound Parse URL: give them the same inboundSecret");
 		}
-		if (config.telegram !== undefined) {
-			telegram = new TelegramChannel({
-				...config.telegram,
-				router,
-				outbox,
-				...options.telegram,
-				onLog: options.onLog,
-			});
+		if (secrets[0] !== undefined) webhooks.push(emailWebhook(secrets[0], mail, options.onLog));
+		const bots = new Map<string, string>();
+		for (const agent of opened) {
+			if (agent.telegram === undefined) continue;
+			const other = bots.get(agent.telegram.botId);
+			if (other !== undefined) throw new Error(`agents ${other} and ${agent.name} use the same Telegram bot`);
+			bots.set(agent.telegram.botId, agent.name);
+			if (agent.telegram.webhook !== undefined) webhooks.push(agent.telegram.webhook);
 		}
-		await routines.sync(config.routines ?? []);
 		api = await startApiServer({
-			host,
-			router,
-			routines,
-			webhooks: [email?.webhook, telegram?.webhook].filter((webhook) => webhook !== undefined),
+			agents: opened,
+			webhooks,
 			listen: hostPort(config.http?.listen ?? "127.0.0.1:8080", "http.listen"),
 			token: config.http?.token ?? (process.env.GBOT_TOKEN || undefined),
 		});
-		await telegram?.register();
+		for (const agent of opened) await agent.telegram?.register();
 		if (config.view !== undefined) {
 			view = await startViewServer({
 				listen: hostPort(config.view.listen ?? "127.0.0.1:6080", "view.listen"),
@@ -110,30 +125,96 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 		}
 	} catch (error) {
 		await api?.close();
+		await closeAgents();
+		throw error;
+	}
+	const started = api;
+	const first = opened[0] as Opened;
+	const agents: GbotAgent[] = opened.map(({ env: _env, ...agent }) => agent);
+	return {
+		agents,
+		host: first.host,
+		router: first.router,
+		routines: first.routines,
+		email: first.email,
+		telegram: first.telegram,
+		api: started,
+		view,
+		agent: (name) => agents.find((agent) => agent.name === name),
+		close: async () => {
+			await started.close();
+			await view?.close();
+			await closeAgents();
+		},
+	};
+}
+
+/** Open one agent with its router, routines and channels. */
+async function openAgent(
+	config: ResolvedConfig,
+	entry: AgentConfig,
+	models: Models,
+	options: StartGbotOptions,
+): Promise<Opened> {
+	const agent = configuredAgent(entry);
+	const several = config.agents !== undefined;
+	const outbox = new Outbox();
+	const routines = new Routines();
+	const env = configuredComputer(config, entry);
+	const storage =
+		typeof options.storage === "function"
+			? await options.storage(agent.name)
+			: (options.storage ?? (await openSqlite(join(config.storage, `${agent.name}.sqlite`))));
+	const host = await AgentHost.open({
+		agent,
+		storage,
+		models,
+		env,
+		onReport: options.onReport,
+		now: options.now,
+		setTimer: options.setTimer,
+		extensions: [outbox.extension, routines.extension],
+	});
+	routines.attach(host.harness, host.root);
+	const router = new Router(host, { ...entry.router, outbox });
+	let email: EmailChannel | undefined;
+	let telegram: TelegramChannel | undefined;
+	const onLog =
+		options.onLog === undefined
+			? undefined
+			: several
+				? (line: string) => options.onLog?.(`${agent.name}: ${line}`)
+				: options.onLog;
+	try {
+		if (entry.email !== undefined) {
+			email = new EmailChannel({
+				...entry.email,
+				router,
+				outbox,
+				agentName: agent.name,
+				...options.sendgrid,
+				onLog,
+			});
+		}
+		if (entry.telegram !== undefined) {
+			telegram = new TelegramChannel({
+				...entry.telegram,
+				router,
+				outbox,
+				...(several ? { path: `/v1/telegram/${agent.name}/webhook` } : {}),
+				...options.telegram,
+				onLog,
+			});
+		}
+		await routines.sync(entry.routines ?? []);
+	} catch (error) {
+		await router.close();
 		await email?.close();
 		await telegram?.close();
 		await host.close();
 		throw error;
 	}
-	const started = api;
-	return {
-		host,
-		router,
-		routines,
-		email,
-		telegram,
-		api: started,
-		view,
-		close: async () => {
-			await started.close();
-			await view?.close();
-			await router.close();
-			await email?.close();
-			await host.close();
-			const closable = env as { close?: () => Promise<void> };
-			if (typeof closable.close === "function") await closable.close();
-		},
-	};
+	return { name: agent.name, host, router, routines, email, telegram, env };
 }
 
 /** Claude, with the key from `ANTHROPIC_API_KEY`. */

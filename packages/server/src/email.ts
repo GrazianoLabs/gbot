@@ -32,6 +32,9 @@ export interface EmailSettings {
 /** One email as Inbound Parse posts it (the default, parsed format), the fields gbot reads. */
 export interface InboundEmail {
 	readonly from: string;
+	/** The To and Cc headers, as SendGrid posts them. */
+	readonly to?: string;
+	readonly cc?: string;
 	readonly subject?: string;
 	readonly text?: string;
 	readonly html?: string;
@@ -79,7 +82,12 @@ const THREADS_KEPT = 1000;
  * to the first owner too.
  */
 export class EmailChannel {
+	/** The Inbound Parse webhook for this channel alone; agents on one server share one, made by `emailWebhook()`. */
 	readonly webhook: Webhook | undefined;
+	/** The secret in the Inbound Parse URL, when this channel takes mail in. */
+	readonly inboundSecret: string | undefined;
+	/** The agent's address, lowercased. */
+	readonly address: string;
 	private readonly options: EmailChannelOptions;
 	private readonly owners: Set<string>;
 	private readonly apiKey: string;
@@ -94,25 +102,15 @@ export class EmailChannel {
 		if (!apiKey) throw new Error("email: set SENDGRID_API_KEY (or email.apiKey) to a SendGrid key with Mail Send");
 		this.apiKey = apiKey;
 		if (!isAddress(options.from)) throw new Error(`email.from ${JSON.stringify(options.from)} is not an address`);
+		this.address = address(options.from);
 		if (options.owners.length === 0) throw new Error("email.owners: list at least one owner address");
 		this.owners = new Set(options.owners.map((owner) => address(owner)));
 		const secret = options.inboundSecret ?? (process.env.GBOT_EMAIL_SECRET || undefined);
 		if (secret !== undefined && !/^[\w-]{16,}$/.test(secret)) {
 			throw new Error("the email inbound secret must be at least 16 letters, digits, - or _");
 		}
-		this.webhook =
-			secret === undefined
-				? undefined
-				: {
-						path: "/v1/email/inbound",
-						handle: (request, response) => {
-							const given = new URL(request.url ?? "/", "http://gbot").pathname.slice(
-								"/v1/email/inbound/".length,
-							);
-							if (!sameSecret(given, secret)) return Promise.resolve(reply(response, 404, "not found"));
-							return this.inbound(request, response);
-						},
-					};
+		this.inboundSecret = secret;
+		this.webhook = secret === undefined ? undefined : emailWebhook(secret, [this], options.onLog);
 		this.unsubscribe.push(options.router.subscribe((event) => this.onEvent(event)));
 		if (options.outbox !== undefined && (options.notify ?? true)) {
 			this.unsubscribe.push(
@@ -201,46 +199,93 @@ export class EmailChannel {
 		return this.options.fromName ?? this.options.agentName;
 	}
 
-	private async inbound(request: IncomingMessage, response: ServerResponse): Promise<void> {
-		if (request.method !== "POST") return reply(response, 405, "POST only");
-		let form: FormData;
-		try {
-			const body = await readBytes(request, MAX_EMAIL);
-			form = await new Request("http://gbot/", {
-				method: "POST",
-				headers: { "content-type": request.headers["content-type"] ?? "" },
-				body: new Uint8Array(body),
-			}).formData();
-		} catch (error) {
-			return reply(response, 400, `not a parsed email: ${(error as Error).message}`);
-		}
-		const field = (name: string) => {
-			const value = form.get(name);
-			return typeof value === "string" ? value : undefined;
-		};
-		const from = field("from");
-		if (from === undefined) return reply(response, 400, "no from field");
-		const result = this.receive({
-			from,
-			subject: field("subject"),
-			text: field("text"),
-			html: field("html"),
-			headers: field("headers"),
-			envelope: field("envelope"),
-			SPF: field("SPF"),
-			dkim: field("dkim"),
-		});
-		if ("dropped" in result) {
-			this.options.onLog?.(`email: dropped: ${result.dropped}`);
-			// 200, or SendGrid would retry it for three days.
-			return reply(response, 200, "dropped");
-		}
-		// Answer only once the message is stored: until then a failure gets SendGrid to retry, and the retry is dropped
-		// as a repeat once one attempt is stored.
-		const stored = await this.options.router.stored(result.id);
-		if (stored?.status === "unanswered") return reply(response, 503, stored.reason);
-		reply(response, 200, "ok");
+	/** Resolves once the message `receive()` took is stored, or with why it could not be. */
+	stored(id: string): ReturnType<Router["stored"]> {
+		return this.options.router.stored(id);
 	}
+}
+
+/**
+ * The Inbound Parse webhook, `/v1/email/inbound/<secret>`, for the email channels of a server's agents. With one
+ * channel every email goes to it; with several, each goes to the agent whose address it was sent to (the envelope's
+ * recipients, else To and Cc), and mail for no agent is dropped.
+ */
+export function emailWebhook(
+	secret: string,
+	channels: readonly EmailChannel[],
+	onLog?: (line: string) => void,
+): Webhook {
+	return {
+		path: "/v1/email/inbound",
+		handle: async (request, response) => {
+			const given = new URL(request.url ?? "/", "http://gbot").pathname.slice("/v1/email/inbound/".length);
+			if (!sameSecret(given, secret)) return reply(response, 404, "not found");
+			if (request.method !== "POST") return reply(response, 405, "POST only");
+			let form: FormData;
+			try {
+				const body = await readBytes(request, MAX_EMAIL);
+				form = await new Request("http://gbot/", {
+					method: "POST",
+					headers: { "content-type": request.headers["content-type"] ?? "" },
+					body: new Uint8Array(body),
+				}).formData();
+			} catch (error) {
+				return reply(response, 400, `not a parsed email: ${(error as Error).message}`);
+			}
+			const field = (name: string) => {
+				const value = form.get(name);
+				return typeof value === "string" ? value : undefined;
+			};
+			const from = field("from");
+			if (from === undefined) return reply(response, 400, "no from field");
+			const email: InboundEmail = {
+				from,
+				to: field("to"),
+				cc: field("cc"),
+				subject: field("subject"),
+				text: field("text"),
+				html: field("html"),
+				headers: field("headers"),
+				envelope: field("envelope"),
+				SPF: field("SPF"),
+				dkim: field("dkim"),
+			};
+			const sentTo = recipients(email);
+			const channel =
+				channels.length === 1 ? channels[0] : channels.find((candidate) => sentTo.includes(candidate.address));
+			const result =
+				channel === undefined
+					? { dropped: `no agent has the address ${sentTo.join(", ") || "(none)"}` }
+					: channel.receive(email);
+			if ("dropped" in result) {
+				onLog?.(`email: dropped: ${result.dropped}`);
+				// 200, or SendGrid would retry it for three days.
+				return reply(response, 200, "dropped");
+			}
+			// Answer only once the message is stored: until then a failure gets SendGrid to retry, and the retry is
+			// dropped as a repeat once one attempt is stored.
+			const stored = await (channel as EmailChannel).stored(result.id);
+			if (stored?.status === "unanswered") return reply(response, 503, stored.reason);
+			reply(response, 200, "ok");
+		},
+	};
+}
+
+/** Who an email was sent to: the envelope's recipients, else the To and Cc headers. Bare, lowercased addresses. */
+export function recipients(email: Pick<InboundEmail, "envelope" | "to" | "cc">): string[] {
+	try {
+		const envelope = JSON.parse(email.envelope ?? "{}") as { to?: unknown };
+		if (Array.isArray(envelope.to) && envelope.to.length > 0) {
+			return envelope.to.filter((to): to is string => typeof to === "string").map((to) => address(to));
+		}
+	} catch {
+		// Fall back to the headers.
+	}
+	return [email.to, email.cc]
+		.flatMap((list) => (list ?? "").split(","))
+		.map((to) => to.trim())
+		.filter((to) => to !== "")
+		.map((to) => address(to));
 }
 
 /** The bare, lowercased address in `Name <a@b.c>` or `a@b.c`. */

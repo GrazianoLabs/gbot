@@ -7,7 +7,7 @@ of state is committed to storage before anything is shown, so a killed process p
 The system has three parts:
 
 - **Agent:** a TypeScript definition (model, instructions, tools, durable tasks) written with `@gbot/sdk`.
-- **gbot server:** hosts one agent on a pi-durable Harness and owns the database, context, memory, messaging,
+- **gbot server:** hosts one or more agents, each on a pi-durable Harness and owns the database, context, memory, messaging,
   scheduling and tool calls (`@gbot/server`).
 - **Agent's computer:** a sandbox the agent's tools reach through pi-durable's `ExecutionEnv` (`@gbot/computer`): a
   Firecracker microVM or a local directory for development. It holds no agent state, so it can be stopped
@@ -33,7 +33,7 @@ The system has three parts:
 | --- | --- | --- |
 | `packages/sdk` | `@gbot/sdk` | `defineAgent()`; compiles an agent to pi-durable agent choices and extensions |
 | `packages/computer` | `@gbot/computer` | The agent's computer: `firecrackerComputer()` (snapshot on idle, optional jailer), `localComputer()` and `testVm()` for development; `computerUse()` and `browserUse()` with `desktopBrowser()` and `cdpBrowser()` |
-| `packages/server` | `@gbot/server` | `AgentHost`: one agent on one Harness, with recovery on open; `startViewServer()`; the `gbot chat` and `gbot view` CLI |
+| `packages/server` | `@gbot/server` | `AgentHost`: one agent on one Harness, with recovery on open; `startGbot()`: one or more agents with their router, routines, email and Telegram channels and the HTTP API; `startViewServer()`; the `gbot serve`, `gbot chat` and `gbot view` CLI |
 | `examples/` | | Runnable examples; see [examples/README.md](examples/README.md) |
 | `infra/firecracker` | | `setup.sh` prepares a KVM host to run the agent's microVMs; `gbot-jail`, the jailer's root helper |
 
