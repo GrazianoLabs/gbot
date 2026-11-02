@@ -2,16 +2,16 @@
 // extension, which runs each action on the agent's computer.
 //
 // With GBOT_FC=1 and ANTHROPIC_API_KEY on a host where `infra/firecracker/setup.sh desktop` has run, Claude Opus 5.5
-// drives Chrome on the desktop image of a Firecracker microVM. Otherwise a scripted faux model clicks and types on
+// opens Chrome from the panel and browses with the mouse and keyboard on the desktop image of a Firecracker microVM. Otherwise a scripted faux model clicks and types on
 // fakeDesktop(), which records the actions and returns plain screenshots, so the example runs anywhere.
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { MemoryStorage } from "@earendil-works/pi-durable";
-import { CodingTools } from "@earendil-works/pi-durable/tools";
 import {
 	computerUse,
 	type Desktop,
@@ -61,8 +61,8 @@ if (live) {
 	env = computer;
 	close = () => computer.close();
 	models.setProvider(anthropicProvider());
-	// CodingTools adds bash, which the agent uses to open Chrome with gbot-chrome.
-	extensions = [CodingTools, computerUse({ desktop: (api) => logged(xdotoolDesktop(api.env)) })];
+	// Only the computer tools, no bash, so Claude works the screen as a person would.
+	extensions = [computerUse({ desktop: (api) => logged(xdotoolDesktop(api.env)) })];
 	console.log("machine: Firecracker microVM, desktop image; model: Claude Opus 5.5");
 } else {
 	const desktop = fakeDesktop();
@@ -94,17 +94,22 @@ const agent = defineAgent({
 	name: "browser",
 	model: live ? { provider: "anthropic", modelId: "claude-opus-5-5" } : { provider: "faux", modelId: "faux-1" },
 	instructions:
-		"You have a Linux desktop with Chrome. Use the computer tools to see the screen and work it. To open Chrome, " +
-		"run `gbot-chrome <url>` with bash; it returns at once. Finish each batch of actions with a screenshot.",
+		"You have a Linux desktop. Use the computer tools to see the screen and work it with the mouse and keyboard. " +
+		"Chrome's launcher is in the panel at the bottom left. Finish each batch of actions with a screenshot.",
 	extensions,
 });
 
 const host = await AgentHost.open({ agent, storage: new MemoryStorage(), models, env });
 try {
 	const result = await host.ask(
-		"Open https://example.com in Chrome, then tell me the page's main heading and the first sentence below it.",
+		"Open Chrome, go to example.com by typing it in the address bar, and tell me the page's first sentence.",
 	);
 	console.log(result.status === "done" ? `answer: ${result.text}` : `Unanswered: ${result.reason}`);
+	for (const [model, usage] of Object.entries((await host.harness.usage(BACKGROUND_CONTEXT)).models)) {
+		console.log(
+			`usage: ${model}: ${usage.input} input, ${usage.output} output, ${usage.cacheRead} cache-read tokens, $${usage.cost.total.toFixed(4)}`,
+		);
+	}
 	if (live && lastScreenshot !== undefined) {
 		const path = join(tmpdir(), "gbot-computer-use-last.png");
 		await writeFile(path, Buffer.from(lastScreenshot, "base64"));
