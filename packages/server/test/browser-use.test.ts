@@ -85,7 +85,7 @@ describe("browserUse", () => {
 		]);
 		const host = await AgentHost.open({ agent, storage: new MemoryStorage(), models });
 		try {
-			expect(await host.ask("What do the docs say about durable?")).toEqual({
+			expect(await host.ask("What do the docs say about durable?")).toMatchObject({
 				status: "done",
 				text: "Durable tasks survive restarts.",
 			});
@@ -158,7 +158,7 @@ describe("browserUse", () => {
 		]);
 		const host = await AgentHost.open({ agent, storage: new MemoryStorage(), models });
 		try {
-			expect(await host.ask("Look.")).toEqual({ status: "done", text: "Done." });
+			expect(await host.ask("Look.")).toMatchObject({ status: "done", text: "Done." });
 		} finally {
 			await host.close();
 		}
@@ -219,7 +219,7 @@ describe("client toolsets through pi-ai's Anthropic adapter", () => {
 		});
 		const host = await AgentHost.open({ agent, storage: new MemoryStorage(), models });
 		try {
-			expect(await host.ask("Open the docs.")).toEqual({ status: "done", text: "The docs are open." });
+			expect(await host.ask("Open the docs.")).toMatchObject({ status: "done", text: "The docs are open." });
 		} finally {
 			await host.close();
 			await api.close();

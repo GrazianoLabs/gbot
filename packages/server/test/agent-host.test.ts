@@ -33,7 +33,7 @@ describe("AgentHost", () => {
 
 		const host = await AgentHost.open({ agent, storage: await openNodeSqliteStorage(path), models: first.models });
 		const answer = await host.ask("Capital of France?", { requestId: "q1" });
-		expect(answer).toEqual({ status: "done", text: "Paris." });
+		expect(answer).toMatchObject({ status: "done", text: "Paris." });
 		const rootId = host.root.id;
 		await host.close();
 
@@ -45,7 +45,10 @@ describe("AgentHost", () => {
 		});
 		expect(reopened.root.id).toBe(rootId);
 		// Asking again with the same request ID returns the stored answer; the model is not called again.
-		expect(await reopened.ask("Capital of France?", { requestId: "q1" })).toEqual({ status: "done", text: "Paris." });
+		expect(await reopened.ask("Capital of France?", { requestId: "q1" })).toMatchObject({
+			status: "done",
+			text: "Paris.",
+		});
 		expect(await reopened.pending()).toEqual([]);
 		expect(second.faux.state.callCount).toBe(0);
 		await reopened.close();

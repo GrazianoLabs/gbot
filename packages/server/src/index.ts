@@ -1,4 +1,19 @@
 export { AgentHost, type AgentHostOptions, type AskResult, type PendingInput } from "./agent-host.ts";
+export { type ApiServer, type ApiServerOptions, startApiServer, type TranscriptItem, transcript } from "./api.ts";
+export {
+	CONFIG_FILE,
+	type ComputerSetting,
+	configuredAgent,
+	configuredComputer,
+	defineConfig,
+	type GbotConfig,
+	loadConfig,
+	type ResolvedConfig,
+	type RouterSettings,
+	resolveConfig,
+} from "./config.ts";
+export { type InboundMessage, type MessageStatus, Outbox, Router, type RouterEvent } from "./router.ts";
+export { anthropicModels, echoModels, type Gbot, type StartGbotOptions, startGbot } from "./serve.ts";
 export {
 	type HostPort,
 	startViewServer,

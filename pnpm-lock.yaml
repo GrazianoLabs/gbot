@@ -198,6 +198,15 @@ importers:
         specifier: workspace:*
         version: link:../../packages/server
 
+  examples/http-api:
+    dependencies:
+      '@gbot/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+      '@gbot/server':
+        specifier: workspace:*
+        version: link:../../packages/server
+
   examples/live-view:
     dependencies:
       '@earendil-works/chord':

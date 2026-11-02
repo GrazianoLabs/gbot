@@ -57,7 +57,8 @@ describe("examples", () => {
 
 	it("the CLI prints usage for --help", async () => {
 		const out = await cli("cli-chat", ["--help"], "");
-		expect(out).toContain("usage: gbot chat <agent-module>");
+		expect(out).toContain("usage: gbot serve [--config <file>]");
+		expect(out).toContain("gbot chat [<agent-module>]");
 		expect(out).toContain("--faux");
 		expect(out).toContain("gbot view [--listen <host:port>]");
 	});
@@ -182,6 +183,56 @@ describe("examples", () => {
 		expect(await session.json()).toEqual({ control: false, vnc: "127.0.0.1:1" });
 		proc.kill("SIGINT");
 		expect(await exited).toBe(0);
+	});
+
+	it("http-api runs the server from its config and talks to it over HTTP and WebSocket", async () => {
+		const out = await example("http-api");
+		expect(out).toContain(
+			'POST /v1/messages -> 200 {"id":"http:q-1","status":"done","text":"echo: What is a durable workflow?"}',
+		);
+		expect(out).toContain('retry -> 202 {"id":"http:q-1"');
+		expect(out).toContain(
+			'ws answer for ws:w-1, ws:w-2, ws:w-3: "echo: Name a planet.\\n\\nAnd a moon of it.\\n\\nOne word each."',
+		);
+		expect(out).toContain("transcript: user, assistant, user, assistant");
+	});
+
+	it("gbot serve runs the example's config until it is stopped", async () => {
+		const data = await mkdtemp(join(tmpdir(), "gbot-serve-"));
+		const token = "test-token-0123456789";
+		const proc = spawn(process.execPath, [cliPath, "serve", "--faux", "--data", data], {
+			cwd: join(root, "http-api"),
+			env: { ...offlineEnv(), GBOT_TOKEN: token, GBOT_LISTEN: "127.0.0.1:0" },
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		let out = "";
+		let err = "";
+		proc.stdout.on("data", (chunk: Buffer) => {
+			out += chunk.toString();
+		});
+		proc.stderr.on("data", (chunk: Buffer) => {
+			err += chunk.toString();
+		});
+		const exited = new Promise<number | null>((resolve) => proc.on("close", resolve));
+		try {
+			while (!err.includes("Ctrl-C to stop") && proc.exitCode === null) {
+				await new Promise((resolve) => setTimeout(resolve, 50));
+			}
+			const url = /serving on (http:\/\/127\.0\.0\.1:\d+)/.exec(out)?.[1];
+			expect(url, err).toBeDefined();
+			expect(out).not.toContain(token); // a token from the environment is never printed
+			const response = await fetch(`${url}/v1/messages`, {
+				method: "POST",
+				headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+				body: JSON.stringify({ text: "ping", wait: true }),
+			});
+			expect(await response.json()).toMatchObject({ status: "done", text: "echo: ping" });
+			proc.kill("SIGTERM");
+			expect(await exited).toBe(0);
+		} finally {
+			proc.kill("SIGKILL");
+			await rm(data, { recursive: true, force: true });
+		}
 	});
 
 	it("durable-reminder fires after a server restart", async () => {
