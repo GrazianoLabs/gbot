@@ -33,6 +33,12 @@ BASE_IMAGE="$FC_HOME/images/${GUEST_ROOTFS%.squashfs}.ext4"
 TOOLS_IMAGE="$FC_HOME/images/${GUEST_ROOTFS%.squashfs}-tools.ext4"
 DESKTOP_IMAGE="$FC_HOME/images/${GUEST_ROOTFS%.squashfs}-desktop.ext4"
 DESKTOP_DIR="$HERE/desktop"
+# What 'jailer' installs. gbot-jail and packages/computer/src/firecracker.ts name the same paths.
+JAIL_HELPER=/usr/local/sbin/gbot-jail
+JAIL_LIB=/usr/local/lib/gbot-jail
+JAIL_BASE=/srv/gbot
+JAIL_SUDOERS=/etc/sudoers.d/gbot-jail
+JAIL_CGROUP=/sys/fs/cgroup/gbot
 
 usage() {
 	cat <<EOF
@@ -45,6 +51,10 @@ Commands (default: all):
                 verify each SHA-256, and build the guest disk image with an SSH key (no sudo needed with fakeroot)
   network       create tap device $TAP owned by $(id -un), turn on IPv4 forwarding, add NAT rules (uses sudo)
   network-down  undo what 'network' did
+  jailer        let $(id -un) run microVMs under Firecracker's jailer, for firecrackerComputer({ jailer: true }): install
+                the gbot-jail helper, root-owned copies of Firecracker and the jailer, the jails' directory $JAIL_BASE,
+                and a sudoers rule that lets $(id -un) run gbot-jail, and nothing else, without a password (uses sudo)
+  jailer-down   undo what 'jailer' did
   tools         build the tools image that agents' VMs start from: boot the guest image once, install git, build
                 tools, Python tooling, ripgrep, jq and Node.js $NODE_VERSION inside it, and save it (no sudo)
   desktop       build the desktop image from the tools image: a ${SCREEN} virtual screen, Openbox, Tint2, xdotool,
@@ -209,6 +219,11 @@ cmd_check() {
 	else
 		bad "building the guest image needs root, fakeroot or sudo"
 		failed=1
+	fi
+	if [ -x "$JAIL_HELPER" ]; then
+		ok "the jailer is set up ($JAIL_HELPER)"
+	else
+		note "note  '$0 jailer' sets up the jailer, for firecrackerComputer({ jailer: true })"
 	fi
 
 	local dir=$FC_HOME avail_kib
@@ -420,6 +435,69 @@ cmd_network_down() {
 		ok "IPv4 forwarding is off again, as it was before"
 	fi
 	rm -f "$state"
+}
+
+cmd_jailer() {
+	require_host
+	is_root || need sudo
+	local user firecracker="$FC_HOME/bin/firecracker" jailer="$FC_HOME/bin/jailer" rule version
+	user=$(id -un)
+	if [ ! -x "$firecracker" ] || [ ! -x "$jailer" ]; then die "no Firecracker in $FC_HOME/bin; run '$0 install' first"; fi
+	[ "$(id -u)" -ne 0 ] || die "run this as the user that runs gbot; the jailed microVMs run as that user"
+	[ "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs ] ||
+		die "/sys/fs/cgroup is not cgroup v2, which the jailed microVMs' memory cap needs"
+	version=$("$firecracker" --version | head -n 1)
+
+	step "Jailer: let $user run microVMs under Firecracker's jailer"
+	note "This copies $version and its jailer to $JAIL_LIB, installs $JAIL_HELPER, makes $JAIL_BASE for the"
+	note "jails, and adds $JAIL_SUDOERS, which lets $user run $JAIL_HELPER, and nothing else, as root"
+	note "without a password. '$0 jailer-down' removes them. sudo may ask for your password."
+
+	as_root install -d -o root -g root -m 0755 "$JAIL_LIB" "$JAIL_BASE"
+	as_root install -o root -g root -m 0755 "$firecracker" "$JAIL_LIB/firecracker"
+	as_root install -o root -g root -m 0755 "$jailer" "$JAIL_LIB/jailer"
+	as_root install -o root -g root -m 0755 "$HERE/gbot-jail" "$JAIL_HELPER"
+	ok "$JAIL_LIB/firecracker, $JAIL_LIB/jailer and $JAIL_HELPER, owned by root"
+
+	rule=$(mktemp)
+	{
+		echo "# Written by gbot's infra/firecracker/setup.sh jailer; 'setup.sh jailer-down' removes it."
+		echo "# $user may start jailed Firecracker microVMs. gbot-jail runs each one as $user, never as root."
+		echo "Defaults!$JAIL_HELPER !use_pty"
+		echo "$user ALL=(root) NOPASSWD: $JAIL_HELPER"
+	} >"$rule"
+	if ! as_root visudo -cqf "$rule"; then
+		rm -f "$rule"
+		die "visudo rejected the sudoers rule; nothing was added to /etc/sudoers.d"
+	fi
+	as_root install -o root -g root -m 0440 "$rule" "$JAIL_SUDOERS"
+	rm -f "$rule"
+	ok "$JAIL_SUDOERS lets $user run $JAIL_HELPER"
+
+	if [ "$(sudo -n "$JAIL_HELPER" check)" = "$version" ]; then
+		ok "sudo -n $JAIL_HELPER check runs $version"
+	else
+		die "sudo -n $JAIL_HELPER check failed; see the message above"
+	fi
+	note "Pass jailer: true to firecrackerComputer(). Run '$0 jailer' again after '$0 install' updates Firecracker."
+}
+
+cmd_jailer_down() {
+	require_host
+	is_root || need sudo
+	step "Removing the jailer setup"
+	if pgrep -f '^/firecracker --id gbot-' >/dev/null; then
+		die "jailed microVMs are still running; stop them first (pgrep -af '^/firecracker --id gbot-')"
+	fi
+	as_root rm -f "$JAIL_SUDOERS" "$JAIL_HELPER"
+	as_root rm -rf --one-file-system "$JAIL_LIB" "$JAIL_BASE"
+	ok "removed $JAIL_SUDOERS, $JAIL_HELPER, $JAIL_LIB and $JAIL_BASE"
+	if [ -d "$JAIL_CGROUP" ]; then
+		# Empty cgroups only; rmdir refuses one that still has processes.
+		as_root find "$JAIL_CGROUP" -mindepth 1 -depth -type d -exec rmdir {} + 2>/dev/null || true
+		as_root rmdir "$JAIL_CGROUP" 2>/dev/null || true
+		ok "removed the cgroups in $JAIL_CGROUP"
+	fi
 }
 
 ssh_vm() {
@@ -758,6 +836,8 @@ check) cmd_check ;;
 install) cmd_install ;;
 network) cmd_network ;;
 network-down) cmd_network_down ;;
+jailer) cmd_jailer ;;
+jailer-down) cmd_jailer_down ;;
 tools) cmd_tools ;;
 desktop) cmd_desktop ;;
 smoke) cmd_smoke "${2:-}" ;;

@@ -111,6 +111,18 @@ describe("firecracker host checks", () => {
 		);
 	});
 
+	it("names the setup step for the jailer", async () => {
+		// An install whose Firecracker is not the one a set-up jailer runs, if one is set up here at all.
+		const home = join(empty, "jailed");
+		await mkdir(join(home, "keys"), { recursive: true });
+		await mkdir(join(home, "bin"));
+		for (const file of ["vmlinux", "rootfs.ext4", "keys/id_ed25519", "keys/known_hosts"]) {
+			await writeFile(join(home, file), "");
+		}
+		await writeFile(join(home, "bin", "firecracker"), "#!/bin/sh\necho 'Firecracker v0.0.0-test'\n", { mode: 0o755 });
+		expect(await firecrackerHostProblem({ home, jailer: true })).toMatch(/setup\.sh jailer|needs Linux on x86_64/);
+	});
+
 	it("refuses to boot a disk that was copied from another image", async () => {
 		const stateDir = join(empty, "desktop-state");
 		await mkdir(stateDir, { recursive: true });
@@ -240,6 +252,107 @@ describe.runIf(process.env.GBOT_FC_TEST === "1")("firecrackerComputer on this ho
 		const text = await env.readTextFile("kept.txt", BACKGROUND_CONTEXT);
 		expect(text.ok && text.value).toBe("on the VM's disk");
 		await bigger.stop();
+	}, 300_000);
+});
+
+/**
+ * Boots a real microVM under the jailer, when `setup.sh jailer` has set it up:
+ *   GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
+ */
+const jailerSetUp = await access("/usr/local/sbin/gbot-jail").then(
+	() => true,
+	() => false,
+);
+describe.runIf(process.env.GBOT_FC_TEST === "1" && jailerSetUp)("firecrackerComputer under the jailer", () => {
+	let stateDir: string;
+	let computer: MicrovmComputer;
+	const log: string[] = [];
+	const memMib = Number(process.env.GBOT_FC_MEM_MIB ?? 512);
+	const options = (jailer = true) => ({
+		stateDir,
+		memMib,
+		jailer,
+		idleTimeoutMs: 0,
+		idle: "stop" as const,
+		onLog: (text: string) => void log.push(text),
+	});
+
+	beforeAll(async () => {
+		const problem = await firecrackerHostProblem({ jailer: true });
+		if (problem !== undefined) throw new Error(problem);
+		stateDir = await mkdtemp(join(tmpdir(), "gbot-fc-jail-"));
+		computer = firecrackerComputer(options());
+	});
+	afterAll(async () => {
+		await computer?.close();
+		await rm(stateDir, { recursive: true, force: true });
+	});
+
+	it("runs Firecracker as this user, in its own PID namespace, chroot and memory-capped cgroup", async () => {
+		const started = Date.now();
+		const env = await computer(target("conv-j"));
+		console.log(`[measure] jailed cold boot ready in ${Date.now() - started} ms`);
+		expect(await sh(env, "id -u")).toBe("0\n");
+		expect((await env.writeFile("kept.txt", "on the jailed VM's disk", BACKGROUND_CONTEXT)).ok).toBe(true);
+		expect(log.join("")).toContain(`booting (2 vCPUs, ${memMib} MiB, jailed)`);
+
+		const pid = (await readFile(join(stateDir, "firecracker.pid"), "utf8")).trim();
+		const status = await readFile(`/proc/${pid}/status`, "utf8");
+		expect(/^Uid:\s+(\d+)/m.exec(status)?.[1]).toBe(String(process.getuid?.()));
+		// NSpid lists its pid in each PID namespace, the jail's last, where it is init.
+		expect(/^NSpid:\s+(.+)$/m.exec(status)?.[1]?.trim().split(/\s+/).at(-1)).toBe("1");
+		// Its binary is the jail's copy, which only resolves inside the chroot.
+		expect((await readFile(`/proc/${pid}/cmdline`, "utf8")).split("\0")[0]).toBe("/firecracker");
+		const cgroup = (await readFile(`/proc/${pid}/cgroup`, "utf8")).trim();
+		expect(cgroup).toMatch(/^0::\/gbot\/gbot-[0-9a-f]{12}$/);
+		const max = await readFile(join("/sys/fs/cgroup", cgroup.slice(3), "memory.max"), "utf8");
+		expect(Number(max)).toBe((memMib + 256) * 2 ** 20);
+		const jail = join("/srv/gbot/firecracker", cgroup.slice(cgroup.lastIndexOf("/") + 1), "root");
+		await access(join(jail, "run", "firecracker.socket"));
+		// The jail sees stateDir/jail and nothing else of stateDir.
+		expect((await readdir(join(stateDir, "jail"))).sort()).toEqual(["disk.ext4", "vm.json", "vmlinux"]);
+	}, 180_000);
+
+	it("adopts a jailed VM that a previous process left running", async () => {
+		await computer.start();
+		const next = firecrackerComputer(options());
+		const env = await next(target("conv-j"));
+		expect(log.join("")).toContain("adopting the running microVM");
+		const text = await env.readTextFile("kept.txt", BACKGROUND_CONTEXT);
+		expect(text.ok && text.value).toBe("on the jailed VM's disk");
+		await next.close();
+	}, 180_000);
+
+	it("saves the jailed VM in stateDir/jail and restores it once", async () => {
+		const env = await computer(target("conv-j"));
+		await sh(env, "setsid sleep 100000 </dev/null >/dev/null 2>&1 & echo $! > /run/gbot-test.pid");
+		const bootId = await sh(env, "cat /proc/sys/kernel/random/boot_id");
+		let started = Date.now();
+		await computer.suspend();
+		const snapshot = join(stateDir, "jail", "snapshot");
+		console.log(`[measure] jailed ${memMib} MiB VM: saved in ${Date.now() - started} ms`);
+		expect((await readdir(snapshot)).sort()).toEqual(["memory", "snapshot.json", "vm.state"]);
+
+		started = Date.now();
+		const again = await computer(target("conv-j"));
+		console.log(`[measure] jailed VM restored and ready in ${Date.now() - started} ms`);
+		expect(log.join("")).toContain("gbot-vm: restoring it from its snapshot\n");
+		expect(await sh(again, "cat /proc/sys/kernel/random/boot_id")).toBe(bootId);
+		expect(await sh(again, "kill -0 $(cat /run/gbot-test.pid) && echo alive")).toBe("alive\n");
+		await expect(access(snapshot)).rejects.toThrow();
+	}, 300_000);
+
+	it("drops a snapshot made the other way and boots the same disk", async () => {
+		await computer.suspend();
+		// The same machine without the jailer, as after turning it off. (Closing the jailed one would discard its
+		// snapshot.)
+		const unjailed = firecrackerComputer(options(false));
+		const env = await unjailed(target("conv-j"));
+		expect(log.join("")).toContain("gbot-vm: deleting its snapshot, which was made under the jailer\n");
+		await expect(access(join(stateDir, "jail", "snapshot"))).rejects.toThrow();
+		const text = await env.readTextFile("kept.txt", BACKGROUND_CONTEXT);
+		expect(text.ok && text.value).toBe("on the jailed VM's disk");
+		await unjailed.close();
 	}, 300_000);
 });
 
