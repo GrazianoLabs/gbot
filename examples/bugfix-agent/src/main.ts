@@ -26,8 +26,9 @@ import { defineAgent } from "@gbot/sdk";
 import { AgentHost } from "@gbot/server";
 
 const live = process.env.GBOT_FC === "1" && Boolean(process.env.ANTHROPIC_API_KEY);
-// Claude Sonnet 5.5 by default; GBOT_MODEL picks another, such as claude-opus-5-5 or claude-haiku-5-5.
-const MODEL = process.env.GBOT_MODEL ?? "claude-sonnet-5-5";
+// Claude Haiku 5.5 by default, which passes this example live; GBOT_MODEL picks another, such as claude-sonnet-5-5
+// or claude-opus-5-5.
+const MODEL = process.env.GBOT_MODEL ?? "claude-haiku-5-5";
 const data = await mkdtemp(join(tmpdir(), "gbot-bugfix-agent-"));
 const log = (text: string) => process.stdout.write(`[computer] ${text}`);
 

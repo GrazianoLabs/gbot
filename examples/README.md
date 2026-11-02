@@ -5,7 +5,7 @@ scripted model, so they run offline and in CI. With the key set, the model-backe
 
 The three **real agents** (`bugfix-agent`, `research-agent`, `signup-agent`) are the place to start for what gbot is
 for: Claude does an open-ended task on its own Firecracker microVM, and the program then checks the outcome itself
-instead of trusting the agent's answer. They use Claude Sonnet 5.5 unless `GBOT_MODEL` names another. Run them on a
+instead of trusting the agent's answer. They use Claude Haiku 5.5 unless `GBOT_MODEL` names another. Run them on a
 prepared host:
 
 ```bash

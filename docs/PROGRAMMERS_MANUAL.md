@@ -762,8 +762,8 @@ adds the jailer and `GBOT_VIEW_HOLD=1` keeps the view up at the end.
 The examples above script the model so they run offline. Three examples are real agents: with `GBOT_FC=1` and
 `ANTHROPIC_API_KEY`, Claude does an open-ended task on its own microVM, and the program then checks the
 outcome on the VM instead of trusting the agent's answer. Each keeps its state in SQLite and prints its token use and
-cost. Offline they fall back to a scripted model, so CI runs them too. They use Claude Sonnet 5.5 by default;
-`GBOT_MODEL` picks another model, such as `claude-opus-5-5` or `claude-haiku-5-5`.
+cost. Offline they fall back to a scripted model, so CI runs them too. They use Claude Haiku 5.5 by default;
+`GBOT_MODEL` picks another model, such as `claude-sonnet-5-5` or `claude-opus-5-5`.
 
 | Example | Task | Tools | How the program checks it |
 | --- | --- | --- | --- |
@@ -771,8 +771,17 @@ cost. Offline they fall back to a scripted model, so CI runs them too. They use 
 | [research-agent](../examples/research-agent/src/main.ts) | Find Firecracker's newest release on GitHub and write `report.md` | `browserUse({ browser: desktopBrowser({ allowHosts: ["github.com"] }) })` and `CodingTools` on the desktop image | The version in the report is GitHub's API's latest release |
 | [signup-agent](../examples/signup-agent/src/main.ts) | Open Chrome and fill in a sign-up form | `computerUse()` only, on the desktop image, jailed with `GBOT_FC_JAILER=1` | The site, which the program serves on the guest's loopback with Python, logged the right fields |
 
-On nucbox on 2026-11-02, all three passed live on Claude Opus 5.5: bugfix-agent in 12 s for $0.03, research-agent in
-19 s for $0.12, and signup-agent, jailed, in 24 s for $0.08, each including the VM's boot of about 2.5 s.
+On nucbox on 2026-11-02, all three passed live on each model, at the first try. Times include the VM's boot of about
+2.5 s:
+
+| Example | Haiku 5.5 | Sonnet 5.5 | Opus 5.5 |
+| --- | --- | --- | --- |
+| bugfix-agent | 16 s, $0.0014 | 9 s, $0.013 | 12 s, $0.030 |
+| research-agent | 13 s, $0.0039 | 23 s, $0.069 | 19 s, $0.119 |
+| signup-agent, jailed | 23 s, $0.0024 | 22 s, $0.036 | 24 s, $0.075 |
+
+The answers differed in care more than in outcome: in research-agent, Sonnet and Opus checked the release date against
+GitHub's API, while Haiku inferred the year from the page and said so.
 
 Patterns they show:
 
