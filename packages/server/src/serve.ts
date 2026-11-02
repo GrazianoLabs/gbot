@@ -9,6 +9,7 @@ import { AgentHost } from "./agent-host.ts";
 import { type ApiServer, startApiServer } from "./api.ts";
 import { configuredAgent, configuredComputer, type ResolvedConfig } from "./config.ts";
 import { Outbox, Router } from "./router.ts";
+import { Routines } from "./routines.ts";
 import { type HostPort, startViewServer, type ViewServer } from "./view.ts";
 
 export interface StartGbotOptions {
@@ -17,6 +18,9 @@ export interface StartGbotOptions {
 	/** Default: SQLite at `<storage>/<agent name>.sqlite`. */
 	readonly storage?: Storage;
 	readonly onReport?: HarnessOptions["onReport"];
+	/** The Harness clock, for tests on a fake clock. */
+	readonly now?: HarnessOptions["now"];
+	readonly setTimer?: HarnessOptions["setTimer"];
 	/** Lines worth logging, such as viewers of the live view. */
 	readonly onLog?: (line: string) => void;
 }
@@ -24,6 +28,7 @@ export interface StartGbotOptions {
 export interface Gbot {
 	readonly host: AgentHost;
 	readonly router: Router;
+	readonly routines: Routines;
 	readonly api: ApiServer;
 	readonly view?: ViewServer;
 	/** Submit what the router holds, wait for it to be admitted, stop the API and the view, and close the agent. */
@@ -38,6 +43,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 	const agent = configuredAgent(config);
 	await mkdir(config.storage, { recursive: true });
 	const outbox = new Outbox();
+	const routines = new Routines();
 	const env = configuredComputer(config);
 	const host = await AgentHost.open({
 		agent,
@@ -45,15 +51,20 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 		models: options.models ?? anthropicModels(),
 		env,
 		onReport: options.onReport,
-		extensions: [outbox.extension],
+		now: options.now,
+		setTimer: options.setTimer,
+		extensions: [outbox.extension, routines.extension],
 	});
+	routines.attach(host.harness, host.root);
 	const router = new Router(host, { ...config.router, outbox });
 	let api: ApiServer | undefined;
 	let view: ViewServer | undefined;
 	try {
+		await routines.sync(config.routines ?? []);
 		api = await startApiServer({
 			host,
 			router,
+			routines,
 			listen: hostPort(config.http?.listen ?? "127.0.0.1:8080", "http.listen"),
 			token: config.http?.token ?? (process.env.GBOT_TOKEN || undefined),
 		});
@@ -75,6 +86,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 	return {
 		host,
 		router,
+		routines,
 		api: started,
 		view,
 		close: async () => {

@@ -150,7 +150,8 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
    answers go to the owner, background work speaks only through `send_to_user`; the agent gets a `schedule` tool, and a
    missed routine runs its latest occurrence once (per routine: `skip` or `all`); inbound webhooks reach the server
    through a Cloudflare Tunnel on `dialogika.ai`; MCP moves to milestone 5. PRs in order: config, `gbot serve`, the
-   HTTP and WebSocket API and the router (plain `node:http` and `ws`, no Hono); routines; SendGrid email; Telegram.
+   HTTP and WebSocket API and the router (plain `node:http` and `ws`, no Hono) *(#17)*; routines, one durable
+   `gbot.routine` task each, cron parsed by `croner`; SendGrid email; Telegram.
 5. **Memory and context:** layered memory, compaction while warm, file offload, approval gates, NeMo Gym rollout
    export.
 6. **Hardening:** Postgres storage, helpers as child conversations, shell-command auto-review, telemetry.

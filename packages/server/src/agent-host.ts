@@ -29,6 +29,9 @@ export interface AgentHostOptions {
 	/** The agent's computer, for example `localComputer()` from `@gbot/computer`. */
 	readonly env?: HarnessOptions["env"];
 	readonly onReport?: HarnessOptions["onReport"];
+	/** The Harness clock, for tests on a fake clock: pass both, as pi-durable's `HarnessOptions` explains. */
+	readonly now?: HarnessOptions["now"];
+	readonly setTimer?: HarnessOptions["setTimer"];
 	/** Extra extensions to install and select next to the agent's own, such as the server's `send_to_user`. */
 	readonly extensions?: readonly Extension[];
 }
@@ -75,7 +78,14 @@ export class AgentHost {
 		for (const extension of agentExtensions(agent)) registry.install(extension);
 		const harness = await Harness.open(
 			options.storage,
-			{ models: withClientToolsets(options.models), registry, env: options.env, onReport: options.onReport },
+			{
+				models: withClientToolsets(options.models),
+				registry,
+				env: options.env,
+				onReport: options.onReport,
+				now: options.now,
+				setTimer: options.setTimer,
+			},
 			context,
 		);
 		const root = await harness.root(context, { agent: agentChoices(agent) });

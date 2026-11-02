@@ -256,6 +256,7 @@ export default defineConfig({
 | `http.token` | `GBOT_TOKEN`, else random | The bearer token. A random one is printed at start; a configured one never is |
 | `router.batchMs` | `800` | How long the router waits for more messages before submitting a batch; `0` submits each at once |
 | `router.maxBatch` | `4` | A batch this full is submitted at once |
+| `routines` | none | Routines the server keeps in step with this list; see [Routines](#routines) |
 | `view` | off | `{ listen?, vnc?, control?, token? }`: serve the live view next to the API, as `gbot view` does |
 
 Keep secrets out of the file. Read them from the environment, as `token: process.env.GBOT_TOKEN` does.
@@ -274,7 +275,7 @@ It prints the API's URL, and the token if it made one up.
 The server opens the agent (finishing whatever a previous process left unfinished, as in
 [After a crash](#after-a-crash)), serves the API until Ctrl-C or SIGTERM, then submits what the router still holds and
 closes the agent. `startGbot(config, { models?, storage? })` does the same from a program and returns
-`{ host, router, api, view, close() }`; load the config with `loadConfig(path)` or build one with `resolveConfig()`.
+`{ host, router, routines, api, view, close() }`; load the config with `loadConfig(path)` or build one with `resolveConfig()`.
 
 ### The router
 
@@ -329,6 +330,62 @@ curl -s localhost:8080/v1/messages -H "Authorization: Bearer $GBOT_TOKEN" \
 
 Example: [http-api](../examples/http-api/src/main.ts) runs the server from its `gbot.config.ts` in-process, posts a
 message, retries it, and sends three quick messages over the WebSocket that come back as one answer.
+
+### Routines
+
+A routine is a prompt the agent is given on a schedule: a cron expression, or once at a set time. Each routine is a
+durable task (`gbot.routine`) that sleeps until its next run, so it needs no process while it waits and survives
+restarts. A run reaches the agent as a background input (see [The router](#the-router)): it queues behind running
+work, nobody waits for its answer, and the agent tells the user what matters with `send_to_user`.
+
+Routines come from two places:
+
+- **The config.** `routines` in `gbot.config.ts` is the list the server keeps in step at each start: it creates new
+  ones, replaces changed ones and deletes the ones you removed.
+- **The agent.** Every agent gets the tool `schedule` with `action` `create`, `list` or `delete`, so "remind me at 10:30"
+  or "brief me every weekday at 8" just work. The agent's routines are its own: a config change never touches them, and
+  the agent cannot delete the config's.
+
+```typescript
+export default defineConfig({
+	agent,
+	routines: [
+		{
+			name: "briefing",               // lowercase letters, digits and dashes
+			cron: "0 8 * * 1-5",            // 5 fields, or 6 with seconds first
+			timezone: "Europe/Rome",         // IANA; default the server's time zone
+			prompt: "Brief me on today's calendar and inbox.",
+			catchUp: "latest",               // default
+		},
+		{ name: "renewal", at: "2026-12-01T09:00:00+01:00", prompt: "Remind me to renew the domain." },
+	],
+});
+```
+
+**Missed runs.** When the server was down at a run's time, `catchUp` decides what happens when it is back:
+
+| `catchUp` | Does |
+| --- | --- |
+| `latest` (default) | Runs the most recent missed run once and skips the older ones. The prompt says how late it is and how many runs were skipped |
+| `skip` | Runs none of them. A run less than a minute late still counts as on time |
+| `all` | Runs each missed run, oldest first, at most 50 |
+
+Each run is submitted with the request ID `routine:<task>:<time>`, so a crash between submitting and sleeping never
+runs it twice. A one-time routine ends after its run.
+
+From a program, `gbot.routines` has `list()`, `create(spec)` and `delete(name)`. Over HTTP:
+
+| Route | Does |
+| --- | --- |
+| `GET /v1/routines` | `{ routines: [{ id, name, source, prompt, cron?, at?, timezone, catchUp, next? }] }` |
+| `POST /v1/routines` | Body: a routine as in the config. Creates it as the agent's own; `400` with the reason if it is invalid or the name is taken |
+| `DELETE /v1/routines/:name` | Deletes it; `404` if there is none |
+
+Tests run routines on a fake clock: pass `now` and `setTimer` to `startGbot()` (or `AgentHost.open()`), as the example
+does.
+
+Example: [routines](../examples/routines/src/main.ts) runs a weekday briefing and an agent-scheduled reminder on a
+clock it moves by hand, stops the server for two days, and shows that only the latest missed briefing runs.
 
 ## 7. Tools
 
@@ -1211,13 +1268,17 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `defineConfig` | `(config: GbotConfig) => GbotConfig` | The default export of `gbot.config.ts`; see [The config file](#the-config-file) |
 | `loadConfig`, `resolveConfig` | `(path?) => Promise<ResolvedConfig>`; `(config, base?, file?) => ResolvedConfig` | Import a config file; make a config's paths absolute |
 | `configuredAgent`, `configuredComputer` | `(config) => AgentDefinition`; `(config) => env` | The agent with `model` applied; the computer the config names |
-| `startGbot` | `(config, { models?, storage?, onReport?, onLog? }?) => Promise<Gbot>` | What `gbot serve` runs; `Gbot` is `{ host, router, api, view?, close() }` |
+| `startGbot` | `(config, { models?, storage?, onReport?, onLog?, now?, setTimer? }?) => Promise<Gbot>` | What `gbot serve` runs; `Gbot` is `{ host, router, routines, api, view?, close() }` |
 | `Router` | `new Router(host, { batchMs?, maxBatch?, outbox? })` | `accept(message)`, `status(id)`, `wait(id)`, `subscribe(listener)`, `close()`; see [The router](#the-router) |
 | `Outbox` | class | The `send_to_user` tool as `outbox.extension`; `subscribe(listener)` |
 | `startApiServer` | `({ host, router, listen?, token? }) => Promise<ApiServer>` | The HTTP and WebSocket API on its own; `ApiServer` is `{ url, host, port, token, close() }` |
 | `transcript` | `(host) => Promise<TranscriptItem[]>` | What `GET /v1/transcript` returns |
 | `echoModels`, `anthropicModels` | `() => { models, model }`; `() => Models` | The offline echo model of `--faux`; Claude from `ANTHROPIC_API_KEY` |
 | `AgentHostOptions.extensions` | `Extension[]` | Extra extensions installed and selected next to the agent's own |
+| `AgentHostOptions.now`, `.setTimer` | pi-durable `HarnessOptions` | A fake clock for tests; `startGbot()` takes them too |
+| `Routines` | class | `extension` (the `schedule` tool and the routine task), `attach(harness, root)`, `list()`, `create(spec, source?)`, `delete(name)`, `sync(specs)`; `gbot.routines` is the server's |
+| `RoutineSpec`, `RoutineInfo` | `{ name, prompt, cron? \| at?, timezone?, catchUp? }`; plus `id`, `source`, `next?` | See [Routines](#routines) |
+| `RoutineTask`, `routineInput`, `nextRun`, `missedRuns`, `chooseRuns` | | The task and its scheduling rules, exported for tests |
 | CLI | `node packages/server/src/cli.ts serve [--config <file>] [--data <dir>] [--faux]` | Section 6 |
 | CLI | `node packages/server/src/cli.ts chat [<agent-module>] [--config <file>] [--data <dir>] [--faux]` | Section 6; `pnpm gbot` from the repo root |
 | CLI | `node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]` | Section 6; token from `GBOT_VIEW_TOKEN` or random |
@@ -1259,7 +1320,7 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 
 | Feature | Milestone |
 | --- | --- |
-| Cron routines and the `schedule` tool, then email (SendGrid) and Telegram (webhooks) channels behind a Cloudflare Tunnel | 4 |
+| Email (SendGrid) and Telegram (webhooks) channels behind a Cloudflare Tunnel | 4 |
 | Layered memory, compaction while the cache is warm, approval gates, NeMo Gym rollout export | 5 |
 | Postgres storage, helpers, shell-command auto-review, telemetry | 6 |
 | Eval runner, graders, simulated world | 7 |

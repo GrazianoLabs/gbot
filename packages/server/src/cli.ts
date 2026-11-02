@@ -33,6 +33,8 @@ import {
 	type ResolvedConfig,
 	resolveConfig,
 } from "./config.ts";
+import { Outbox } from "./router.ts";
+import { Routines } from "./routines.ts";
 import { anthropicModels, echoModels, hostPort, openSqlite, startGbot } from "./serve.ts";
 import { type HostPort, startViewServer, viewUrl } from "./view.ts";
 
@@ -137,7 +139,16 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 	await mkdir(config.storage, { recursive: true });
 	const storagePath = join(config.storage, `${agent.name}.sqlite`);
 	const env = configuredComputer(config);
-	const host = await AgentHost.open({ agent, storage: await openSqlite(storagePath), models: chosen.models, env });
+	// The server's extensions too, so routines the server keeps in this storage stay runnable while chat has it.
+	const routines = new Routines();
+	const host = await AgentHost.open({
+		agent,
+		storage: await openSqlite(storagePath),
+		models: chosen.models,
+		env,
+		extensions: [new Outbox().extension, routines.extension],
+	});
+	routines.attach(host.harness, host.root);
 	console.error(`gbot: ${agent.name} ready, storage ${storagePath}. Type a message; Ctrl-D to quit.`);
 
 	try {
