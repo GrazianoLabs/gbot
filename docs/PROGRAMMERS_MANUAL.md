@@ -455,7 +455,7 @@ Everything is installed in `GBOT_FC_HOME`, which defaults to `~/.local/share/gbo
 | `bin/firecracker`, `bin/jailer` | The release binaries |
 | `vmlinux` | Link to the guest kernel in `kernels/` |
 | `rootfs.ext4` | Link to the image new VM disks are copied from: the tools image once `tools` has built it, else the base image. Both are 4 GiB sparse, about 1.3 GB and 450 MB on disk |
-| `desktop.ext4` | Link to the desktop image, once `desktop` has built it. 4 GiB sparse and about 2.3 GB on disk, with 1.9 GB free inside, so the host needs about 2.5 GB more for it |
+| `desktop.ext4` | Link to the desktop image, once `desktop` has built it. 4 GiB sparse and about 2.4 GB on disk, with 1.8 GB free inside, so the host needs about 2.6 GB more for it |
 | `images/*.ext4.manifest` | What the tools and desktop images hold: the base, the Node.js and Chrome versions, the screen size, and each package's version. The guest has the same file as `/etc/gbot-image` |
 | `desktop-smoke.png` | The screenshot that `smoke desktop` saves |
 | `keys/id_ed25519`, `keys/known_hosts` | The key that logs in to the guest as root, and the guest's host key, listed under the name `gbot-vm` |
