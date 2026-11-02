@@ -1,11 +1,11 @@
 // gbot command line.
 //
 //   node packages/server/src/cli.ts serve [--config <file>] [--data <dir>] [--faux]
-//   node packages/server/src/cli.ts chat [<agent-module>] [--config <file>] [--data <dir>] [--faux]
+//   node packages/server/src/cli.ts chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]
 //   node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]
 //
-// `serve` runs the gbot server for a config file (default ./gbot.config.ts): the agent, its router, and its HTTP and
-// WebSocket API, until Ctrl-C. See "The gbot server" in docs/PROGRAMMERS_MANUAL.md.
+// `serve` runs the gbot server for a config file (default ./gbot.config.ts): its agents, their routers and channels,
+// and the HTTP and WebSocket API, until Ctrl-C. See "The gbot server" in docs/PROGRAMMERS_MANUAL.md.
 //
 // `chat` talks to an agent on stdin and stdout: the one <agent-module> exports (its default export, or `agent`), else
 // the config file's. Its storage is <dir>/<agent name>.sqlite (default dir: the config's storage, else .data). On start
@@ -26,6 +26,7 @@ import type { Models } from "@earendil-works/pi-ai/models";
 import type { AgentDefinition } from "@gbot/sdk";
 import { AgentHost, type AskResult } from "./agent-host.ts";
 import {
+	agentConfigs,
 	CONFIG_FILE,
 	configuredAgent,
 	configuredComputer,
@@ -39,15 +40,17 @@ import { anthropicModels, echoModels, hostPort, openSqlite, startGbot } from "./
 import { type HostPort, startViewServer, viewUrl } from "./view.ts";
 
 const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
-       gbot chat [<agent-module>] [--config <file>] [--data <dir>] [--faux]
+       gbot chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]
        gbot view [--listen <host:port>] [--vnc <host:port>] [--control]
 
-  serve                run the gbot server for the config file until Ctrl-C: the agent and its HTTP and WebSocket API
-  --config <file>      the config file (default ./${CONFIG_FILE}); it exports defineConfig({ agent, ... })
+  serve                run the gbot server for the config file until Ctrl-C: its agents and the HTTP and WebSocket API
+  --config <file>      the config file (default ./${CONFIG_FILE}); it exports defineConfig({ agent, ... }) or
+                       defineConfig({ agents: [...] })
   --faux               offline echo model instead of Claude; otherwise ANTHROPIC_API_KEY must be set
                        the API's token is http.token, else GBOT_TOKEN, else new each time (and printed)
 
   chat [<agent-module>] talk to an agent on stdin: the module's (default export or \`agent\`), else the config's
+  --agent <name>       which of the config's agents (default: the first)
   --data <dir>         storage directory; the agent lives in <dir>/<name>.sqlite (default: the config's, else .data)
 
   view                 serve a page that shows the agent's screen, until Ctrl-C
@@ -90,7 +93,11 @@ type Values = ReturnType<typeof parseCli>["values"];
 function models(config: ResolvedConfig, values: Values): { config: ResolvedConfig; models: Models } | undefined {
 	if (values.faux) {
 		const echo = echoModels();
-		return { config: { ...config, model: echo.model }, models: echo.models };
+		const faux =
+			config.agents === undefined
+				? { ...config, model: echo.model }
+				: { ...config, agents: config.agents.map((entry) => ({ ...entry, model: echo.model })) };
+		return { config: faux, models: echo.models };
 	}
 	if (!process.env.ANTHROPIC_API_KEY) {
 		console.error("ANTHROPIC_API_KEY is not set. Set it, or pass --faux for an offline echo model.");
@@ -110,8 +117,9 @@ async function serve(values: Values): Promise<number> {
 		onLog: (line) => console.error(`gbot: ${line}`),
 		onReport: (error, info) => console.error(`gbot: ${info.type}: ${(error as Error)?.message ?? String(error)}`),
 	});
-	const { api, host } = gbot;
-	console.log(`gbot: ${host.agent.name} serving on ${api.url}, storage ${chosen.config.storage}`);
+	const { api } = gbot;
+	const names = gbot.agents.map((agent) => agent.name).join(", ");
+	console.log(`gbot: ${names} serving on ${api.url}, storage ${chosen.config.storage}`);
 	if (!tokenGiven) console.log(`gbot: token ${api.token} (set GBOT_TOKEN to keep one)`);
 	if (gbot.view !== undefined) console.log(`gbot: live view at ${gbot.view.url}`);
 	console.error("gbot: Ctrl-C to stop.");
@@ -134,11 +142,21 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 	const chosen = models(config, values);
 	if (chosen === undefined) return 2;
 	config = chosen.config;
-	const agent = configuredAgent(config);
+	const entries = agentConfigs(config);
+	const entry = values.agent === undefined ? entries[0] : entries.find((e) => e.agent.name === values.agent);
+	if (entry === undefined) {
+		const known = entries.map((e) => e.agent.name).join(", ");
+		console.error(`gbot: the config has no agent ${values.agent ?? ""}; it has ${known || "none"}`);
+		return 2;
+	}
+	if (values.agent === undefined && entries.length > 1) {
+		console.error(`gbot: the config has several agents; talking to ${entry.agent.name} (--agent <name> picks one)`);
+	}
+	const agent = configuredAgent(entry);
 
 	await mkdir(config.storage, { recursive: true });
 	const storagePath = join(config.storage, `${agent.name}.sqlite`);
-	const env = configuredComputer(config);
+	const env = configuredComputer(config, entry);
 	// The server's extensions too, so routines the server keeps in this storage stay runnable while chat has it.
 	const routines = new Routines();
 	const host = await AgentHost.open({
@@ -179,6 +197,7 @@ function parseCli(argv: string[]) {
 		allowPositionals: true,
 		options: {
 			config: { type: "string" },
+			agent: { type: "string" },
 			data: { type: "string" },
 			faux: { type: "boolean", default: false },
 			listen: { type: "string", default: "127.0.0.1:6080" },

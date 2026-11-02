@@ -16,7 +16,7 @@ User guide: `docs/PROGRAMMERS_MANUAL.md`.
 - pi-durable, pi-ai and chord are pinned to 1.4.0. Read the README and `.d.ts` files in `node_modules`, not GitHub
   `main`, which is ahead of the release (for example, the release uses `typebox` for tool schemas, not `pi-schema`).
 - Source runs directly under Node 22 type stripping. Import local files with `.ts` extensions. There is no build step.
-- One process owns a storage. One gbot server hosts one agent.
+- One process owns a storage. A gbot server hosts one agent or several (`agents: [...]`), one SQLite file each.
 - Decisions so far: Anthropic models only; channels are HTTP, then email (SendGrid) and Telegram (webhooks); the
   agent's computer is a Firecracker microVM (needs Linux with KVM). The Firecracker host is `nucbox`, a machine on
   Marco's LAN.

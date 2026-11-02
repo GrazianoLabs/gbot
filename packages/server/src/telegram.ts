@@ -39,6 +39,8 @@ export interface TelegramUpdate {
 export interface TelegramChannelOptions extends TelegramSettings {
 	readonly router: Router;
 	readonly outbox?: Outbox;
+	/** The webhook's path. Default `/v1/telegram/webhook`; a server with several agents uses `/v1/telegram/<agent>/webhook`. */
+	readonly path?: string;
 	/** The Bot API. Default `https://api.telegram.org`; tests point it at a fake. */
 	readonly apiBase?: string;
 	readonly fetch?: typeof fetch;
@@ -65,6 +67,8 @@ export class TelegramChannel {
 	readonly webhook: Webhook | undefined;
 	private readonly options: TelegramChannelOptions;
 	private readonly owners: Set<number>;
+	/** The bot's ID, the public part of its token before the colon. */
+	readonly botId: string;
 	private readonly token: string;
 	private readonly secret: string | undefined;
 	private readonly chats = new Map<string, Chat>();
@@ -79,6 +83,7 @@ export class TelegramChannel {
 			throw new Error("telegram: set TELEGRAM_BOT_TOKEN (or telegram.botToken) to the token from @BotFather");
 		if (!/^\d+:[\w-]+$/.test(token)) throw new Error("telegram: the bot token does not look like <id>:<secret>");
 		this.token = token;
+		this.botId = token.slice(0, token.indexOf(":"));
 		if (options.owners.length === 0 || !options.owners.every((owner) => Number.isSafeInteger(owner))) {
 			throw new Error("telegram.owners: list the owner's Telegram user IDs, as numbers");
 		}
@@ -98,7 +103,7 @@ export class TelegramChannel {
 			secret === undefined
 				? undefined
 				: {
-						path: "/v1/telegram/webhook",
+						path: options.path ?? "/v1/telegram/webhook",
 						handle: (request, response) => {
 							const given = request.headers["x-telegram-bot-api-secret-token"];
 							if (typeof given !== "string" || !sameSecret(given, secret)) {

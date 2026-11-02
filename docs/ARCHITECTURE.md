@@ -16,7 +16,7 @@ summary. How to use what exists today is in the [Programmer's Manual](PROGRAMMER
 | Channels | HTTP first, then email (SendGrid: Mail Send API out, Inbound Parse webhook in) and Telegram (webhooks, secret-token header) |
 | Agent's computer | Firecracker microVMs from day one (Linux host with KVM) |
 | Host | Any Linux x86_64 machine with KVM, prepared by `infra/firecracker/setup.sh`; gbot server and microVM on one machine. The development host is `nucbox` on Marco's LAN (13th-gen Intel i7 with VT-x, 16 cores, 31 GB RAM) |
-| Tenancy | One agent per gbot server to start |
+| Tenancy | One or several agents per gbot server (`agents: [...]`, decided 2026-11-02), each with its own storage |
 | Docs | Programmer's Manual and runnable examples, updated with every change |
 
 ## System model
@@ -27,7 +27,7 @@ The model follows Lee Robinson's Stanford CS146S lecture
 - **Agent:** a definition (model, instructions, tools, routines). gbot stores its choices per conversation in
   pi-durable's `pi.agent` document and installs its code as extensions in the registry. Helpers are subagents in child
   conversations.
-- **gbot server:** one agent on one pi-durable Harness, plus the router, channels, scheduler, memory and context
+- **gbot server:** one or more agents, each on its own pi-durable Harness, plus the router, channels, scheduler, memory and context
   management around it. All state lives here, so any trigger can wake the agent from cold.
 - **Agent's computer:** a Firecracker microVM behind pi-durable's `ExecutionEnv`, with files, a shell, Chrome and
   virtual desktops. Tools call `exec` and file operations on it. It keeps no agent state, so it is snapshotted and shut
@@ -56,7 +56,7 @@ From the lecture transcript, details the server must get right:
 | Subsystem | What it does | Built on |
 | --- | --- | --- |
 | Durable runtime | Commits, entries, documents, phased tasks, durable sleep, child tasks, restart limits, recovery on open | pi-durable `Harness`, `defineTask`, `defineDoc` |
-| Store | One agent per server, so one Harness and one SQLite file; Postgres later | pi-durable SQLite storage |
+| Store | One Harness and one SQLite file per agent; Postgres later | pi-durable SQLite storage |
 | Agent loop | Generation and tool tasks; submissions with `requestId` dedup; inbox queue while busy | pi-durable built-in tasks, pi-ai models |
 | Router | Dedups inbound events, batches rapid messages into one turn, ranks DMs over background events | gbot task feeding `submit()` |
 | Messaging | Channel adapters in and out; the agent's only user-facing tool is `send_to_user` | HTTP and WebSocket first, then email and Telegram |
@@ -154,7 +154,9 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
    `gbot.routine` task each, cron parsed by `croner` *(#18)*; SendGrid email (Inbound Parse webhook with a secret
    path, owners authenticated by DKIM or SPF, threaded replies through Mail Send) *(#19)*; Telegram (webhook checked by
    the `X-Telegram-Bot-Api-Secret-Token` header, owners by user ID in private chats, `setWebhook` at start, answers as
-   plain-text replies split at 4096 characters).
+   plain-text replies split at 4096 characters) *(#20)*; several agents per server (Marco, 2026-11-02): `agents: [...]`,
+   each with its own storage, API routes under `/v1/agents/<name>/`, email routed by recipient over one Inbound Parse
+   URL, and a Telegram bot per agent.
 5. **Memory and context:** layered memory, compaction while warm, file offload, approval gates, NeMo Gym rollout
    export. With the approval gates: a `send_email` tool for third parties (config allowlist; anyone else needs the
    owner's approval), decided 2026-11-02.

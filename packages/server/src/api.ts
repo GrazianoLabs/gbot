@@ -10,9 +10,22 @@ import type { Router, RouterEvent } from "./router.ts";
 import type { RoutineSpec, Routines } from "./routines.ts";
 import type { HostPort } from "./view.ts";
 
-export interface ApiServerOptions {
+/** One agent the API serves. */
+export interface ApiAgent {
 	readonly host: AgentHost;
 	readonly router: Router;
+	/** Serves its `/routines` when given. */
+	readonly routines?: Routines;
+}
+
+export interface ApiServerOptions {
+	/**
+	 * The agents to serve. Each has its routes under `/v1/agents/<name>/`; with one agent they are also at `/v1/`.
+	 * Default: the one agent of `host`, `router` and `routines`.
+	 */
+	readonly agents?: readonly ApiAgent[];
+	readonly host?: AgentHost;
+	readonly router?: Router;
 	/**
 	 * Routes that check their own credentials instead of the bearer token, such as a channel's webhook. Each gets
 	 * the requests whose path is its `path` or starts with `<path>/`.
@@ -59,7 +72,26 @@ const MAX_BODY = 1024 * 1024;
 export async function startApiServer(options: ApiServerOptions): Promise<ApiServer> {
 	const token = options.token ?? randomBytes(16).toString("base64url");
 	if (token.length < 16) throw new Error("the API token must be at least 16 characters");
-	const { host, router, routines } = options;
+	const agents: readonly ApiAgent[] =
+		options.agents ??
+		(options.host !== undefined && options.router !== undefined
+			? [{ host: options.host, router: options.router, routines: options.routines }]
+			: []);
+	if (agents.length === 0) throw new Error("the API needs at least one agent");
+	const byName = new Map(agents.map((agent) => [agent.host.agent.name, agent]));
+	const names = [...byName.keys()];
+
+	/** The agent a path is for, and the path with `/v1/agents/<name>` cut to `/v1`. */
+	function route(path: string): { agent: ApiAgent; path: string } | { error: string } {
+		const scoped = /^\/v1\/agents\/([^/]+)(\/.*)$/.exec(path);
+		if (scoped !== null) {
+			const name = decodeURIComponent(scoped[1] ?? "");
+			const agent = byName.get(name);
+			return agent === undefined ? { error: `no agent ${name}` } : { agent, path: `/v1${scoped[2]}` };
+		}
+		if (agents.length === 1) return { agent: agents[0] as ApiAgent, path };
+		return { error: `this server hosts ${names.join(", ")}: use /v1/agents/<name>${path.slice("/v1".length)}` };
+	}
 	const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_BODY });
 
 	const server = createServer((request, response) => {
@@ -72,14 +104,19 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 
 	async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
 		const url = new URL(request.url ?? "/", "http://gbot");
-		const path = url.pathname;
-		if (request.method === "GET" && path === "/v1/health")
-			return json(response, 200, { ok: true, agent: host.agent.name });
+		if (request.method === "GET" && url.pathname === "/v1/health") {
+			return json(response, 200, { ok: true, ...(agents.length === 1 ? { agent: names[0] } : {}), agents: names });
+		}
 		const webhook = options.webhooks?.find(
-			(candidate) => path === candidate.path || path.startsWith(`${candidate.path}/`),
+			(candidate) => url.pathname === candidate.path || url.pathname.startsWith(`${candidate.path}/`),
 		);
 		if (webhook !== undefined) return webhook.handle(request, response);
 		if (!sameToken(bearer(request), token)) return json(response, 401, { error: "missing or wrong bearer token" });
+		if (request.method === "GET" && url.pathname === "/v1/agents") return json(response, 200, { agents: names });
+		const routed = route(url.pathname);
+		if ("error" in routed) return json(response, 404, { error: routed.error });
+		const { host, router, routines } = routed.agent;
+		const path = routed.path;
 
 		if (request.method === "POST" && path === "/v1/messages") {
 			let body: { text?: unknown; id?: unknown; wait?: unknown };
@@ -141,14 +178,20 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 
 	server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
 		const url = new URL(request.url ?? "/", "http://gbot");
-		if (url.pathname !== "/v1/events" || !sameToken(bearer(request) ?? url.searchParams.get("token"), token)) {
+		if (!sameToken(bearer(request) ?? url.searchParams.get("token"), token)) {
 			socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
 			return;
 		}
-		sockets.handleUpgrade(request, socket, head, (ws) => client(ws));
+		const routed = route(url.pathname);
+		if ("error" in routed || routed.path !== "/v1/events") {
+			socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+			return;
+		}
+		const agent = routed.agent;
+		sockets.handleUpgrade(request, socket, head, (ws) => client(ws, agent));
 	});
 
-	function client(ws: WebSocket): void {
+	function client(ws: WebSocket, { host, router }: ApiAgent): void {
 		const send = (event: RouterEvent | { type: "error"; error: string } | { type: "ready"; agent: string }) => {
 			if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(event));
 		};

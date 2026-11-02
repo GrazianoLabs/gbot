@@ -1,5 +1,6 @@
 export { AgentHost, type AgentHostOptions, type AskResult, type PendingInput } from "./agent-host.ts";
 export {
+	type ApiAgent,
 	type ApiServer,
 	type ApiServerOptions,
 	startApiServer,
@@ -8,6 +9,8 @@ export {
 	type Webhook,
 } from "./api.ts";
 export {
+	type AgentConfig,
+	agentConfigs,
 	CONFIG_FILE,
 	type ComputerSetting,
 	configuredAgent,
@@ -25,9 +28,11 @@ export {
 	EmailChannel,
 	type EmailChannelOptions,
 	type EmailSettings,
+	emailWebhook,
 	header,
 	type InboundEmail,
 	type OutboundEmail,
+	recipients,
 	stripQuoted,
 } from "./email.ts";
 export { type InboundMessage, type MessageStatus, Outbox, Router, type RouterEvent } from "./router.ts";
@@ -43,7 +48,14 @@ export {
 	RoutineTask,
 	routineInput,
 } from "./routines.ts";
-export { anthropicModels, echoModels, type Gbot, type StartGbotOptions, startGbot } from "./serve.ts";
+export {
+	anthropicModels,
+	echoModels,
+	type Gbot,
+	type GbotAgent,
+	type StartGbotOptions,
+	startGbot,
+} from "./serve.ts";
 export {
 	splitText,
 	TELEGRAM_MAX_TEXT,

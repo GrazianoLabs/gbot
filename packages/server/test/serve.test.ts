@@ -231,7 +231,7 @@ describe("gbot server", () => {
 			`export default { agent: { name: "from-file", model: { provider: "faux", modelId: "faux-1" } }, storage: "state" };\n`,
 		);
 		const config = await loadConfig(file);
-		expect(config.agent.name).toBe("from-file");
+		expect(config.agent?.name).toBe("from-file");
 		expect(config.storage).toBe(join(dir, "state"));
 		expect(config.file).toBe(file);
 		expect(() => defineConfig({ agent, router: { batchMs: -1 } })).toThrow(/batchMs/);
