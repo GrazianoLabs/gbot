@@ -770,6 +770,9 @@ cost. Offline they fall back to a scripted model, so CI runs them too.
 | [research-agent](../examples/research-agent/src/main.ts) | Find Firecracker's newest release on GitHub and write `report.md` | `browserUse({ browser: desktopBrowser({ allowHosts: ["github.com"] }) })` and `CodingTools` on the desktop image | The version in the report is GitHub's API's latest release |
 | [signup-agent](../examples/signup-agent/src/main.ts) | Open Chrome and fill in a sign-up form | `computerUse()` only, on the desktop image, jailed with `GBOT_FC_JAILER=1` | The site, which the program serves on the guest's loopback with Python, logged the right fields |
 
+On nucbox on 2026-11-02, all three passed live: bugfix-agent in 12 s for $0.03, research-agent in 19 s for $0.12, and
+signup-agent, jailed, in 24 s for $0.08, each including the VM's boot of about 2.5 s.
+
 Patterns they show:
 
 - **Seed the machine before the agent starts.** `computer({ conversationId: host.root.id })` returns the environment
