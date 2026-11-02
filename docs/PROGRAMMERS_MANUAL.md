@@ -512,7 +512,7 @@ touch ~/.config/gbot/gbot.env ~/.config/gbot/tunnel.env && chmod 600 ~/.config/g
 | `GBOT_TOKEN` | `gbot.env` | The API's bearer token. Make it with `openssl rand -hex 32`; without it a new one is printed at each start |
 | `SENDGRID_API_KEY` | `gbot.env` | [Email](#email): a SendGrid key with Mail Send only |
 | `GBOT_EMAIL_SECRET` | `gbot.env` | Email: the secret at the end of the Inbound Parse URL (`openssl rand -hex 32`) |
-| `GBOT_EMAIL_FROM`, `GBOT_EMAIL_OWNERS` | `gbot.env` | The email-agent config: the agent's address, and the owners' addresses separated by commas |
+| `GBOT_EMAIL_FROM`, `GBOT_EMAIL_OWNERS`, `GBOT_EMAIL_NAME` | `gbot.env` | The email-agent config: the agent's address, the owners' addresses separated by commas, and the sender's display name (default `gbot-assistant`) |
 | `GBOT_VIEW_TOKEN` | `gbot.env` | The live view's link, when `view` is set |
 | `TUNNEL_TOKEN` | `tunnel.env` | The Cloudflare Tunnel connector |
 

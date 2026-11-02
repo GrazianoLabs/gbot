@@ -10,6 +10,8 @@ export default defineConfig({
 	http: { listen: "127.0.0.1:8080", token: process.env.GBOT_TOKEN },
 	email: {
 		from: process.env.GBOT_EMAIL_FROM ?? "bot@agent.example.com",
+		// The sender's display name; the default is the agent's name, "mail-assistant".
+		fromName: process.env.GBOT_EMAIL_NAME ?? "gbot-assistant",
 		owners: (process.env.GBOT_EMAIL_OWNERS ?? "you@example.com").split(","),
 		// SENDGRID_API_KEY and GBOT_EMAIL_SECRET are read from the environment.
 	},
