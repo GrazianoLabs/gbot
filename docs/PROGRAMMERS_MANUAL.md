@@ -748,8 +748,8 @@ The `help` command lists the environment variables that change these defaults: t
 addresses, NAT interface, disk size, nameservers, the tools and desktop images' packages, the screen size, and the
 smoke and build VMs' vCPUs and memory.
 
-The smoke test runs Firecracker as your user, without the jailer. Milestone 3 settles how gbot jails, snapshots and
-restores the agent's VM.
+The smoke test and `firecrackerComputer()` run Firecracker as your user, without the jailer, which needs root.
+Running the agent's VM under the jailer is [planned](#14-planned-features) for milestone 6.
 
 ## 11. Testing agents
 
@@ -872,5 +872,5 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 | --- | --- |
 | HTTP API, router, then email (SendGrid) and Telegram (webhooks) channels; cron routines | 4 |
 | Layered memory, compaction while the cache is warm, approval gates, NeMo Gym rollout export | 5 |
-| Postgres storage, helpers, shell-command auto-review, telemetry | 6 |
+| Postgres storage, helpers, shell-command auto-review, telemetry, Firecracker under its jailer | 6 |
 | Eval runner, graders, simulated world | 7 |

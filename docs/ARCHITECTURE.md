@@ -105,7 +105,7 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
 2. **Agent on pi-durable:** one Harness per server on SQLite, the `gbot chat` CLI; the agent resumes after `kill -9`
    mid-turn. *(merged in #3)*
 3. **Agent's computer on Firecracker:** microVM `ExecutionEnv` with boot, snapshot on idle and restore; coding tools
-   against it; live view.
+   against it; live view. *(done: #4 to #13)*
    - Host setup: `infra/firecracker/setup.sh` installs pinned Firecracker, kernel and rootfs on nucbox and boots a test
      VM over a NAT'd tap device. *(#4)*
    - `firecrackerComputer()`: the VM boots at the first tool call and stops when idle, keeps a persistent disk, and is
@@ -136,12 +136,13 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
      once, so a snapshot is restored at most once. An incomplete snapshot, a mismatch with Firecracker, the kernel or
      the machine's configuration, a failed load or no SSH answer falls back to a cold boot from the disk, which the
      guest `sync`ed first. `idle: "stop"` keeps the old behavior. `desktopBrowser()` keeps its DevTools connection
-     across a restore and drops it when the guest's boot ID changes. *(this PR)*
+     across a restore and drops it when the guest's boot ID changes. *(#12)*
 4. **Server and channels:** Hono API, router feeding submissions, HTTP and WebSocket, then email and Telegram; cron
    routines as sleeping tasks.
 5. **Memory and context:** layered memory, compaction while warm, file offload, approval gates, NeMo Gym rollout
    export.
-6. **Hardening:** Postgres storage, helpers as child conversations, shell-command auto-review, telemetry.
+6. **Hardening:** Postgres storage, helpers as child conversations, shell-command auto-review, telemetry; Firecracker
+   under its jailer.
 7. **Evaluation:** eval runner, graders, simulated world; then the Gym agent endpoint and online evaluation.
 
 Every milestone updates the Programmer's Manual and the examples.

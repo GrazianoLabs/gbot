@@ -19,11 +19,11 @@ The system has three parts:
 | [Examples](examples/README.md) | Runnable programs, tested in CI |
 | [Architecture](docs/ARCHITECTURE.md) | The design, decisions and milestones |
 
-> Status: milestones 1 and 2 (scaffold, durable tasks, crash recovery, `gbot chat`), and milestone 3 in progress: the
-> Firecracker host setup script, guest images with developer tools and with a desktop and Chrome,
+> Status: milestones 1 to 3 are done: the scaffold, durable tasks, crash recovery and `gbot chat`, then the agent's
+> computer: the Firecracker host setup script, guest images with developer tools and with a desktop and Chrome,
 > `firecrackerComputer()`, Claude's computer use on that desktop, `gbot view` to watch it live, Claude's browser use
 > on Chrome over the DevTools Protocol, and snapshot on idle, which saves the VM with its processes and restores it at
-> the next tool call. The API will change.
+> the next tool call. Milestone 4 (server and channels) is next. The API will change.
 
 ## Layout
 
