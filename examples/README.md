@@ -10,6 +10,7 @@ scripted model, so they run offline and in CI. With the key set, the model-backe
 | [durable-reminder](durable-reminder/src/main.ts) | A durable task that sleeps, survives a server restart, and wakes on time | `pnpm --filter @gbot/example-durable-reminder start` |
 | [crash-recovery](crash-recovery/src/main.ts) | Kill the server with SIGKILL mid-tool-call; a new server finishes the run | `pnpm --filter @gbot/example-crash-recovery start` |
 | [vm-computer](vm-computer/src/main.ts) | Give an agent a machine of its own: a Firecracker microVM with `GBOT_FC=1` on a prepared host (add `GBOT_FC_IMAGE=desktop` for the desktop image), else `testVm()` | `pnpm --filter @gbot/example-vm-computer start` |
+| [computer-use](computer-use/src/main.ts) | Let Claude see a screen and use the mouse and keyboard: `computerUse()` on a fake desktop offline, or Chrome on the desktop image with `GBOT_FC=1` and `ANTHROPIC_API_KEY` | `pnpm --filter @gbot/example-computer-use start` |
 | [cli-chat](cli-chat/src/agent.ts) | An agent module for the `gbot chat` CLI | `pnpm --filter @gbot/example-cli-chat start` (or `start:faux` offline) |
 
 `test/examples.test.ts` runs every example in CI (cli-chat with `--faux`) and checks its output, so an example that stops working fails the

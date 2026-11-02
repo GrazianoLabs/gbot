@@ -83,6 +83,13 @@ describe("examples", () => {
 		expect(out).toContain("[computer] test-vm: stopping (closing)");
 	});
 
+	it("computer-use runs a batch of actions on a fake desktop", async () => {
+		const out = await example("computer-use");
+		expect(out).toContain("machine: fakeDesktop");
+		expect(out).toContain('action: click "left" 1 [640,62]\naction: type "example.com"\naction: key "Return" 1\n');
+		expect(out).toContain("answer: I ran 5 actions and looked at the screen 2 times.");
+	});
+
 	it("durable-reminder fires after a server restart", async () => {
 		const out = await example("durable-reminder");
 		expect(out.indexOf("scheduled; server 1 stopped")).toBeLessThan(out.indexOf("reminder: stand up and stretch"));

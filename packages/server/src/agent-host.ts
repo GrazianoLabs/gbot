@@ -12,12 +12,17 @@ import {
 	type Task,
 	type TaskId,
 } from "@earendil-works/pi-durable";
+import { withComputerToolset } from "@gbot/computer";
 import { type AgentDefinition, agentChoices, agentExtensions } from "@gbot/sdk";
 
 export interface AgentHostOptions {
 	readonly agent: AgentDefinition;
 	/** The agent's own storage. One process owns a storage, so gbot gives each agent its own. */
 	readonly storage: Storage;
+	/**
+	 * The model catalog and credentials. gbot sends `ComputerUse` tools to Claude as its computer use toolset, through
+	 * `withComputerToolset()`, which changes no other request.
+	 */
 	readonly models: Models;
 	/** The agent's computer, for example `localComputer()` from `@gbot/computer`. */
 	readonly env?: HarnessOptions["env"];
@@ -54,7 +59,7 @@ export class AgentHost {
 		for (const extension of agentExtensions(options.agent)) registry.install(extension);
 		const harness = await Harness.open(
 			options.storage,
-			{ models: options.models, registry, env: options.env, onReport: options.onReport },
+			{ models: withComputerToolset(options.models), registry, env: options.env, onReport: options.onReport },
 			context,
 		);
 		const root = await harness.root(context, { agent: agentChoices(options.agent) });
