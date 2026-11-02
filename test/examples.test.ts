@@ -207,6 +207,16 @@ describe("examples", () => {
 		expect(out).toContain("routines: briefing (config) next 2026-03-05T08:00:00.000Z");
 	});
 
+	it("email-agent answers the owner's email as a reply and drops retries, strangers and forgeries", async () => {
+		const out = await example("email-agent");
+		expect(out).toContain(
+			'sendgrid: to owner@example.com, "Re: Quick question" (in reply to <q1@example.com>): "echo: Subject: Quick question\\n\\nWhat is gbot?"',
+		);
+		expect(out).toContain("email: dropped: eve@evil.example is not an owner");
+		expect(out).toContain("email: dropped: mail from owner@example.com passed neither DKIM nor SPF for its domain");
+		expect(out).toContain("replies sent: 1");
+	});
+
 	it("gbot serve runs the example's config until it is stopped", async () => {
 		const data = await mkdtemp(join(tmpdir(), "gbot-serve-"));
 		const token = "test-token-0123456789";

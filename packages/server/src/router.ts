@@ -103,6 +103,9 @@ interface Record {
 	status: MessageStatus;
 	readonly settled: Promise<MessageStatus>;
 	settle(status: MessageStatus): void;
+	/** Resolves once pi-durable has stored the message's input, or it failed. */
+	readonly stored: Promise<MessageStatus>;
+	store(status: MessageStatus): void;
 }
 
 const RECORDS_KEPT = 1000;
@@ -164,6 +167,14 @@ export class Router {
 	/** Where a message stands, or `undefined` for one this process has not seen (or forgot; it keeps the last 1000). */
 	status(id: string): MessageStatus | undefined {
 		return this.records.get(id)?.status;
+	}
+
+	/**
+	 * Wait until a message's input is stored, so that it survives a restart from then on: `submitted`, or `unanswered`
+	 * when it could not be stored. A channel whose sender retries, such as a webhook, answers it only then.
+	 */
+	async stored(id: string): Promise<MessageStatus | undefined> {
+		return this.records.get(id)?.stored;
 	}
 
 	/** Wait until a message is answered or cannot be. */
@@ -230,7 +241,11 @@ export class Router {
 		const settled = new Promise<MessageStatus>((done) => {
 			settle = done;
 		});
-		this.records.set(id, { status: { id, status: "waiting" }, settled, settle });
+		let store!: (status: MessageStatus) => void;
+		const stored = new Promise<MessageStatus>((done) => {
+			store = done;
+		});
+		this.records.set(id, { status: { id, status: "waiting" }, settled, settle, stored, store });
 		if (this.records.size > RECORDS_KEPT) {
 			const [oldest] = this.records.keys();
 			if (oldest !== undefined) this.records.delete(oldest);
@@ -239,13 +254,16 @@ export class Router {
 
 	private update(id: string, status: MessageStatus): void {
 		const record = this.records.get(id);
-		if (record !== undefined) record.status = status;
+		if (record === undefined) return;
+		record.status = status;
+		if (status.status === "submitted") record.store(status);
 	}
 
 	private settle(id: string, status: MessageStatus): void {
 		const record = this.records.get(id);
 		if (record === undefined) return;
 		record.status = status;
+		record.store(status);
 		record.settle(status);
 	}
 

@@ -257,6 +257,7 @@ export default defineConfig({
 | `router.batchMs` | `800` | How long the router waits for more messages before submitting a batch; `0` submits each at once |
 | `router.maxBatch` | `4` | A batch this full is submitted at once |
 | `routines` | none | Routines the server keeps in step with this list; see [Routines](#routines) |
+| `email` | off | `{ from, owners, fromName?, apiKey?, inboundSecret?, notify?, requireAuth? }`; see [Email](#email) |
 | `view` | off | `{ listen?, vnc?, control?, token? }`: serve the live view next to the API, as `gbot view` does |
 
 Keep secrets out of the file. Read them from the environment, as `token: process.env.GBOT_TOKEN` does.
@@ -275,7 +276,7 @@ It prints the API's URL, and the token if it made one up.
 The server opens the agent (finishing whatever a previous process left unfinished, as in
 [After a crash](#after-a-crash)), serves the API until Ctrl-C or SIGTERM, then submits what the router still holds and
 closes the agent. `startGbot(config, { models?, storage? })` does the same from a program and returns
-`{ host, router, routines, api, view, close() }`; load the config with `loadConfig(path)` or build one with `resolveConfig()`.
+`{ host, router, routines, email, api, view, close() }`; load the config with `loadConfig(path)` or build one with `resolveConfig()`.
 
 ### The router
 
@@ -386,6 +387,82 @@ does.
 
 Example: [routines](../examples/routines/src/main.ts) runs a weekday briefing and an agent-scheduled reminder on a
 clock it moves by hand, stops the server for two days, and shows that only the latest missed briefing runs.
+
+### Reaching the server from the internet: Cloudflare Tunnel
+
+`gbot serve` listens on `127.0.0.1` only. To reach it from anywhere (your phone, SendGrid's and Telegram's webhooks),
+run a Cloudflare Tunnel next to it: `cloudflared` on the gbot host keeps an outbound connection to Cloudflare, and
+Cloudflare sends requests for your hostname down it. Nothing on the host's network is opened. You need a domain whose
+DNS is on Cloudflare (the free plan is enough).
+
+1. In the Cloudflare dashboard, open **Zero Trust → Networks → Tunnels**, create a tunnel of type **Cloudflared**, and
+   copy its token. Put it in the host's `.env`, never in a chat or a repository:
+   `export CLOUDFLARE_TUNNEL_TOKEN=...`
+2. In the tunnel's **Public hostnames**, add one: hostname `gbot.<your domain>`, service `http://localhost:8080` (the
+   config's `http.listen`). Cloudflare creates the DNS record.
+3. On the host, run `cloudflared` as your own user; it needs no root and no package:
+
+   ```bash
+   mkdir -p ~/.local/bin
+   curl -fsSL -o ~/.local/bin/cloudflared \
+     https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+   chmod +x ~/.local/bin/cloudflared
+   source ~/.env && ~/.local/bin/cloudflared tunnel --no-autoupdate run --token "$CLOUDFLARE_TUNNEL_TOKEN"
+   ```
+
+4. Check it from another network: `curl https://gbot.<your domain>/v1/health`.
+
+The bearer token is the only lock on the API. To add a sign-in in front of it, protect the hostname with a Cloudflare
+Access application and add a bypass policy for the webhook paths (`/v1/email/inbound/*`), which check their own
+secrets. Do not put the live view (`view.listen`) on a public hostname without Access in front: it shows the agent's
+screen.
+
+### Email
+
+With `email` in the config, the owner emails the agent and gets each answer back as a reply in the same thread. Mail
+goes through Twilio SendGrid: **Inbound Parse** posts each email that reaches the agent's domain to gbot's webhook, and
+the **Mail Send** API sends the replies.
+
+```typescript
+export default defineConfig({
+	agent,
+	email: {
+		from: "bot@agent.example.com",     // the agent's address, on a domain authenticated in SendGrid
+		owners: ["you@example.com"],       // mail from anyone else is dropped
+		// apiKey: default SENDGRID_API_KEY; inboundSecret: default GBOT_EMAIL_SECRET
+		// notify: true (default) also emails send_to_user messages to the first owner
+		// requireAuth: true (default) takes only mail that passed DKIM or SPF for the sender's domain
+	},
+});
+```
+
+How a message flows:
+
+- SendGrid posts the parsed email to `https://<host>/v1/email/inbound/<secret>`. Mail from an address not in `owners`,
+  or whose sender SendGrid could not authenticate (DKIM for the From domain, or SPF with an envelope sender in it), is
+  dropped and logged; gbot still answers `200` so SendGrid does not retry it.
+- An owner's email becomes an owner message `email:<Message-ID>` through the [router](#the-router): the subject is kept,
+  the quoted earlier message ("On ... wrote:", `>` lines) is cut. gbot answers the webhook only once the input is
+  stored, so if the server fails before that, SendGrid retries, and a retry of a stored email is dropped as a repeat.
+- The answer goes back as `Re: <subject>` with `In-Reply-To` and `References`, so mail clients thread it.
+- `send_to_user` messages (such as a routine's report) arrive as new emails titled `From <agent>`, unless
+  `notify: false`.
+
+An email being sent when the process dies is lost: replies are not yet durable.
+
+Setting up SendGrid for a domain (`agent.example.com` here; a subdomain keeps your normal mail untouched):
+
+1. **Sending:** in SendGrid, **Settings → Sender Authentication → Authenticate Your Domain** for `agent.example.com`,
+   and add the CNAME records it shows to your DNS. Then create an API key with **Mail Send** access and put it in the
+   host's `.env` as `SENDGRID_API_KEY`.
+2. **Receiving:** add an MX record `agent.example.com → mx.sendgrid.net` (priority 10). In SendGrid, **Settings →
+   Inbound Parse → Add Host & URL**: domain `agent.example.com`, URL
+   `https://gbot.example.com/v1/email/inbound/<secret>`, leave "POST the raw, full MIME message" off. Make the secret
+   with `openssl rand -hex 16` and put it in `.env` as `GBOT_EMAIL_SECRET`.
+3. Start `gbot serve` with the tunnel running, and email `bot@agent.example.com` from an owner address.
+
+Example: [email-agent](../examples/email-agent/src/main.ts) plays SendGrid and the owner offline; its
+[gbot.config.ts](../examples/email-agent/gbot.config.ts) runs the agent for real.
 
 ## 7. Tools
 
@@ -1270,6 +1347,10 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `configuredAgent`, `configuredComputer` | `(config) => AgentDefinition`; `(config) => env` | The agent with `model` applied; the computer the config names |
 | `startGbot` | `(config, { models?, storage?, onReport?, onLog?, now?, setTimer? }?) => Promise<Gbot>` | What `gbot serve` runs; `Gbot` is `{ host, router, routines, api, view?, close() }` |
 | `Router` | `new Router(host, { batchMs?, maxBatch?, outbox? })` | `accept(message)`, `status(id)`, `wait(id)`, `subscribe(listener)`, `close()`; see [The router](#the-router) |
+| `EmailChannel` | `new EmailChannel({ ...settings, router, agentName, outbox?, apiBase?, fetch?, onLog? })` | `webhook`, `receive(email)`, `send(email)`, `close()`; `gbot.email` is the server's. See [Email](#email) |
+| `address`, `authenticated`, `header`, `stripQuoted` | | The email helpers, exported for tests |
+| `Webhook` | `{ path, handle(request, response) }` | A route that checks its own secret; `startApiServer({ webhooks })` |
+| `router.stored` | `(id) => Promise<MessageStatus>` | Resolves once the message's input is stored (or failed) |
 | `Outbox` | class | The `send_to_user` tool as `outbox.extension`; `subscribe(listener)` |
 | `startApiServer` | `({ host, router, listen?, token? }) => Promise<ApiServer>` | The HTTP and WebSocket API on its own; `ApiServer` is `{ url, host, port, token, close() }` |
 | `transcript` | `(host) => Promise<TranscriptItem[]>` | What `GET /v1/transcript` returns |
@@ -1320,7 +1401,7 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 
 | Feature | Milestone |
 | --- | --- |
-| Email (SendGrid) and Telegram (webhooks) channels behind a Cloudflare Tunnel | 4 |
+| Telegram channel (webhooks) | 4 |
 | Layered memory, compaction while the cache is warm, approval gates, NeMo Gym rollout export | 5 |
 | Postgres storage, helpers, shell-command auto-review, telemetry | 6 |
 | Eval runner, graders, simulated world | 7 |

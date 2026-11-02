@@ -13,12 +13,23 @@ import type { HostPort } from "./view.ts";
 export interface ApiServerOptions {
 	readonly host: AgentHost;
 	readonly router: Router;
+	/**
+	 * Routes that check their own credentials instead of the bearer token, such as a channel's webhook. Each gets
+	 * the requests whose path is its `path` or starts with `<path>/`.
+	 */
+	readonly webhooks?: readonly Webhook[];
 	/** Serves `/v1/routines` when given. */
 	readonly routines?: Routines;
 	/** Default `127.0.0.1:8080`. Port 0 picks a free port. */
 	readonly listen?: Partial<HostPort>;
 	/** The bearer token clients send. Default: 128 random bits. */
 	readonly token?: string;
+}
+
+/** A route that checks its own credentials, such as a channel's webhook. */
+export interface Webhook {
+	readonly path: string;
+	handle(request: IncomingMessage, response: ServerResponse): Promise<void>;
 }
 
 export interface ApiServer {
@@ -64,6 +75,10 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		const path = url.pathname;
 		if (request.method === "GET" && path === "/v1/health")
 			return json(response, 200, { ok: true, agent: host.agent.name });
+		const webhook = options.webhooks?.find(
+			(candidate) => path === candidate.path || path.startsWith(`${candidate.path}/`),
+		);
+		if (webhook !== undefined) return webhook.handle(request, response);
 		if (!sameToken(bearer(request), token)) return json(response, 401, { error: "missing or wrong bearer token" });
 
 		if (request.method === "POST" && path === "/v1/messages") {
