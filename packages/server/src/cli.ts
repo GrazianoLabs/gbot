@@ -21,7 +21,6 @@ import { parseArgs } from "node:util";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { localComputer } from "@gbot/computer";
 import { type AgentDefinition, defineAgent } from "@gbot/sdk";
 import { AgentHost, type AskResult } from "./agent-host.ts";
@@ -88,7 +87,7 @@ async function chat(modulePath: string, values: Values): Promise<number> {
 	const storagePath = join(data, `${agent.name}.sqlite`);
 	const host = await AgentHost.open({
 		agent,
-		storage: await openNodeSqliteStorage(storagePath),
+		storage: await openSqlite(storagePath),
 		models,
 		env: localComputer({ root: join(data, "computer") }),
 	});
@@ -203,6 +202,12 @@ function reachable(target: HostPort): Promise<boolean> {
 		});
 		socket.once("error", () => done(false));
 	});
+}
+
+/** Imported only by `chat`, so that `view` does not print Node's warning that SQLite is experimental. */
+async function openSqlite(path: string) {
+	const { openNodeSqliteStorage } = await import("@earendil-works/pi-durable/storage/sqlite/node");
+	return await openNodeSqliteStorage(path);
 }
 
 async function loadAgent(modulePath: string): Promise<AgentDefinition> {
