@@ -291,6 +291,14 @@ class FirecrackerVm implements MicroVm {
 			// The memory file holds everything in the guest's RAM, such as its browser's cookies.
 			await chmod(files.state, 0o600);
 			await chmod(files.memory, 0o600);
+			// Firecracker writes the memory file through the page cache. Flush it and drop it from the cache, so the host
+			// doesn't hold up to memMib of cache, at the cost of other programs' memory, for a file read only at the
+			// next restore. GNU dd's documented way to drop a whole file from the cache.
+			await run("dd", ["if=/dev/null", `of=${files.memory}`, "oflag=nocache", "conv=notrunc,fdatasync", "count=0"], {
+				timeout: 5 * 60_000,
+			}).catch((error: unknown) =>
+				this.#log(`${this.name}: could not drop the snapshot from the page cache: ${message(error)}\n`),
+			);
 			// Written last: a snapshot without it is incomplete and never restored.
 			await writeFile(files.record, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
 		} catch (error) {

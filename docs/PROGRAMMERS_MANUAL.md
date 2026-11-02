@@ -416,7 +416,9 @@ To save the VM, the computer:
 1. Runs `sync` in the guest, so the disk holds everything the guest has written.
 2. Pauses the VM and has Firecracker write a full snapshot to `stateDir/snapshot`: `vm.state` with the devices, and
    `memory`, which is as large as `memMib`.
-3. Writes `snapshot.json` last, recording Firecracker's version, the kernel's SHA-256 and the machine's configuration,
+3. Flushes the memory file to disk and drops it from the host's page cache, so the host doesn't keep it in memory
+   until the next restore.
+4. Writes `snapshot.json` last, recording Firecracker's version, the kernel's SHA-256 and the machine's configuration,
    then stops Firecracker.
 
 At the next tool call it checks `snapshot.json` against the machine, starts Firecracker, loads the snapshot, and deletes
@@ -433,7 +435,10 @@ resumes from the moment it was saved, and deploys pi-env's daemon as after a boo
   the load fails; or when the guest does not answer SSH within `bootTimeoutMs`. The guest ran `sync`, so its disk is
   sound. `onLog` says why.
 - **Disk space:** saving needs `memMib` plus 1 GiB free on `stateDir`'s file system. With less, the computer stops the
-  VM instead and logs why.
+  VM instead and logs why. The memory file is always `memMib` in size, however much of it the guest uses.
+- **Host memory:** the memory file is written through the host's page cache. On a host whose memory is nearly full,
+  that briefly pushes other programs' idle memory out to swap. On nucbox, with about 9 GiB available, one save of a
+  2 GiB desktop VM moved between 0.25 and 0.9 GiB to swap. Give the host headroom, or use `idle: "stop"` there.
 - **Secrets:** the memory file holds everything in the guest's RAM, such as Chrome's cookies and anything the agent
   typed. The files are mode 0600 in a 0700 directory. Keep `stateDir` where only gbot's user can read it, and treat a
   copy of it taken while the VM is saved as holding those secrets.
