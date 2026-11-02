@@ -13,6 +13,18 @@ export {
 	resolveConfig,
 } from "./config.ts";
 export { type InboundMessage, type MessageStatus, Outbox, Router, type RouterEvent } from "./router.ts";
+export {
+	type CatchUp,
+	chooseRuns,
+	missedRuns,
+	nextRun,
+	type RoutineInfo,
+	type RoutineInput,
+	type RoutineSpec,
+	Routines,
+	RoutineTask,
+	routineInput,
+} from "./routines.ts";
 export { anthropicModels, echoModels, type Gbot, type StartGbotOptions, startGbot } from "./serve.ts";
 export {
 	type HostPort,

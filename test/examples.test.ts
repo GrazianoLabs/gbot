@@ -197,6 +197,16 @@ describe("examples", () => {
 		expect(out).toContain("transcript: user, assistant, user, assistant");
 	});
 
+	it("routines runs a config routine, an agent's reminder, and only the latest missed run after downtime", async () => {
+		const out = await example("routines");
+		expect(out).toContain("stretch (agent) next 2026-03-02T10:30:00.000Z");
+		expect(out).toContain("user hears: Morning briefing (scheduled for 2026-03-02 08:00 UTC).");
+		expect(out).toContain("user hears: Time to stand up and stretch.");
+		expect(out).toContain("running 60 min late because the server was down; 1 earlier missed run was skipped");
+		expect(out.match(/Morning briefing/g)).toHaveLength(2);
+		expect(out).toContain("routines: briefing (config) next 2026-03-05T08:00:00.000Z");
+	});
+
 	it("gbot serve runs the example's config until it is stopped", async () => {
 		const data = await mkdtemp(join(tmpdir(), "gbot-serve-"));
 		const token = "test-token-0123456789";

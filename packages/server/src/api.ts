@@ -7,11 +7,14 @@ import type { EntryId, EntryRecord } from "@earendil-works/pi-durable";
 import { type WebSocket, WebSocketServer } from "ws";
 import type { AgentHost } from "./agent-host.ts";
 import type { Router, RouterEvent } from "./router.ts";
+import type { RoutineSpec, Routines } from "./routines.ts";
 import type { HostPort } from "./view.ts";
 
 export interface ApiServerOptions {
 	readonly host: AgentHost;
 	readonly router: Router;
+	/** Serves `/v1/routines` when given. */
+	readonly routines?: Routines;
 	/** Default `127.0.0.1:8080`. Port 0 picks a free port. */
 	readonly listen?: Partial<HostPort>;
 	/** The bearer token clients send. Default: 128 random bits. */
@@ -45,7 +48,7 @@ const MAX_BODY = 1024 * 1024;
 export async function startApiServer(options: ApiServerOptions): Promise<ApiServer> {
 	const token = options.token ?? randomBytes(16).toString("base64url");
 	if (token.length < 16) throw new Error("the API token must be at least 16 characters");
-	const { host, router } = options;
+	const { host, router, routines } = options;
 	const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_BODY });
 
 	const server = createServer((request, response) => {
@@ -88,6 +91,30 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			const id = decodeURIComponent(message[1] ?? "");
 			const status = url.searchParams.get("wait") === "true" ? await router.wait(id) : router.status(id);
 			return status === undefined ? json(response, 404, { error: `no message ${id}` }) : json(response, 200, status);
+		}
+
+		if (routines !== undefined && path === "/v1/routines") {
+			if (request.method === "GET") return json(response, 200, { routines: await routines.list() });
+			if (request.method === "POST") {
+				let spec: RoutineSpec;
+				try {
+					spec = JSON.parse(await readBody(request)) as RoutineSpec;
+				} catch (error) {
+					return json(response, 400, { error: `the body must be JSON: ${(error as Error).message}` });
+				}
+				try {
+					return json(response, 201, await routines.create(spec, "agent"));
+				} catch (error) {
+					return json(response, 400, { error: (error as Error).message });
+				}
+			}
+		}
+		const routine = /^\/v1\/routines\/([^/]+)$/.exec(path);
+		if (routines !== undefined && request.method === "DELETE" && routine !== null) {
+			const name = decodeURIComponent(routine[1] ?? "");
+			return (await routines.delete(name))
+				? json(response, 200, { deleted: name })
+				: json(response, 404, { error: `no routine ${name}` });
 		}
 
 		if (request.method === "GET" && path === "/v1/transcript") {

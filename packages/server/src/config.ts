@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import type { HarnessOptions, ModelRef } from "@earendil-works/pi-durable";
 import { localComputer } from "@gbot/computer";
 import type { AgentDefinition } from "@gbot/sdk";
+import { type RoutineSpec, routineInput } from "./routines.ts";
 
 /** Where the agent's computer comes from: `"local"`, or a function that builds one, such as `firecrackerComputer()`. */
 export type ComputerSetting = "local" | ((paths: { readonly storage: string }) => NonNullable<HarnessOptions["env"]>);
@@ -30,6 +31,11 @@ export interface GbotConfig {
 	};
 	/** How the router turns inbound messages into agent inputs. */
 	readonly router?: RouterSettings;
+	/**
+	 * Routines the server keeps in step with this list at each start: new ones are created, changed ones replaced,
+	 * removed ones deleted. Routines the agent made with its `schedule` tool are its own and stay.
+	 */
+	readonly routines?: readonly RoutineSpec[];
 	/** Serve the live view of the agent's screen next to the API (see `gbot view`). Off unless set. */
 	readonly view?: {
 		readonly listen?: string;
@@ -99,6 +105,16 @@ function validate(config: GbotConfig, where: string): void {
 		throw new TypeError(
 			`${where}: \`computer\` must be "local" or a function such as () => firecrackerComputer({ ... })`,
 		);
+	}
+	const names = new Set<string>();
+	for (const spec of config.routines ?? []) {
+		try {
+			routineInput(spec, "config");
+		} catch (error) {
+			throw new TypeError(`${where}: ${(error as Error).message}`);
+		}
+		if (names.has(spec.name)) throw new TypeError(`${where}: two routines are named ${spec.name}`);
+		names.add(spec.name);
 	}
 	const batchMs = config.router?.batchMs;
 	if (batchMs !== undefined && !(Number.isFinite(batchMs) && batchMs >= 0)) {
