@@ -343,13 +343,16 @@ How it behaves:
   ahead of time. A boot takes a few seconds.
 - **Stop when idle:** after `idleTimeoutMs` with no request in flight (default 10 minutes; `0` keeps it running), the
   computer shuts the guest down cleanly. The next tool call boots it again. `computer.stop()` does the same at once.
-- **Persistent disk:** the VM's disk is `stateDir/disk.ext4`, a sparse copy of the installed base image made at first
-  boot. Files survive shutdowns, idle stops and gbot restarts. Delete the file to start from a clean image, and after
+- **Persistent disk:** the VM's disk is `stateDir/disk.ext4`, a sparse copy of the installed `rootfs.ext4` made at
+  first boot. Files survive shutdowns, idle stops and gbot restarts. Delete the file to start from a clean image, and after
   `setup.sh install` rebuilds the base image with new keys, because the old disk still has the old ones.
 - **Restarts:** Firecracker runs in its own process group, so a gbot process that dies leaves the VM running. The next
   computer on the same `stateDir` adopts that VM instead of booting a second one.
 - **Working directories:** each conversation works in `/root/conversations/<conversation id>` inside the guest. The
   tools run as root there, which is safe because the guest is the sandbox.
+- **Software:** the base image has bash, Python 3 and curl. After `setup.sh tools`, new disks also have git, gcc and
+  make, Node.js 22 with npm, pip and venv, ripgrep and jq. The guest reaches the internet through NAT, so the agent can
+  `apt-get install` or `npm install` more as it needs.
 - **Logs:** `onLog` receives boots, adoptions and shutdowns. The guest's serial console goes to `stateDir/console.log`.
 
 Under the hood, tools reach the guest through [pi-env](https://www.npmjs.com/package/@earendil-works/pi-env) 1.4.0. It
