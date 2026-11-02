@@ -1,7 +1,20 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { access, mkdir, open, readFile, readlink, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import {
+	access,
+	chmod,
+	mkdir,
+	open,
+	readFile,
+	readlink,
+	realpath,
+	rename,
+	rm,
+	stat,
+	statfs,
+	writeFile,
+} from "node:fs/promises";
 import { request } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -19,7 +32,10 @@ import { type MicroVm, type MicrovmComputer, type MicrovmComputerOptions, microv
 const run = promisify(execFile);
 
 export interface FirecrackerVmOptions {
-	/** This machine's own directory: its disk, which persists across boots, its config and its console log. */
+	/**
+	 * This machine's own directory: its disk, which persists across boots, its config, its console log, and its
+	 * snapshot while it is suspended. A snapshot records the disk by its path, so moving the directory discards it.
+	 */
 	readonly stateDir: string;
 	/**
 	 * Where `infra/firecracker/setup.sh install` put Firecracker, the kernel, the base image and the SSH key. Default:
@@ -137,12 +153,19 @@ export function guestMac(ip: string): string {
  * The agent's microVM: Firecracker as installed by `infra/firecracker/setup.sh`, on a disk of its own in `stateDir`
  * that is copied from its image at first boot and kept afterwards. Firecracker runs in its own process group, so a
  * gbot process that dies leaves the VM running, and the next `start()` adopts it instead of booting again.
+ *
+ * `suspend()` saves the whole machine to `stateDir/snapshot` and stops Firecracker; the next `start()` restores it and
+ * deletes the snapshot, so it is used at most once. A snapshot that is incomplete, or was made by another Firecracker,
+ * kernel or machine configuration, is deleted, and the machine boots from its disk instead.
  */
 export function firecrackerVm(options: FirecrackerVmOptions): MicroVm {
 	return new FirecrackerVm(options);
 }
 
-/** `microvmComputer(firecrackerVm(options), options)`: the agent's computer on Firecracker. */
+/**
+ * `microvmComputer(firecrackerVm(options), options)`: the agent's computer on Firecracker. When idle it is saved,
+ * memory included, unless `idle: "stop"`.
+ */
 export function firecrackerComputer(options: FirecrackerVmOptions & MicrovmComputerOptions): MicrovmComputer {
 	return microvmComputer(firecrackerVm(options), options);
 }
@@ -178,9 +201,28 @@ class FirecrackerVm implements MicroVm {
 	}
 
 	async start(): Promise<readonly string[]> {
-		if ((await this.#pid()) === undefined) await this.#boot();
-		else this.#log(`${this.name}: adopting the running microVM\n`);
-		await this.#waitForSsh();
+		let restored = false;
+		if ((await this.#pid()) !== undefined) await this.#adopt();
+		else {
+			restored = await this.#restore();
+			if (!restored) await this.#boot();
+		}
+		try {
+			await this.#waitForSsh();
+		} catch (error) {
+			if (!restored) throw error;
+			this.#log(`${this.name}: no answer after the restore (${message(error)}); booting from its disk\n`);
+			await this.#kill();
+			restored = false;
+			await this.#boot();
+			await this.#waitForSsh();
+		}
+		// The guest's wall clock resumes from the moment it was saved.
+		if (restored) {
+			await this.#ssh(`date -u -s @${Math.floor(Date.now() / 1000)} >/dev/null`, 10_000).catch((error: unknown) =>
+				this.#log(`${this.name}: could not set the guest's clock: ${message(error)}\n`),
+			);
+		}
 		const target = this.#target;
 		this.#remote ??= await detectPlatform(target);
 		const daemon = await deployDaemon(target, this.#remote, packagedDaemon(this.#remote));
@@ -204,6 +246,222 @@ class FirecrackerVm implements MicroVm {
 		}
 		await rm(join(this.#stateDir, "firecracker.pid"), { force: true });
 		await rm(this.#socket, { force: true });
+		await rm(this.#snapshotDir, { recursive: true, force: true });
+	}
+
+	async suspend(): Promise<"suspended" | "stopped"> {
+		const pid = await this.#pid();
+		if (pid === undefined) {
+			await this.stop();
+			return "stopped";
+		}
+		const memMib = this.#options.memMib ?? 1024;
+		const free = await statfs(this.#stateDir).then(
+			(fs) => fs.bavail * fs.bsize,
+			() => 0,
+		);
+		const needed = (memMib + 1024) * MIB;
+		if (free < needed) {
+			this.#log(
+				`${this.name}: saving it needs ${gib(needed)} free in ${this.#stateDir}, which has ${gib(free)}; stopping it instead\n`,
+			);
+			await this.stop();
+			return "stopped";
+		}
+		const dir = this.#snapshotDir;
+		try {
+			const record: SnapshotRecord = {
+				format: SNAPSHOT_FORMAT,
+				...(await this.#fingerprint()),
+				savedAt: new Date().toISOString(),
+			};
+			// The guest's writes reach its disk first, so the disk is sound even if the snapshot is never used.
+			await this.#ssh("sync", 60_000);
+			await rm(dir, { recursive: true, force: true });
+			await mkdir(dir, { mode: 0o700 });
+			await firecrackerApi(this.#socket, "PATCH", "/vm", { state: "Paused" });
+			const files = snapshotFiles(dir);
+			await firecrackerApi(
+				this.#socket,
+				"PUT",
+				"/snapshot/create",
+				{ snapshot_type: "Full", snapshot_path: files.state, mem_file_path: files.memory },
+				10 * 60_000,
+			);
+			// The memory file holds everything in the guest's RAM, such as its browser's cookies.
+			await chmod(files.state, 0o600);
+			await chmod(files.memory, 0o600);
+			// Firecracker writes the memory file through the page cache. Flush it and drop it from the cache, so the host
+			// doesn't hold up to memMib of cache, at the cost of other programs' memory, for a file read only at the
+			// next restore. GNU dd's documented way to drop a whole file from the cache.
+			await run("dd", ["if=/dev/null", `of=${files.memory}`, "oflag=nocache", "conv=notrunc,fdatasync", "count=0"], {
+				timeout: 5 * 60_000,
+			}).catch((error: unknown) =>
+				this.#log(`${this.name}: could not drop the snapshot from the page cache: ${message(error)}\n`),
+			);
+			// Written last: a snapshot without it is incomplete and never restored.
+			await writeFile(files.record, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
+		} catch (error) {
+			this.#log(`${this.name}: could not save it (${message(error)}); stopping it instead\n`);
+			await rm(dir, { recursive: true, force: true });
+			await firecrackerApi(this.#socket, "PATCH", "/vm", { state: "Resumed" }).catch(() => {});
+			await this.stop();
+			return "stopped";
+		}
+		// Everything Firecracker held is in the snapshot now, and the disk is flushed.
+		await this.#kill();
+		return "suspended";
+	}
+
+	/** Take over a machine that a gbot process which has since exited left running. */
+	async #adopt(): Promise<void> {
+		this.#log(`${this.name}: adopting the running microVM\n`);
+		if (!(await exists(this.#snapshotDir))) return;
+		// That process died while saving the machine, which may be paused. The running machine is what counts now, so
+		// its snapshot must never be restored.
+		await rm(this.#snapshotDir, { recursive: true, force: true });
+		await firecrackerApi(this.#socket, "PATCH", "/vm", { state: "Resumed" }).catch(() => {});
+	}
+
+	get #snapshotDir(): string {
+		return join(this.#stateDir, "snapshot");
+	}
+
+	/** Restore the saved machine, if there is one that fits this machine; false means boot from the disk instead. */
+	async #restore(): Promise<boolean> {
+		const dir = this.#snapshotDir;
+		const files = snapshotFiles(dir);
+		const text = await readFile(files.record, "utf8").catch(() => undefined);
+		if (text === undefined) {
+			if (await exists(dir)) {
+				this.#log(`${this.name}: deleting an incomplete snapshot; booting from its disk\n`);
+				await rm(dir, { recursive: true, force: true });
+			}
+			return false;
+		}
+		const mismatch = await this.#mismatch(text);
+		if (mismatch !== undefined) {
+			this.#log(`${this.name}: its snapshot ${mismatch}; deleting it and booting from its disk\n`);
+			await rm(dir, { recursive: true, force: true });
+			return false;
+		}
+		const problem = await firecrackerHostProblem({ home: this.#home, tap: this.#options.tap });
+		if (problem !== undefined) throw new Error(problem);
+		this.#log(`${this.name}: restoring it from its snapshot\n`);
+		try {
+			await this.#spawn([]);
+			await this.#waitForSocket();
+			await firecrackerApi(
+				this.#socket,
+				"PUT",
+				"/snapshot/load",
+				{
+					snapshot_path: files.state,
+					mem_backend: { backend_type: "File", backend_path: files.memory },
+					resume_vm: true,
+				},
+				2 * 60_000,
+			);
+		} catch (error) {
+			this.#log(`${this.name}: could not restore it (${message(error)}); booting from its disk\n`);
+			await this.#kill();
+			await rm(dir, { recursive: true, force: true });
+			return false;
+		}
+		// At most once: from now on the guest changes its disk, so this memory must never run again. Firecracker maps
+		// the memory file, so it stays readable until Firecracker exits.
+		await rm(dir, { recursive: true, force: true });
+		return true;
+	}
+
+	/** Why a snapshot with this record does not fit this machine, or `undefined` when it does. */
+	async #mismatch(text: string): Promise<string | undefined> {
+		let saved: Record<string, unknown>;
+		try {
+			saved = JSON.parse(text) as Record<string, unknown>;
+		} catch {
+			return "is unreadable";
+		}
+		const now: Omit<SnapshotRecord, "savedAt"> = { format: SNAPSHOT_FORMAT, ...(await this.#fingerprint()) };
+		for (const [key, value] of Object.entries(now)) {
+			if (saved[key] === value) continue;
+			return key === "kernel"
+				? "was made with another kernel"
+				: `was made with ${key} ${JSON.stringify(saved[key])}, and this machine has ${JSON.stringify(value)}`;
+		}
+		return undefined;
+	}
+
+	/** What a snapshot must match to be restored: Firecracker, the kernel, and the machine's configuration. */
+	async #fingerprint(): Promise<Omit<SnapshotRecord, "format" | "savedAt">> {
+		const files = layout(this.#home);
+		const version = await run(files.firecracker, ["--version"]).then(
+			({ stdout }) => stdout.split("\n")[0]?.trim() ?? "",
+			() => "",
+		);
+		const kernel = createHash("sha256")
+			.update(await readFile(files.kernel))
+			.digest("hex");
+		return {
+			firecracker: version,
+			kernel,
+			image: this.#options.image ?? "rootfs",
+			disk: join(this.#stateDir, "disk.ext4"),
+			tap: this.#options.tap ?? "gbot-tap0",
+			hostIp: this.#options.hostIp ?? "172.16.0.1",
+			guestIp: this.#options.guestIp ?? "172.16.0.2",
+			vcpus: this.#options.vcpus ?? 2,
+			memMib: this.#options.memMib ?? 1024,
+		};
+	}
+
+	/** Start Firecracker in `stateDir`, in its own process group, with its console going to `console.log`. */
+	async #spawn(extra: readonly string[]): Promise<void> {
+		await rm(this.#socket, { force: true });
+		const consoleLog = await open(join(this.#stateDir, "console.log"), "a");
+		try {
+			const child = spawn(layout(this.#home).firecracker, ["--api-sock", this.#socket, ...extra], {
+				cwd: this.#stateDir,
+				detached: true,
+				stdio: ["ignore", consoleLog.fd, consoleLog.fd],
+			});
+			await new Promise<void>((resolveSpawn, rejectSpawn) => {
+				child.once("spawn", resolveSpawn);
+				child.once("error", rejectSpawn);
+			});
+			child.unref();
+			await writeFile(join(this.#stateDir, "firecracker.pid"), `${child.pid}\n`);
+		} finally {
+			await consoleLog.close();
+		}
+	}
+
+	async #waitForSocket(): Promise<void> {
+		const deadline = Date.now() + 5_000;
+		while (!(await exists(this.#socket))) {
+			if ((await this.#pid()) === undefined) throw new Error(`Firecracker exited:\n${await this.#consoleTail()}`);
+			if (Date.now() > deadline) throw new Error("Firecracker's API socket did not appear within 5 s");
+			await new Promise((wake) => setTimeout(wake, 50));
+		}
+	}
+
+	/** Kill Firecracker at once, for a machine that was saved or whose disk is flushed. */
+	async #kill(): Promise<void> {
+		const pid = await this.#pid();
+		if (pid !== undefined) {
+			try {
+				process.kill(pid, "SIGKILL");
+			} catch {
+				// It exited meanwhile.
+			}
+			await exited(pid, 5_000);
+		}
+		await rm(join(this.#stateDir, "firecracker.pid"), { force: true });
+		await rm(this.#socket, { force: true });
+	}
+
+	async #ssh(command: string, timeoutMs: number): Promise<void> {
+		await run("ssh", ["-o", "ConnectTimeout=5", ...sshArguments(this.#target), command], { timeout: timeoutMs });
 	}
 
 	async #boot(): Promise<void> {
@@ -248,27 +506,10 @@ class FirecrackerVm implements MicroVm {
 			memMib: this.#options.memMib ?? 1024,
 		});
 		await writeFile(join(this.#stateDir, "vm.json"), `${JSON.stringify(config, null, 2)}\n`);
-		await rm(this.#socket, { force: true });
-
 		this.#log(
 			`${this.name}: booting (${config["machine-config"].vcpu_count} vCPUs, ${config["machine-config"].mem_size_mib} MiB)\n`,
 		);
-		const consoleLog = await open(join(this.#stateDir, "console.log"), "a");
-		try {
-			const child = spawn(files.firecracker, ["--api-sock", this.#socket, "--config-file", "vm.json"], {
-				cwd: this.#stateDir,
-				detached: true,
-				stdio: ["ignore", consoleLog.fd, consoleLog.fd],
-			});
-			await new Promise<void>((resolveSpawn, rejectSpawn) => {
-				child.once("spawn", resolveSpawn);
-				child.once("error", rejectSpawn);
-			});
-			child.unref();
-			await writeFile(join(this.#stateDir, "firecracker.pid"), `${child.pid}\n`);
-		} finally {
-			await consoleLog.close();
-		}
+		await this.#spawn(["--config-file", "vm.json"]);
 	}
 
 	async #waitForSsh(): Promise<void> {
@@ -312,6 +553,38 @@ class FirecrackerVm implements MicroVm {
 	}
 }
 
+const MIB = 1024 * 1024;
+const SNAPSHOT_FORMAT = 1;
+
+/** `snapshot.json`: what the snapshot was made with, which the machine restoring it must match. */
+interface SnapshotRecord {
+	readonly format: number;
+	/** The first line of `firecracker --version`. */
+	readonly firecracker: string;
+	/** SHA-256 of the guest kernel. */
+	readonly kernel: string;
+	readonly image: string;
+	readonly disk: string;
+	readonly tap: string;
+	readonly hostIp: string;
+	readonly guestIp: string;
+	readonly vcpus: number;
+	readonly memMib: number;
+	readonly savedAt: string;
+}
+
+function snapshotFiles(dir: string) {
+	return { state: join(dir, "vm.state"), memory: join(dir, "memory"), record: join(dir, "snapshot.json") };
+}
+
+function gib(bytes: number): string {
+	return `${(bytes / 1024 / MIB).toFixed(1)} GiB`;
+}
+
+function message(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
 function layout(home: string) {
 	return {
 		firecracker: join(home, "bin", "firecracker"),
@@ -324,6 +597,13 @@ function layout(home: string) {
 /** `<home>/<name>.ext4` for an image name such as `rootfs` or `desktop`; any other value is a path. */
 function imagePath(home: string, image: string): string {
 	return /^[a-z0-9][a-z0-9-]*$/.test(image) ? join(home, `${image}.ext4`) : resolve(image);
+}
+
+async function exists(path: string): Promise<boolean> {
+	return await stat(path).then(
+		() => true,
+		() => false,
+	);
 }
 
 async function readable(path: string): Promise<boolean> {
@@ -355,26 +635,39 @@ async function exited(pid: number, timeoutMs: number): Promise<boolean> {
 }
 
 function putAction(socketPath: string, action: string): Promise<void> {
-	const body = JSON.stringify({ action_type: action });
-	return new Promise((resolveRequest, rejectRequest) => {
+	return firecrackerApi(socketPath, "PUT", "/actions", { action_type: action });
+}
+
+/** One call to Firecracker's API; a failure carries Firecracker's `fault_message`. */
+function firecrackerApi(socketPath: string, method: string, path: string, payload: object, timeoutMs = 5_000) {
+	const body = JSON.stringify(payload);
+	return new Promise<void>((resolveRequest, rejectRequest) => {
 		const req = request(
 			{
 				socketPath,
-				path: "/actions",
-				method: "PUT",
+				path,
+				method,
 				headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) },
-				timeout: 5_000,
+				timeout: timeoutMs,
 			},
 			(res) => {
-				res.resume();
-				res.on("end", () =>
-					res.statusCode !== undefined && res.statusCode < 300
-						? resolveRequest()
-						: rejectRequest(new Error(`Firecracker API answered ${res.statusCode}`)),
-				);
+				let text = "";
+				res.on("data", (chunk: Buffer) => {
+					text += chunk.toString();
+				});
+				res.on("end", () => {
+					if (res.statusCode !== undefined && res.statusCode < 300) return resolveRequest();
+					let fault = text.trim();
+					try {
+						fault = (JSON.parse(text) as { fault_message?: string }).fault_message ?? fault;
+					} catch {
+						// Not JSON: keep the text.
+					}
+					rejectRequest(new Error(`${method} ${path}: Firecracker answered ${res.statusCode}: ${fault}`));
+				});
 			},
 		);
-		req.on("timeout", () => req.destroy(new Error("Firecracker API timed out")));
+		req.on("timeout", () => req.destroy(new Error(`${method} ${path}: Firecracker did not answer in time`)));
 		req.on("error", rejectRequest);
 		req.end(body);
 	});

@@ -56,7 +56,7 @@ describe("microvmComputer", () => {
 	});
 
 	it("stops when idle and boots again on the next use, with its files kept", async () => {
-		computer = microvmComputer(vm, { idleTimeoutMs: 100 });
+		computer = microvmComputer(vm, { idleTimeoutMs: 100, idle: "stop" });
 		const env = await computer(target("conv-a"));
 		await env.writeFile("kept.txt", "still here", BACKGROUND_CONTEXT);
 		await waitFor(() => vm.stops === 1);
@@ -73,8 +73,67 @@ describe("microvmComputer", () => {
 		const env = await computer(target("conv-a"));
 		const result = await env.exec("sleep 0.5; echo done", undefined, BACKGROUND_CONTEXT);
 		expect(result.ok && result.value.exitCode).toBe(0);
+		expect(vm.suspends).toBe(0);
+		await waitFor(() => vm.suspends === 1);
+	});
+
+	it("saves the machine when idle and restores it on the next use", async () => {
+		computer = microvmComputer(vm, { idleTimeoutMs: 100 });
+		const env = await computer(target("conv-a"));
+		await env.writeFile("kept.txt", "still here", BACKGROUND_CONTEXT);
+		await waitFor(() => vm.suspends === 1);
+		expect(computer.running).toBe(false);
+		expect(computer.suspended).toBe(true);
 		expect(vm.stops).toBe(0);
-		await waitFor(() => vm.stops === 1);
+
+		// An environment lasts until the machine is saved or stopped; pi-durable builds a new one for each tool call.
+		const stale = await env.readTextFile("kept.txt", BACKGROUND_CONTEXT);
+		expect(stale.ok).toBe(false);
+		expect(vm.restores).toBe(0);
+		const again = await computer(target("conv-a"));
+		expect(vm.restores).toBe(1);
+		expect(computer.suspended).toBe(false);
+		const text = await again.readTextFile("kept.txt", BACKGROUND_CONTEXT);
+		expect(text.ok && text.value).toBe("still here");
+	});
+
+	it("stops a machine it cannot save, and boots cold when a restore fails", async () => {
+		computer = microvmComputer(vm, { idleTimeoutMs: 0 });
+		await computer.start();
+		vm.failNextSuspend();
+		await computer.suspend();
+		expect([vm.suspends, vm.stops, computer.suspended]).toEqual([0, 1, false]);
+
+		await computer.start();
+		await computer.suspend();
+		expect(computer.suspended).toBe(true);
+		vm.failNextRestore();
+		await computer.start();
+		expect([vm.starts, vm.restores, computer.suspended, computer.running]).toEqual([3, 0, false, true]);
+	});
+
+	it("suspend() saves whatever idle says, and stop() discards a saved machine", async () => {
+		computer = microvmComputer(vm, { idleTimeoutMs: 0, idle: "stop" });
+		await computer.start();
+		await computer.suspend();
+		expect([vm.suspends, vm.saved]).toEqual([1, true]);
+		await computer.stop();
+		expect([vm.stops, vm.saved, computer.suspended]).toEqual([1, false, false]);
+		await computer(target("conv-a"));
+		expect([vm.starts, vm.restores]).toEqual([2, 0]);
+		// With idle: "stop", close() stops.
+		await computer.close();
+		expect([vm.suspends, vm.stops]).toEqual([1, 2]);
+	});
+
+	it("stops a machine that has no suspend(), whatever idle says", async () => {
+		const plain = testVm({ root, name: "plain", snapshots: false });
+		computer = microvmComputer(plain, { idleTimeoutMs: 100 });
+		await computer(target("conv-a"));
+		await waitFor(() => plain.stops === 1);
+		expect(computer.suspended).toBe(false);
+		await computer.suspend();
+		expect(plain.stops).toBe(1);
 	});
 
 	it("start() boots ahead of the first tool call, and stop() shuts the machine down", async () => {
@@ -93,7 +152,11 @@ describe("microvmComputer", () => {
 		computer = microvmComputer(vm, { idleTimeoutMs: 0, onLog: (text) => lines.push(text) });
 		await computer.start();
 		await computer.close();
-		expect(lines.join("")).toMatch(/test-vm: up in \d+ ms\ntest-vm: stopping \(closing\)\n/);
+		expect(lines.join("")).toMatch(
+			/^test-vm: up in \d+ ms\ntest-vm: suspending \(closing\)\ntest-vm: saved in \d+ ms\n$/,
+		);
+		await computer.stop();
+		expect(lines.at(-1)).toBe("test-vm: stopping (asked to stop)\n");
 	});
 });
 

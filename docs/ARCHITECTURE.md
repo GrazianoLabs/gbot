@@ -130,8 +130,13 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
    - Browser use in the VM: the desktop image starts Chrome with DevTools on the guest's 127.0.0.1:9222, and
      `gbot-cdp.socket` (systemd-socket-proxyd) passes the guest's port 9223 to it, since Chrome binds DevTools only
      to loopback. `desktopBrowser()` connects there and opens Chrome with `gbot-chrome` when it isn't running, so
-     computer use, browser use and the live view share one Chrome. *(this PR)*
-   - Next: snapshot on idle and restore.
+     computer use, browser use and the live view share one Chrome. *(#11)*
+   - Snapshot on idle: when idle, and at `close()`, the computer pauses the VM, has Firecracker write a full snapshot
+     to `stateDir/snapshot`, and writes `snapshot.json` last; the next tool call loads it and deletes the files at
+     once, so a snapshot is restored at most once. An incomplete snapshot, a mismatch with Firecracker, the kernel or
+     the machine's configuration, a failed load or no SSH answer falls back to a cold boot from the disk, which the
+     guest `sync`ed first. `idle: "stop"` keeps the old behavior. `desktopBrowser()` keeps its DevTools connection
+     across a restore and drops it when the guest's boot ID changes. *(this PR)*
 4. **Server and channels:** Hono API, router feeding submissions, HTTP and WebSocket, then email and Telegram; cron
    routines as sleeping tasks.
 5. **Memory and context:** layered memory, compaction while warm, file offload, approval gates, NeMo Gym rollout
