@@ -466,15 +466,22 @@ An email being sent when the process dies is lost: replies are not yet durable.
 
 Setting up SendGrid for a domain (`agent.example.com` here; a subdomain keeps your normal mail untouched):
 
-1. **Sending:** in SendGrid, **Settings → Sender Authentication → Authenticate Your Domain** for `agent.example.com`,
-   and add the CNAME records it shows to your DNS. Then create an API key with **Mail Send** access and put it in
-   `~/.config/gbot/gbot.env` as `SENDGRID_API_KEY`.
-2. **Receiving:** add an MX record `agent.example.com → mx.sendgrid.net` (priority 10). In SendGrid, **Settings →
-   Inbound Parse → Add Host & URL**: domain `agent.example.com`, URL
-   `https://gbot.example.com/v1/email/inbound/<secret>`, leave "POST the raw, full MIME message" off. Make the secret
-   with `openssl rand -hex 32` and put it in `gbot.env` as `GBOT_EMAIL_SECRET`.
+1. **Sending:** in SendGrid, **Settings → Sender Authentication → Authenticate Your Domain** for `agent.example.com`
+   (link branding off), and add the three CNAME records it shows to your DNS as DNS only (on Cloudflare: the grey
+   cloud, not proxied). Its suggested `_dmarc` TXT record can be skipped when the parent domain already has a DMARC
+   policy. Then create an API key with restricted ("custom") access, only **Mail Send** at full access, and put it in
+   `~/.config/gbot/gbot.env` as `SENDGRID_API_KEY`. The key starts with `SG.`, and SendGrid shows it only once.
+2. **Receiving:** add an MX record `agent.example.com → mx.sendgrid.net` (priority 10, DNS only). In SendGrid,
+   **Settings → Inbound Parse → Add Host & URL**: pick `agent.example.com` in the domain list and leave the subdomain
+   field empty (filling it in gives `<subdomain>.agent.example.com`); URL
+   `https://gbot.example.com/v1/email/inbound/<secret>`; spam check off; "POST the raw, full MIME message" off. Make
+   the secret with `openssl rand -hex 32` and put it in `gbot.env` as `GBOT_EMAIL_SECRET`.
 3. Start `gbot serve` with the tunnel running (see [Running gbot on a server](#running-gbot-on-a-server)), and email
    `bot@agent.example.com` from an owner address.
+
+There is no mailbox behind the address: SendGrid hands each email to the webhook and keeps no copy, so nothing can be
+read over IMAP. While gbot or the tunnel is down, SendGrid retries the webhook for up to three days. gbot logs only
+dropped mail and failed sends, so a reply that went out leaves no line; SendGrid's **Activity Feed** shows it.
 
 Example: [email-agent](../examples/email-agent/src/main.ts) plays SendGrid and the owner offline; its
 [gbot.config.ts](../examples/email-agent/gbot.config.ts) runs the agent for real.
@@ -599,10 +606,12 @@ whatever the previous process accepted but did not answer.
 
 | Symptom | Cause |
 | --- | --- |
-| The public health check gets a Cloudflare error page (502, 1033) | `cloudflared` runs but gbot does not, or listens on another port than the route's service; or `cloudflared` is not running (the tunnel shows Inactive) |
+| The public health check gets Cloudflare's `502 Bad Gateway` | `cloudflared` runs but gbot does not, or listens on another port than the route's service |
+| The public health check gets `530` with Cloudflare error 1033 | `cloudflared` is not running (the tunnel shows Inactive) |
 | `401` from `/v1/messages` | The client's token is not `GBOT_TOKEN`. A token printed at start changes at every start |
 | Email gets no reply, and the log says `email: dropped: ...` | The sender is not in `owners`, or its mail passed neither DKIM nor SPF |
-| The log says `email: sending failed: SendGrid answered 401` | A wrong `SENDGRID_API_KEY`, or the account has no sending credits left |
+| The log says `email: sending failed: SendGrid answered 401: ... Maximum credits exceeded` | The account has no plan or no sending credits left; a trial that ended still accepts keys and Inbound Parse |
+| The log says `email: sending failed: SendGrid answered 401` or `403`, another message | A wrong `SENDGRID_API_KEY` (it starts with `SG.`), a key without Mail Send, or a `from` address off the authenticated domain |
 | Nothing in the log when you email | Check the MX record (`dig MX agent.<your domain>`) and that the Inbound Parse URL ends in `GBOT_EMAIL_SECRET` (gbot answers a wrong secret with `404` and logs nothing; test the URL with `curl -X POST`, which should get `400`) |
 | An answer was lost when the process stopped | Outbound replies are not durable yet: one being sent when gbot stops is not retried |
 
