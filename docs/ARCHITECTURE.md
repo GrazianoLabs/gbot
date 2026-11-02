@@ -110,6 +110,8 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
      VM over a NAT'd tap device. *(#4)*
    - `firecrackerComputer()`: the VM boots at the first tool call and stops when idle, keeps a persistent disk, and is
      adopted after a gbot restart. Tools reach it through pi-env's daemon over SSH. Boots in about 2 s on nucbox. *(#5)*
+   - Tools image: `setup.sh tools` installs git, build tools, Python tooling and Node.js 22 into the guest image
+     inside a build VM, without sudo. *(this PR)*
    - Next: snapshot on idle and restore, Chrome and a desktop in the image, live view.
 4. **Server and channels:** Hono API, router feeding submissions, HTTP and WebSocket, then email and Telegram; cron
    routines as sleeping tasks.
