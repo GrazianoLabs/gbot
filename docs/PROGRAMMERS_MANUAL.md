@@ -56,6 +56,9 @@ pnpm gbot view                                                            # watc
 pnpm --filter @gbot/example-http-api serve:faux                          # the HTTP and WebSocket API (section 6)
 ```
 
+To run an agent around the clock, reachable by email and from your phone, follow
+[Running gbot on a server](#running-gbot-on-a-server).
+
 Packages are TypeScript sources run directly by Node's type stripping; there is no build step yet. Import local files
 with their `.ts` extension.
 
@@ -396,20 +399,31 @@ Cloudflare sends requests for your hostname down it. Nothing on the host's netwo
 DNS is on Cloudflare (the free plan is enough).
 
 1. In the Cloudflare dashboard, open **Zero Trust → Networks → Tunnels**, create a tunnel of type **Cloudflared**, and
-   copy its token. Put it in the host's `.env`, never in a chat or a repository:
-   `export CLOUDFLARE_TUNNEL_TOKEN=...`
-2. In the tunnel's **Public hostnames**, add one: hostname `gbot.<your domain>`, service `http://localhost:8080` (the
-   config's `http.listen`). Cloudflare creates the DNS record.
-3. On the host, run `cloudflared` as your own user; it needs no root and no package:
+   copy its token. Keep it on the host only, never in a chat or a repository: it goes in `~/.config/gbot/tunnel.env`
+   as `TUNNEL_TOKEN=...` (see [Running gbot on a server](#running-gbot-on-a-server)).
+2. Route a hostname to gbot: in the tunnel's **Routes** tab (older dashboards: **Public hostnames**), add a published
+   application with hostname `gbot.<your domain>` and service `http://localhost:8080` (the config's `http.listen`).
+   Cloudflare creates the DNS record. The setup wizard may not let you continue until a connector is running; add the
+   route from the Routes tab instead. The tunnel shows **Inactive** until `cloudflared` runs.
+3. On the host, install `cloudflared` as your own user. It needs no root and no package; do not use the dashboard's
+   install command, which installs a system package and a root service:
 
    ```bash
    mkdir -p ~/.local/bin
    curl -fsSL -o ~/.local/bin/cloudflared \
      https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
    chmod +x ~/.local/bin/cloudflared
-   source ~/.env && ~/.local/bin/cloudflared tunnel --no-autoupdate run --token "$CLOUDFLARE_TUNNEL_TOKEN"
+   ~/.local/bin/cloudflared --version
    ```
 
+   Run it with the token from `tunnel.env` (it reads `TUNNEL_TOKEN`), by hand or as a service:
+
+   ```bash
+   (set -a; . ~/.config/gbot/tunnel.env; exec ~/.local/bin/cloudflared tunnel --no-autoupdate run)
+   ```
+
+   The tunnel turns **Healthy** in the dashboard once it holds its connections (the log says
+   `Registered tunnel connection` four times).
 4. Check it from another network: `curl https://gbot.<your domain>/v1/health`.
 
 The bearer token is the only lock on the API. To add a sign-in in front of it, protect the hostname with a Cloudflare
@@ -453,16 +467,144 @@ An email being sent when the process dies is lost: replies are not yet durable.
 Setting up SendGrid for a domain (`agent.example.com` here; a subdomain keeps your normal mail untouched):
 
 1. **Sending:** in SendGrid, **Settings → Sender Authentication → Authenticate Your Domain** for `agent.example.com`,
-   and add the CNAME records it shows to your DNS. Then create an API key with **Mail Send** access and put it in the
-   host's `.env` as `SENDGRID_API_KEY`.
+   and add the CNAME records it shows to your DNS. Then create an API key with **Mail Send** access and put it in
+   `~/.config/gbot/gbot.env` as `SENDGRID_API_KEY`.
 2. **Receiving:** add an MX record `agent.example.com → mx.sendgrid.net` (priority 10). In SendGrid, **Settings →
    Inbound Parse → Add Host & URL**: domain `agent.example.com`, URL
    `https://gbot.example.com/v1/email/inbound/<secret>`, leave "POST the raw, full MIME message" off. Make the secret
-   with `openssl rand -hex 16` and put it in `.env` as `GBOT_EMAIL_SECRET`.
-3. Start `gbot serve` with the tunnel running, and email `bot@agent.example.com` from an owner address.
+   with `openssl rand -hex 32` and put it in `gbot.env` as `GBOT_EMAIL_SECRET`.
+3. Start `gbot serve` with the tunnel running (see [Running gbot on a server](#running-gbot-on-a-server)), and email
+   `bot@agent.example.com` from an owner address.
 
 Example: [email-agent](../examples/email-agent/src/main.ts) plays SendGrid and the owner offline; its
 [gbot.config.ts](../examples/email-agent/gbot.config.ts) runs the agent for real.
+
+### Running gbot on a server
+
+Everything an always-on agent needs on one Linux host: gbot, its secrets, the tunnel, the channels, and services that
+bring them back after a reboot. The host needs no open port and no root, except for the Firecracker computer (see
+[Setting up the Firecracker host](#setting-up-the-firecracker-host)).
+
+**1. Install.** Node.js 22.19 or later and pnpm 10, then:
+
+```bash
+git clone https://github.com/marcoeg/gbot ~/gbot && cd ~/gbot
+pnpm install
+pnpm check
+```
+
+**2. Write the config.** Start from an example's `gbot.config.ts`, such as
+[email-agent](../examples/email-agent/gbot.config.ts), and keep it inside the checkout so it can import
+`@gbot/server`. It reads every secret and address from the environment.
+
+**3. Put the secrets in env files.** Give gbot only its own variables, and the tunnel only its token. Both files are
+`KEY=value` lines (no `export`), mode 600, outside the repository:
+
+```bash
+mkdir -p ~/.config/gbot && chmod 700 ~/.config/gbot
+touch ~/.config/gbot/gbot.env ~/.config/gbot/tunnel.env && chmod 600 ~/.config/gbot/*.env
+```
+
+| Variable | File | Needed for |
+| --- | --- | --- |
+| `ANTHROPIC_API_KEY` | `gbot.env` | Claude. Without it, `gbot serve` refuses to start unless given `--faux` |
+| `GBOT_MODEL` | `gbot.env` | The examples' configs: the model, default `claude-haiku-5-5` |
+| `GBOT_TOKEN` | `gbot.env` | The API's bearer token. Make it with `openssl rand -hex 32`; without it a new one is printed at each start |
+| `SENDGRID_API_KEY` | `gbot.env` | [Email](#email): a SendGrid key with Mail Send only |
+| `GBOT_EMAIL_SECRET` | `gbot.env` | Email: the secret at the end of the Inbound Parse URL (`openssl rand -hex 32`) |
+| `GBOT_EMAIL_FROM`, `GBOT_EMAIL_OWNERS` | `gbot.env` | The email-agent config: the agent's address, and the owners' addresses separated by commas |
+| `GBOT_VIEW_TOKEN` | `gbot.env` | The live view's link, when `view` is set |
+| `TUNNEL_TOKEN` | `tunnel.env` | The Cloudflare Tunnel connector |
+
+**4. Set up the outside.** [Cloudflare Tunnel](#reaching-the-server-from-the-internet-cloudflare-tunnel) for
+`gbot.<your domain>`, then the channels you use: [Email](#email) needs the SendGrid sender authentication, the MX record
+and the Inbound Parse URL. A SendGrid account whose trial ended cannot send (`401 Maximum credits exceeded`) until it
+has a plan.
+
+**5. Start it by hand first.**
+
+```bash
+cd ~/gbot
+(set -a; . ~/.config/gbot/gbot.env; exec node packages/server/src/cli.ts serve \
+  --config examples/email-agent/gbot.config.ts --data ~/.local/share/gbot/mail-assistant)
+```
+
+`--data` keeps the agent's storage out of the checkout. In a second terminal, start the tunnel as in its section, then
+check each link of the chain:
+
+```bash
+curl -s localhost:8080/v1/health                         # gbot: {"ok":true,"agent":"..."}
+curl -s https://gbot.<your domain>/v1/health             # the tunnel, from any network
+(set -a; . ~/.config/gbot/gbot.env; curl -s https://gbot.<your domain>/v1/messages \
+  -H "Authorization: Bearer $GBOT_TOKEN" -H 'content-type: application/json' \
+  -d '{"text":"Say hello.","wait":true}')                  # the model
+```
+
+Then email the agent from an owner address and wait for the reply.
+
+**6. Keep it running.** Two systemd user services start gbot and the tunnel at boot and restart them if they fail.
+`~/.config/systemd/user/gbot.service`:
+
+```ini
+[Unit]
+Description=gbot server
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/gbot
+EnvironmentFile=%h/.config/gbot/gbot.env
+# The full path to node: systemd does not see a PATH set by nvm or your shell. Find it with `command -v node`.
+ExecStart=/usr/bin/node packages/server/src/cli.ts serve --config examples/email-agent/gbot.config.ts --data %h/.local/share/gbot/mail-assistant
+Restart=on-failure
+RestartSec=5
+# gbot submits what the router holds and closes the agent on SIGTERM.
+TimeoutStopSec=60
+
+[Install]
+WantedBy=default.target
+```
+
+`~/.config/systemd/user/gbot-tunnel.service`:
+
+```ini
+[Unit]
+Description=Cloudflare Tunnel for gbot
+After=network-online.target
+
+[Service]
+EnvironmentFile=%h/.config/gbot/tunnel.env
+ExecStart=%h/.local/bin/cloudflared tunnel --no-autoupdate run
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now gbot gbot-tunnel
+loginctl enable-linger "$USER"        # start them at boot, before anyone logs in
+journalctl --user -u gbot -f          # gbot's log: dropped mail, failed sends
+```
+
+Stop the hand-started processes first, or the service cannot take port 8080. The Firecracker computer needs
+`/dev/kvm` and the TAP device from [On a new machine](#on-a-new-machine), which its own `gbot-network` system service
+sets up at boot.
+
+**7. Update.** `git pull && pnpm install && systemctl --user restart gbot`. The storage stays: on start, gbot finishes
+whatever the previous process accepted but did not answer.
+
+**When something is wrong:**
+
+| Symptom | Cause |
+| --- | --- |
+| The public health check gets a Cloudflare error page (502, 1033) | `cloudflared` runs but gbot does not, or listens on another port than the route's service; or `cloudflared` is not running (the tunnel shows Inactive) |
+| `401` from `/v1/messages` | The client's token is not `GBOT_TOKEN`. A token printed at start changes at every start |
+| Email gets no reply, and the log says `email: dropped: ...` | The sender is not in `owners`, or its mail passed neither DKIM nor SPF |
+| The log says `email: sending failed: SendGrid answered 401` | A wrong `SENDGRID_API_KEY`, or the account has no sending credits left |
+| Nothing in the log when you email | Check the MX record (`dig MX agent.<your domain>`) and that the Inbound Parse URL ends in `GBOT_EMAIL_SECRET` (gbot answers a wrong secret with `404` and logs nothing; test the URL with `curl -X POST`, which should get `400`) |
+| An answer was lost when the process stopped | Outbound replies are not durable yet: one being sent when gbot stops is not retried |
 
 ## 7. Tools
 
