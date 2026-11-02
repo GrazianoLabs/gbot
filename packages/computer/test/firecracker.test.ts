@@ -5,6 +5,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+	type BrowserCall,
 	type CdpBrowser,
 	desktopBrowser,
 	firecrackerComputer,
@@ -296,11 +297,18 @@ describe.runIf(process.env.GBOT_FC_TEST === "1" && desktopBuilt)("firecrackerCom
 	}, 180_000);
 
 	it("keeps Chrome, its tabs and the DevTools connection across a suspend", async () => {
-		const env = await computer(target("conv-desktop"));
-		const browser = await desktopBrowser()({ env } as never, BACKGROUND_CONTEXT);
+		const desktop = desktopBrowser();
+		let browser: CdpBrowser | undefined;
+		// As browserUse() does, ask for the browser at each action with that call's environment. pi-durable builds an
+		// environment per tool call, and one from before a suspend closed with the connection it used.
+		const run = async (call: BrowserCall) => {
+			const env = await computer(target("conv-desktop"));
+			browser = (await desktop({ env } as never, BACKGROUND_CONTEXT)) as CdpBrowser;
+			return await browser.run(call, BACKGROUND_CONTEXT);
+		};
 		try {
-			await browser.run({ member: "navigate", input: { url: "example.com" } }, BACKGROUND_CONTEXT);
-			const page = await browser.run({ member: "read_page", input: { filter: "all" } }, BACKGROUND_CONTEXT);
+			await run({ member: "navigate", input: { url: "example.com" } });
+			const page = await run({ member: "read_page", input: { filter: "all" } });
 			const ref = /link ".+" \[(ref_\d+)\]/.exec(page.text ?? "")?.[1] ?? "";
 			expect(ref).not.toBe("");
 
@@ -311,21 +319,18 @@ describe.runIf(process.env.GBOT_FC_TEST === "1" && desktopBuilt)("firecrackerCom
 			expect(computer.suspended).toBe(true);
 			// The next action restores the VM, and the reference handed out before the suspend still works.
 			started = Date.now();
-			const hovered = await browser.run(
-				{ member: "hover", input: { target: { type: "ref", ref } } },
-				BACKGROUND_CONTEXT,
-			);
+			const hovered = await run({ member: "hover", input: { target: { type: "ref", ref } } });
 			console.log(
 				`[measure] desktop VM: restored and first action done in ${Date.now() - started} ms; ` +
 					`Firecracker RSS ${await firecrackerRss(stateDir)} MiB`,
 			);
 			expect(hovered.text).toContain(ref);
-			const tabs = await browser.run({ member: "list_tabs", input: {} }, BACKGROUND_CONTEXT);
+			const tabs = await run({ member: "list_tabs", input: {} });
 			expect(tabs.state?.tabs.find((tab) => tab.active)?.url).toBe("https://example.com/");
-			await browser.run({ member: "screenshot", input: {} }, BACKGROUND_CONTEXT);
+			await run({ member: "screenshot", input: {} });
 			console.log(`[measure] desktop VM after a screenshot: Firecracker RSS ${await firecrackerRss(stateDir)} MiB`);
 		} finally {
-			(browser as CdpBrowser).close();
+			browser?.close();
 		}
 	}, 300_000);
 });

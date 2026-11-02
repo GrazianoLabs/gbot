@@ -86,6 +86,10 @@ describe("microvmComputer", () => {
 		expect(computer.suspended).toBe(true);
 		expect(vm.stops).toBe(0);
 
+		// An environment lasts until the machine is saved or stopped; pi-durable builds a new one for each tool call.
+		const stale = await env.readTextFile("kept.txt", BACKGROUND_CONTEXT);
+		expect(stale.ok).toBe(false);
+		expect(vm.restores).toBe(0);
 		const again = await computer(target("conv-a"));
 		expect(vm.restores).toBe(1);
 		expect(computer.suspended).toBe(false);

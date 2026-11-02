@@ -45,7 +45,11 @@ export interface MicrovmComputerOptions {
 	readonly onLog?: (text: string) => void;
 }
 
-/** What `microvmComputer()` returns: a factory for `AgentHost.open({ env })`, plus control over the machine. */
+/**
+ * What `microvmComputer()` returns: a factory for `AgentHost.open({ env })`, plus control over the machine. Each
+ * environment it builds works until the machine is saved or stopped, and the next one brings the machine back.
+ * pi-durable builds one for each tool call, so tools always get a live one; code that keeps one longer asks again.
+ */
 export interface MicrovmComputer {
 	(target: EnvTarget, context?: Context): Promise<RemoteExecutionEnv>;
 	readonly vm: MicroVm;

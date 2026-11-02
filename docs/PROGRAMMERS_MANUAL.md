@@ -358,6 +358,9 @@ How it behaves:
 - **Saving or stopping at once:** `computer.suspend()` saves the VM now, whatever `idle` says. `computer.stop()` shuts
   it down and discards a saved VM, so the next tool call boots it cold. `computer.suspended` says whether a saved VM is
   waiting.
+- **Environments:** each environment the computer builds works until the VM is saved or stopped, and asking for the
+  next one brings the VM back. pi-durable builds one for each tool call, and `api.env` is that call's, so tools and
+  extensions always get a live one. Code that keeps an environment longer, such as a test, asks the computer again.
 - **Persistent disk:** the VM's disk is `stateDir/disk.ext4`, a sparse copy of its image made at first boot: the
   installed `rootfs.ext4`, or the one named by `image`. Files survive shutdowns, idle stops and gbot restarts. Delete
   the file to start from a clean image, and after `setup.sh install` rebuilds the base image with new keys, because the
