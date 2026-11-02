@@ -196,8 +196,10 @@ describe.runIf(process.env.GBOT_FC_TEST === "1" && desktopBuilt)("firecrackerCom
 		try {
 			const opened = await browser.run({ member: "navigate", input: { url: "example.com" } }, BACKGROUND_CONTEXT);
 			expect(opened.text).toBe("Navigated to https://example.com/.");
-			const links = await browser.run({ member: "read_page", input: { filter: "interactive" } }, BACKGROUND_CONTEXT);
-			expect(links.text).toMatch(/^link ".+" \[ref_\d+\]$/m);
+			// The VM's Chrome has a short viewport (about 650 px under its toolbars), and example.com's link is below it,
+			// so read the whole page rather than what is in view.
+			const links = await browser.run({ member: "read_page", input: { filter: "all" } }, BACKGROUND_CONTEXT);
+			expect(links.text).toMatch(/^\s*link ".+" \[ref_\d+\]$/m);
 		} finally {
 			(browser as CdpBrowser).close();
 		}
