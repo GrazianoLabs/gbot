@@ -56,6 +56,9 @@ pnpm gbot view                                                            # watc
 pnpm --filter @gbot/example-http-api serve:faux                          # the HTTP and WebSocket API (section 6)
 ```
 
+To run an agent around the clock, reachable by email and from your phone, follow
+[Running gbot on a server](#running-gbot-on-a-server).
+
 Packages are TypeScript sources run directly by Node's type stripping; there is no build step yet. Import local files
 with their `.ts` extension.
 
@@ -257,6 +260,7 @@ export default defineConfig({
 | `router.batchMs` | `800` | How long the router waits for more messages before submitting a batch; `0` submits each at once |
 | `router.maxBatch` | `4` | A batch this full is submitted at once |
 | `routines` | none | Routines the server keeps in step with this list; see [Routines](#routines) |
+| `email` | off | `{ from, owners, fromName?, apiKey?, inboundSecret?, notify?, requireAuth? }`; see [Email](#email) |
 | `view` | off | `{ listen?, vnc?, control?, token? }`: serve the live view next to the API, as `gbot view` does |
 
 Keep secrets out of the file. Read them from the environment, as `token: process.env.GBOT_TOKEN` does.
@@ -275,7 +279,7 @@ It prints the API's URL, and the token if it made one up.
 The server opens the agent (finishing whatever a previous process left unfinished, as in
 [After a crash](#after-a-crash)), serves the API until Ctrl-C or SIGTERM, then submits what the router still holds and
 closes the agent. `startGbot(config, { models?, storage? })` does the same from a program and returns
-`{ host, router, routines, api, view, close() }`; load the config with `loadConfig(path)` or build one with `resolveConfig()`.
+`{ host, router, routines, email, api, view, close() }`; load the config with `loadConfig(path)` or build one with `resolveConfig()`.
 
 ### The router
 
@@ -386,6 +390,230 @@ does.
 
 Example: [routines](../examples/routines/src/main.ts) runs a weekday briefing and an agent-scheduled reminder on a
 clock it moves by hand, stops the server for two days, and shows that only the latest missed briefing runs.
+
+### Reaching the server from the internet: Cloudflare Tunnel
+
+`gbot serve` listens on `127.0.0.1` only. To reach it from anywhere (your phone, SendGrid's and Telegram's webhooks),
+run a Cloudflare Tunnel next to it: `cloudflared` on the gbot host keeps an outbound connection to Cloudflare, and
+Cloudflare sends requests for your hostname down it. Nothing on the host's network is opened. You need a domain whose
+DNS is on Cloudflare (the free plan is enough).
+
+1. In the Cloudflare dashboard, open **Zero Trust → Networks → Tunnels**, create a tunnel of type **Cloudflared**, and
+   copy its token. Keep it on the host only, never in a chat or a repository: it goes in `~/.config/gbot/tunnel.env`
+   as `TUNNEL_TOKEN=...` (see [Running gbot on a server](#running-gbot-on-a-server)).
+2. Route a hostname to gbot: in the tunnel's **Routes** tab (older dashboards: **Public hostnames**), add a published
+   application with hostname `gbot.<your domain>` and service `http://localhost:8080` (the config's `http.listen`).
+   Cloudflare creates the DNS record. The setup wizard may not let you continue until a connector is running; add the
+   route from the Routes tab instead. The tunnel shows **Inactive** until `cloudflared` runs.
+3. On the host, install `cloudflared` as your own user. It needs no root and no package; do not use the dashboard's
+   install command, which installs a system package and a root service:
+
+   ```bash
+   mkdir -p ~/.local/bin
+   curl -fsSL -o ~/.local/bin/cloudflared \
+     https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+   chmod +x ~/.local/bin/cloudflared
+   ~/.local/bin/cloudflared --version
+   ```
+
+   Run it with the token from `tunnel.env` (it reads `TUNNEL_TOKEN`), by hand or as a service:
+
+   ```bash
+   (set -a; . ~/.config/gbot/tunnel.env; exec ~/.local/bin/cloudflared tunnel --no-autoupdate run)
+   ```
+
+   The tunnel turns **Healthy** in the dashboard once it holds its connections (the log says
+   `Registered tunnel connection` four times).
+4. Check it from another network: `curl https://gbot.<your domain>/v1/health`.
+
+The bearer token is the only lock on the API. To add a sign-in in front of it, protect the hostname with a Cloudflare
+Access application and add a bypass policy for the webhook paths (`/v1/email/inbound/*`), which check their own
+secrets. Do not put the live view (`view.listen`) on a public hostname without Access in front: it shows the agent's
+screen.
+
+### Email
+
+With `email` in the config, the owner emails the agent and gets each answer back as a reply in the same thread. Mail
+goes through Twilio SendGrid: **Inbound Parse** posts each email that reaches the agent's domain to gbot's webhook, and
+the **Mail Send** API sends the replies.
+
+```typescript
+export default defineConfig({
+	agent,
+	email: {
+		from: "bot@agent.example.com",     // the agent's address, on a domain authenticated in SendGrid
+		owners: ["you@example.com"],       // mail from anyone else is dropped
+		// apiKey: default SENDGRID_API_KEY; inboundSecret: default GBOT_EMAIL_SECRET
+		// notify: true (default) also emails send_to_user messages to the first owner
+		// requireAuth: true (default) takes only mail that passed DKIM or SPF for the sender's domain
+	},
+});
+```
+
+How a message flows:
+
+- SendGrid posts the parsed email to `https://<host>/v1/email/inbound/<secret>`. Mail from an address not in `owners`,
+  or whose sender SendGrid could not authenticate (DKIM for the From domain, or SPF with an envelope sender in it), is
+  dropped and logged; gbot still answers `200` so SendGrid does not retry it.
+- An owner's email becomes an owner message `email:<Message-ID>` through the [router](#the-router): the subject is kept,
+  the quoted earlier message ("On ... wrote:", `>` lines) is cut. gbot answers the webhook only once the input is
+  stored, so if the server fails before that, SendGrid retries, and a retry of a stored email is dropped as a repeat.
+- The answer goes back as `Re: <subject>` with `In-Reply-To` and `References`, so mail clients thread it.
+- `send_to_user` messages (such as a routine's report) arrive as new emails titled `From <agent>`, unless
+  `notify: false`.
+
+An email being sent when the process dies is lost: replies are not yet durable.
+
+Setting up SendGrid for a domain (`agent.example.com` here; a subdomain keeps your normal mail untouched):
+
+1. **Sending:** in SendGrid, **Settings → Sender Authentication → Authenticate Your Domain** for `agent.example.com`
+   (link branding off), and add the three CNAME records it shows to your DNS as DNS only (on Cloudflare: the grey
+   cloud, not proxied). Its suggested `_dmarc` TXT record can be skipped when the parent domain already has a DMARC
+   policy. Then create an API key with restricted ("custom") access, only **Mail Send** at full access, and put it in
+   `~/.config/gbot/gbot.env` as `SENDGRID_API_KEY`. The key starts with `SG.`, and SendGrid shows it only once.
+2. **Receiving:** add an MX record `agent.example.com → mx.sendgrid.net` (priority 10, DNS only). In SendGrid,
+   **Settings → Inbound Parse → Add Host & URL**: pick `agent.example.com` in the domain list and leave the subdomain
+   field empty (filling it in gives `<subdomain>.agent.example.com`); URL
+   `https://gbot.example.com/v1/email/inbound/<secret>`; spam check off; "POST the raw, full MIME message" off. Make
+   the secret with `openssl rand -hex 32` and put it in `gbot.env` as `GBOT_EMAIL_SECRET`.
+3. Start `gbot serve` with the tunnel running (see [Running gbot on a server](#running-gbot-on-a-server)), and email
+   `bot@agent.example.com` from an owner address.
+
+There is no mailbox behind the address: SendGrid hands each email to the webhook and keeps no copy, so nothing can be
+read over IMAP. While gbot or the tunnel is down, SendGrid retries the webhook for up to three days. gbot logs only
+dropped mail and failed sends, so a reply that went out leaves no line; SendGrid's **Activity Feed** shows it.
+
+Example: [email-agent](../examples/email-agent/src/main.ts) plays SendGrid and the owner offline; its
+[gbot.config.ts](../examples/email-agent/gbot.config.ts) runs the agent for real.
+
+### Running gbot on a server
+
+Everything an always-on agent needs on one Linux host: gbot, its secrets, the tunnel, the channels, and services that
+bring them back after a reboot. The host needs no open port and no root, except for the Firecracker computer (see
+[Setting up the Firecracker host](#setting-up-the-firecracker-host)).
+
+**1. Install.** Node.js 22.19 or later and pnpm 10, then:
+
+```bash
+git clone https://github.com/marcoeg/gbot ~/gbot && cd ~/gbot
+pnpm install
+pnpm check
+```
+
+**2. Write the config.** Start from an example's `gbot.config.ts`, such as
+[email-agent](../examples/email-agent/gbot.config.ts), and keep it inside the checkout so it can import
+`@gbot/server`. It reads every secret and address from the environment.
+
+**3. Put the secrets in env files.** Give gbot only its own variables, and the tunnel only its token. Both files are
+`KEY=value` lines (no `export`), mode 600, outside the repository:
+
+```bash
+mkdir -p ~/.config/gbot && chmod 700 ~/.config/gbot
+touch ~/.config/gbot/gbot.env ~/.config/gbot/tunnel.env && chmod 600 ~/.config/gbot/*.env
+```
+
+| Variable | File | Needed for |
+| --- | --- | --- |
+| `ANTHROPIC_API_KEY` | `gbot.env` | Claude. Without it, `gbot serve` refuses to start unless given `--faux` |
+| `GBOT_MODEL` | `gbot.env` | The examples' configs: the model, default `claude-haiku-5-5` |
+| `GBOT_TOKEN` | `gbot.env` | The API's bearer token. Make it with `openssl rand -hex 32`; without it a new one is printed at each start |
+| `SENDGRID_API_KEY` | `gbot.env` | [Email](#email): a SendGrid key with Mail Send only |
+| `GBOT_EMAIL_SECRET` | `gbot.env` | Email: the secret at the end of the Inbound Parse URL (`openssl rand -hex 32`) |
+| `GBOT_EMAIL_FROM`, `GBOT_EMAIL_OWNERS`, `GBOT_EMAIL_NAME` | `gbot.env` | The email-agent config: the agent's address, the owners' addresses separated by commas, and the sender's display name (default `gbot-assistant`) |
+| `GBOT_VIEW_TOKEN` | `gbot.env` | The live view's link, when `view` is set |
+| `TUNNEL_TOKEN` | `tunnel.env` | The Cloudflare Tunnel connector |
+
+**4. Set up the outside.** [Cloudflare Tunnel](#reaching-the-server-from-the-internet-cloudflare-tunnel) for
+`gbot.<your domain>`, then the channels you use: [Email](#email) needs the SendGrid sender authentication, the MX record
+and the Inbound Parse URL. A SendGrid account whose trial ended cannot send (`401 Maximum credits exceeded`) until it
+has a plan.
+
+**5. Start it by hand first.**
+
+```bash
+cd ~/gbot
+(set -a; . ~/.config/gbot/gbot.env; exec node packages/server/src/cli.ts serve \
+  --config examples/email-agent/gbot.config.ts --data ~/.local/share/gbot/mail-assistant)
+```
+
+`--data` keeps the agent's storage out of the checkout. In a second terminal, start the tunnel as in its section, then
+check each link of the chain:
+
+```bash
+curl -s localhost:8080/v1/health                         # gbot: {"ok":true,"agent":"..."}
+curl -s https://gbot.<your domain>/v1/health             # the tunnel, from any network
+(set -a; . ~/.config/gbot/gbot.env; curl -s https://gbot.<your domain>/v1/messages \
+  -H "Authorization: Bearer $GBOT_TOKEN" -H 'content-type: application/json' \
+  -d '{"text":"Say hello.","wait":true}')                  # the model
+```
+
+Then email the agent from an owner address and wait for the reply.
+
+**6. Keep it running.** Two systemd user services start gbot and the tunnel at boot and restart them if they fail.
+`~/.config/systemd/user/gbot.service`:
+
+```ini
+[Unit]
+Description=gbot server
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/gbot
+EnvironmentFile=%h/.config/gbot/gbot.env
+# The full path to node: systemd does not see a PATH set by nvm or your shell. Find it with `command -v node`.
+ExecStart=/usr/bin/node packages/server/src/cli.ts serve --config examples/email-agent/gbot.config.ts --data %h/.local/share/gbot/mail-assistant
+Restart=on-failure
+RestartSec=5
+# gbot submits what the router holds and closes the agent on SIGTERM.
+TimeoutStopSec=60
+
+[Install]
+WantedBy=default.target
+```
+
+`~/.config/systemd/user/gbot-tunnel.service`:
+
+```ini
+[Unit]
+Description=Cloudflare Tunnel for gbot
+After=network-online.target
+
+[Service]
+EnvironmentFile=%h/.config/gbot/tunnel.env
+ExecStart=%h/.local/bin/cloudflared tunnel --no-autoupdate run
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now gbot gbot-tunnel
+loginctl enable-linger "$USER"        # start them at boot, before anyone logs in
+journalctl --user -u gbot -f          # gbot's log: dropped mail, failed sends
+```
+
+Stop the hand-started processes first, or the service cannot take port 8080. The Firecracker computer needs
+`/dev/kvm` and the TAP device from [On a new machine](#on-a-new-machine), which its own `gbot-network` system service
+sets up at boot.
+
+**7. Update.** `git pull && pnpm install && systemctl --user restart gbot`. The storage stays: on start, gbot finishes
+whatever the previous process accepted but did not answer.
+
+**When something is wrong:**
+
+| Symptom | Cause |
+| --- | --- |
+| The public health check gets Cloudflare's `502 Bad Gateway` | `cloudflared` runs but gbot does not, or listens on another port than the route's service |
+| The public health check gets `530` with Cloudflare error 1033 | `cloudflared` is not running (the tunnel shows Inactive) |
+| `401` from `/v1/messages` | The client's token is not `GBOT_TOKEN`. A token printed at start changes at every start |
+| Email gets no reply, and the log says `email: dropped: ...` | The sender is not in `owners`, or its mail passed neither DKIM nor SPF |
+| The log says `email: sending failed: SendGrid answered 401: ... Maximum credits exceeded` | The account has no plan or no sending credits left; a trial that ended still accepts keys and Inbound Parse |
+| The log says `email: sending failed: SendGrid answered 401` or `403`, another message | A wrong `SENDGRID_API_KEY` (it starts with `SG.`), a key without Mail Send, or a `from` address off the authenticated domain |
+| Nothing in the log when you email | Check the MX record (`dig MX agent.<your domain>`) and that the Inbound Parse URL ends in `GBOT_EMAIL_SECRET` (gbot answers a wrong secret with `404` and logs nothing; test the URL with `curl -X POST`, which should get `400`) |
+| An answer was lost when the process stopped | Outbound replies are not durable yet: one being sent when gbot stops is not retried |
 
 ## 7. Tools
 
@@ -1270,6 +1498,10 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `configuredAgent`, `configuredComputer` | `(config) => AgentDefinition`; `(config) => env` | The agent with `model` applied; the computer the config names |
 | `startGbot` | `(config, { models?, storage?, onReport?, onLog?, now?, setTimer? }?) => Promise<Gbot>` | What `gbot serve` runs; `Gbot` is `{ host, router, routines, api, view?, close() }` |
 | `Router` | `new Router(host, { batchMs?, maxBatch?, outbox? })` | `accept(message)`, `status(id)`, `wait(id)`, `subscribe(listener)`, `close()`; see [The router](#the-router) |
+| `EmailChannel` | `new EmailChannel({ ...settings, router, agentName, outbox?, apiBase?, fetch?, onLog? })` | `webhook`, `receive(email)`, `send(email)`, `close()`; `gbot.email` is the server's. See [Email](#email) |
+| `address`, `authenticated`, `header`, `stripQuoted` | | The email helpers, exported for tests |
+| `Webhook` | `{ path, handle(request, response) }` | A route that checks its own secret; `startApiServer({ webhooks })` |
+| `router.stored` | `(id) => Promise<MessageStatus>` | Resolves once the message's input is stored (or failed) |
 | `Outbox` | class | The `send_to_user` tool as `outbox.extension`; `subscribe(listener)` |
 | `startApiServer` | `({ host, router, listen?, token? }) => Promise<ApiServer>` | The HTTP and WebSocket API on its own; `ApiServer` is `{ url, host, port, token, close() }` |
 | `transcript` | `(host) => Promise<TranscriptItem[]>` | What `GET /v1/transcript` returns |
@@ -1320,7 +1552,7 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 
 | Feature | Milestone |
 | --- | --- |
-| Email (SendGrid) and Telegram (webhooks) channels behind a Cloudflare Tunnel | 4 |
+| Telegram channel (webhooks) | 4 |
 | Layered memory, compaction while the cache is warm, approval gates, NeMo Gym rollout export | 5 |
 | Postgres storage, helpers, shell-command auto-review, telemetry | 6 |
 | Eval runner, graders, simulated world | 7 |

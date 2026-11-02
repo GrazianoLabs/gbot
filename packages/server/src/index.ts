@@ -1,5 +1,12 @@
 export { AgentHost, type AgentHostOptions, type AskResult, type PendingInput } from "./agent-host.ts";
-export { type ApiServer, type ApiServerOptions, startApiServer, type TranscriptItem, transcript } from "./api.ts";
+export {
+	type ApiServer,
+	type ApiServerOptions,
+	startApiServer,
+	type TranscriptItem,
+	transcript,
+	type Webhook,
+} from "./api.ts";
 export {
 	CONFIG_FILE,
 	type ComputerSetting,
@@ -12,6 +19,17 @@ export {
 	type RouterSettings,
 	resolveConfig,
 } from "./config.ts";
+export {
+	address,
+	authenticated,
+	EmailChannel,
+	type EmailChannelOptions,
+	type EmailSettings,
+	header,
+	type InboundEmail,
+	type OutboundEmail,
+	stripQuoted,
+} from "./email.ts";
 export { type InboundMessage, type MessageStatus, Outbox, Router, type RouterEvent } from "./router.ts";
 export {
 	type CatchUp,

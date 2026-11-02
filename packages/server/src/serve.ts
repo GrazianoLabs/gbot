@@ -8,6 +8,7 @@ import type { HarnessOptions, Storage } from "@earendil-works/pi-durable";
 import { AgentHost } from "./agent-host.ts";
 import { type ApiServer, startApiServer } from "./api.ts";
 import { configuredAgent, configuredComputer, type ResolvedConfig } from "./config.ts";
+import { EmailChannel } from "./email.ts";
 import { Outbox, Router } from "./router.ts";
 import { Routines } from "./routines.ts";
 import { type HostPort, startViewServer, type ViewServer } from "./view.ts";
@@ -21,6 +22,8 @@ export interface StartGbotOptions {
 	/** The Harness clock, for tests on a fake clock. */
 	readonly now?: HarnessOptions["now"];
 	readonly setTimer?: HarnessOptions["setTimer"];
+	/** Where the email channel sends mail; tests point it at a fake SendGrid. */
+	readonly sendgrid?: { readonly apiBase?: string; readonly fetch?: typeof fetch };
 	/** Lines worth logging, such as viewers of the live view. */
 	readonly onLog?: (line: string) => void;
 }
@@ -29,6 +32,7 @@ export interface Gbot {
 	readonly host: AgentHost;
 	readonly router: Router;
 	readonly routines: Routines;
+	readonly email?: EmailChannel;
 	readonly api: ApiServer;
 	readonly view?: ViewServer;
 	/** Submit what the router holds, wait for it to be admitted, stop the API and the view, and close the agent. */
@@ -59,12 +63,24 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 	const router = new Router(host, { ...config.router, outbox });
 	let api: ApiServer | undefined;
 	let view: ViewServer | undefined;
+	let email: EmailChannel | undefined;
 	try {
+		if (config.email !== undefined) {
+			email = new EmailChannel({
+				...config.email,
+				router,
+				outbox,
+				agentName: agent.name,
+				...options.sendgrid,
+				onLog: options.onLog,
+			});
+		}
 		await routines.sync(config.routines ?? []);
 		api = await startApiServer({
 			host,
 			router,
 			routines,
+			webhooks: email?.webhook === undefined ? [] : [email.webhook],
 			listen: hostPort(config.http?.listen ?? "127.0.0.1:8080", "http.listen"),
 			token: config.http?.token ?? (process.env.GBOT_TOKEN || undefined),
 		});
@@ -79,6 +95,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 		}
 	} catch (error) {
 		await api?.close();
+		await email?.close();
 		await host.close();
 		throw error;
 	}
@@ -87,12 +104,14 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 		host,
 		router,
 		routines,
+		email,
 		api: started,
 		view,
 		close: async () => {
 			await started.close();
 			await view?.close();
 			await router.close();
+			await email?.close();
 			await host.close();
 			const closable = env as { close?: () => Promise<void> };
 			if (typeof closable.close === "function") await closable.close();

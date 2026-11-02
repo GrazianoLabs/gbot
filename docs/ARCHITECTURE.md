@@ -151,7 +151,8 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
    missed routine runs its latest occurrence once (per routine: `skip` or `all`); inbound webhooks reach the server
    through a Cloudflare Tunnel on `dialogika.ai`; MCP moves to milestone 5. PRs in order: config, `gbot serve`, the
    HTTP and WebSocket API and the router (plain `node:http` and `ws`, no Hono) *(#17)*; routines, one durable
-   `gbot.routine` task each, cron parsed by `croner`; SendGrid email; Telegram.
+   `gbot.routine` task each, cron parsed by `croner` *(#18)*; SendGrid email (Inbound Parse webhook with a secret
+   path, owners authenticated by DKIM or SPF, threaded replies through Mail Send); Telegram.
 5. **Memory and context:** layered memory, compaction while warm, file offload, approval gates, NeMo Gym rollout
    export.
 6. **Hardening:** Postgres storage, helpers as child conversations, shell-command auto-review, telemetry.
@@ -161,6 +162,6 @@ Every milestone updates the Programmer's Manual and the examples.
 
 ## Open questions
 
-- nucbox is behind NAT, so Telegram and SendGrid webhooks need a public HTTPS tunnel to it (for example Cloudflare
-  Tunnel or Tailscale Funnel). Which one?
-- Which domain or subdomain receives the agent's email? Its MX record must point to SendGrid.
+- Settled 2026-11-02: nucbox is behind NAT, so webhooks reach it through a Cloudflare Tunnel (`gbot-nucbox`) at
+  `gbot.dialogika.ai`, and the agent's email domain is `agent.dialogika.ai` (MX to SendGrid, address
+  `bot@agent.dialogika.ai`). Bring-up steps: the manual's "Running gbot on a server".

@@ -1,0 +1,328 @@
+// The email channel, through Twilio SendGrid: Inbound Parse posts each email to a webhook, and the Mail Send API sends
+// the agent's answers. See "Email" in docs/PROGRAMMERS_MANUAL.md.
+import { timingSafeEqual } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Webhook } from "./api.ts";
+import type { Outbox, Router, RouterEvent } from "./router.ts";
+
+export interface EmailSettings {
+	/** The agent's address, such as `bot@agent.example.com`; its domain must be authenticated in SendGrid. */
+	readonly from: string;
+	/** The name shown with it. Default: the agent's name. */
+	readonly fromName?: string;
+	/** Addresses of the owner. Mail from anyone else is dropped. */
+	readonly owners: readonly string[];
+	/** SendGrid API key with Mail Send permission. Default: `SENDGRID_API_KEY`. */
+	readonly apiKey?: string;
+	/**
+	 * The secret in the Inbound Parse URL, `https://<host>/v1/email/inbound/<secret>`; at least 16 letters, digits,
+	 * `-` or `_`.
+	 * Default: `GBOT_EMAIL_SECRET`. Without one the agent sends mail but takes none in.
+	 */
+	readonly inboundSecret?: string;
+	/** Also email `send_to_user` messages to the first owner. Default true. */
+	readonly notify?: boolean;
+	/**
+	 * Take mail only when SendGrid saw it pass DKIM for the sender's domain, or SPF with an envelope sender of the
+	 * same domain, so a forged From cannot pass as the owner. Default true.
+	 */
+	readonly requireAuth?: boolean;
+}
+
+/** One email as Inbound Parse posts it (the default, parsed format), the fields gbot reads. */
+export interface InboundEmail {
+	readonly from: string;
+	readonly subject?: string;
+	readonly text?: string;
+	readonly html?: string;
+	readonly headers?: string;
+	/** JSON: `{ "to": [...], "from": "..." }`. */
+	readonly envelope?: string;
+	readonly SPF?: string;
+	/** Such as `{@example.com : pass}`. */
+	readonly dkim?: string;
+}
+
+/** An email to send through SendGrid. */
+export interface OutboundEmail {
+	readonly to: string;
+	readonly subject: string;
+	readonly text: string;
+	/** The Message-ID being answered, so mail clients thread the reply. */
+	readonly inReplyTo?: string;
+}
+
+export interface EmailChannelOptions extends EmailSettings {
+	readonly router: Router;
+	readonly outbox?: Outbox;
+	/** Used for `fromName` when that is not set. */
+	readonly agentName: string;
+	/** SendGrid's API. Default `https://api.sendgrid.com`; tests point it at a fake. */
+	readonly apiBase?: string;
+	readonly fetch?: typeof fetch;
+	/** Lines worth logging: dropped mail, failed sends. */
+	readonly onLog?: (line: string) => void;
+}
+
+interface Thread {
+	readonly to: string;
+	readonly subject: string;
+	readonly messageId?: string;
+}
+
+const MAX_EMAIL = 25 * 1024 * 1024; // SendGrid's own limit on a parsed email
+const THREADS_KEPT = 1000;
+
+/**
+ * The email channel. Mail from an owner becomes an owner message (`email:<Message-ID>`), so a retried webhook is
+ * dropped as a repeat; its answer goes back as a reply in the same thread. With `notify`, `send_to_user` messages go
+ * to the first owner too.
+ */
+export class EmailChannel {
+	readonly webhook: Webhook | undefined;
+	private readonly options: EmailChannelOptions;
+	private readonly owners: Set<string>;
+	private readonly apiKey: string;
+	private readonly threads = new Map<string, Thread>();
+	private readonly replied = new Set<string>();
+	private readonly sends = new Set<Promise<void>>();
+	private readonly unsubscribe: (() => void)[] = [];
+
+	constructor(options: EmailChannelOptions) {
+		this.options = options;
+		const apiKey = options.apiKey ?? process.env.SENDGRID_API_KEY;
+		if (!apiKey) throw new Error("email: set SENDGRID_API_KEY (or email.apiKey) to a SendGrid key with Mail Send");
+		this.apiKey = apiKey;
+		if (!isAddress(options.from)) throw new Error(`email.from ${JSON.stringify(options.from)} is not an address`);
+		if (options.owners.length === 0) throw new Error("email.owners: list at least one owner address");
+		this.owners = new Set(options.owners.map((owner) => address(owner)));
+		const secret = options.inboundSecret ?? (process.env.GBOT_EMAIL_SECRET || undefined);
+		if (secret !== undefined && !/^[\w-]{16,}$/.test(secret)) {
+			throw new Error("the email inbound secret must be at least 16 letters, digits, - or _");
+		}
+		this.webhook =
+			secret === undefined
+				? undefined
+				: {
+						path: "/v1/email/inbound",
+						handle: (request, response) => {
+							const given = new URL(request.url ?? "/", "http://gbot").pathname.slice(
+								"/v1/email/inbound/".length,
+							);
+							if (!sameSecret(given, secret)) return Promise.resolve(reply(response, 404, "not found"));
+							return this.inbound(request, response);
+						},
+					};
+		this.unsubscribe.push(options.router.subscribe((event) => this.onEvent(event)));
+		if (options.outbox !== undefined && (options.notify ?? true)) {
+			this.unsubscribe.push(
+				options.outbox.subscribe((text) =>
+					this.track(this.send({ to: options.owners[0] ?? "", subject: `From ${this.fromName()}`, text })),
+				),
+			);
+		}
+	}
+
+	/** Take one parsed email: an owner's becomes a message, anything else is dropped. Returns its message ID or why not. */
+	receive(email: InboundEmail): { id: string } | { dropped: string } {
+		const sender = address(email.from);
+		if (!this.owners.has(sender)) return { dropped: `${sender} is not an owner` };
+		if ((this.options.requireAuth ?? true) && !authenticated(email, sender)) {
+			return { dropped: `mail from ${sender} passed neither DKIM nor SPF for its domain` };
+		}
+		const messageId = header(email.headers, "Message-ID");
+		const body = stripQuoted(email.text ?? htmlToText(email.html ?? ""));
+		const subject = (email.subject ?? "").trim();
+		const text = [subject && `Subject: ${subject}`, body].filter(Boolean).join("\n\n");
+		if (text.trim() === "") return { dropped: "the email is empty" };
+		const id = this.options.router.accept({ channel: "email", id: messageId ?? undefined, text, priority: "owner" });
+		this.threads.set(id, { to: sender, subject, messageId: messageId ?? undefined });
+		if (this.threads.size > THREADS_KEPT) this.threads.delete(this.threads.keys().next().value as string);
+		return { id };
+	}
+
+	/** Send one email through SendGrid's Mail Send API. */
+	async send(email: OutboundEmail): Promise<void> {
+		const headers: Record<string, string> = {};
+		if (email.inReplyTo !== undefined) {
+			headers["In-Reply-To"] = email.inReplyTo;
+			headers.References = email.inReplyTo;
+		}
+		const response = await (this.options.fetch ?? fetch)(
+			`${this.options.apiBase ?? "https://api.sendgrid.com"}/v3/mail/send`,
+			{
+				method: "POST",
+				headers: { authorization: `Bearer ${this.apiKey}`, "content-type": "application/json" },
+				body: JSON.stringify({
+					personalizations: [{ to: [{ email: email.to }] }],
+					from: { email: this.options.from, name: this.fromName() },
+					subject: email.subject,
+					content: [{ type: "text/plain", value: email.text }],
+					...(Object.keys(headers).length > 0 ? { headers } : {}),
+				}),
+			},
+		);
+		if (!response.ok) {
+			throw new Error(`SendGrid answered ${response.status}: ${(await response.text()).slice(0, 500)}`);
+		}
+	}
+
+	/** Wait for the emails being sent, and stop listening. */
+	async close(): Promise<void> {
+		for (const stop of this.unsubscribe) stop();
+		await Promise.allSettled([...this.sends]);
+	}
+
+	private onEvent(event: RouterEvent): void {
+		if (event.type !== "answer") return;
+		for (const id of event.ids) {
+			const thread = this.threads.get(id);
+			if (thread === undefined) continue;
+			// A steer shares its answer with the input it joined; reply to each thread once.
+			const key = `${event.answerId ?? id}:${thread.to}:${thread.messageId ?? ""}`;
+			if (this.replied.has(key)) continue;
+			this.replied.add(key);
+			if (this.replied.size > THREADS_KEPT) this.replied.delete(this.replied.values().next().value as string);
+			const text = event.status === "done" ? event.text : `I could not answer this: ${event.text}`;
+			const subject = /^re:/i.test(thread.subject) ? thread.subject : `Re: ${thread.subject || "your message"}`;
+			this.track(this.send({ to: thread.to, subject, text, inReplyTo: thread.messageId }));
+		}
+	}
+
+	private track(send: Promise<void>): void {
+		const tracked = send.catch((error: unknown) =>
+			this.options.onLog?.(`email: sending failed: ${error instanceof Error ? error.message : String(error)}`),
+		);
+		this.sends.add(tracked);
+		void tracked.finally(() => this.sends.delete(tracked));
+	}
+
+	private fromName(): string {
+		return this.options.fromName ?? this.options.agentName;
+	}
+
+	private async inbound(request: IncomingMessage, response: ServerResponse): Promise<void> {
+		if (request.method !== "POST") return reply(response, 405, "POST only");
+		let form: FormData;
+		try {
+			const body = await readBytes(request, MAX_EMAIL);
+			form = await new Request("http://gbot/", {
+				method: "POST",
+				headers: { "content-type": request.headers["content-type"] ?? "" },
+				body: new Uint8Array(body),
+			}).formData();
+		} catch (error) {
+			return reply(response, 400, `not a parsed email: ${(error as Error).message}`);
+		}
+		const field = (name: string) => {
+			const value = form.get(name);
+			return typeof value === "string" ? value : undefined;
+		};
+		const from = field("from");
+		if (from === undefined) return reply(response, 400, "no from field");
+		const result = this.receive({
+			from,
+			subject: field("subject"),
+			text: field("text"),
+			html: field("html"),
+			headers: field("headers"),
+			envelope: field("envelope"),
+			SPF: field("SPF"),
+			dkim: field("dkim"),
+		});
+		if ("dropped" in result) {
+			this.options.onLog?.(`email: dropped: ${result.dropped}`);
+			// 200, or SendGrid would retry it for three days.
+			return reply(response, 200, "dropped");
+		}
+		// Answer only once the message is stored: until then a failure gets SendGrid to retry, and the retry is dropped
+		// as a repeat once one attempt is stored.
+		const stored = await this.options.router.stored(result.id);
+		if (stored?.status === "unanswered") return reply(response, 503, stored.reason);
+		reply(response, 200, "ok");
+	}
+}
+
+/** The bare, lowercased address in `Name <a@b.c>` or `a@b.c`. */
+export function address(value: string): string {
+	const match = /<([^>]+)>/.exec(value);
+	return (match?.[1] ?? value).trim().toLowerCase();
+}
+
+function isAddress(value: string): boolean {
+	return /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(value);
+}
+
+/** Whether SendGrid saw the mail pass DKIM for the sender's domain, or SPF with an envelope sender in that domain. */
+export function authenticated(email: Pick<InboundEmail, "dkim" | "SPF" | "envelope">, sender: string): boolean {
+	const domain = sender.split("@")[1] ?? "";
+	if (domain === "") return false;
+	const dkim = email.dkim ?? "";
+	for (const match of dkim.matchAll(/@([^\s:,}]+)\s*:\s*(\w+)/g)) {
+		if (match[1]?.toLowerCase() === domain && match[2]?.toLowerCase() === "pass") return true;
+	}
+	if ((email.SPF ?? "").toLowerCase() === "pass") {
+		try {
+			const envelope = JSON.parse(email.envelope ?? "{}") as { from?: string };
+			if (typeof envelope.from === "string" && address(envelope.from).split("@")[1] === domain) return true;
+		} catch {
+			return false;
+		}
+	}
+	return false;
+}
+
+/** One header's value from a raw header block. */
+export function header(headers: string | undefined, name: string): string | null {
+	if (headers === undefined) return null;
+	const match = new RegExp(`^${name}:[ \\t]*(.*(?:\\r?\\n[ \\t].+)*)`, "im").exec(headers);
+	const value = match?.[1]?.replace(/\r?\n[ \t]+/g, " ").trim();
+	return value ? value : null;
+}
+
+/** The new part of a reply: everything above the quoted message. */
+export function stripQuoted(text: string): string {
+	const lines = text.replace(/\r\n/g, "\n").split("\n");
+	const cut = lines.findIndex(
+		(line, index) =>
+			/^On .+wrote:\s*$/.test(line) ||
+			(/^On .+/.test(line) && /wrote:\s*$/.test(lines[index + 1] ?? "")) ||
+			/^-{2,}\s*Original Message\s*-{2,}/i.test(line) ||
+			/^From: .+/.test(line) ||
+			(line.startsWith(">") && lines.slice(index).every((rest) => rest.startsWith(">") || rest.trim() === "")),
+	);
+	return (cut === -1 ? lines : lines.slice(0, cut)).join("\n").trim();
+}
+
+function htmlToText(html: string): string {
+	return html
+		.replace(/<(br|\/p|\/div)\s*\/?>/gi, "\n")
+		.replace(/<[^>]+>/g, "")
+		.replace(/&nbsp;/g, " ")
+		.replace(/&lt;/g, "<")
+		.replace(/&gt;/g, ">")
+		.replace(/&amp;/g, "&");
+}
+
+async function readBytes(request: IncomingMessage, limit: number): Promise<Buffer> {
+	let size = 0;
+	const chunks: Buffer[] = [];
+	for await (const chunk of request as AsyncIterable<Buffer>) {
+		size += chunk.length;
+		if (size > limit) throw new Error(`the body is larger than ${limit} bytes`);
+		chunks.push(chunk);
+	}
+	return Buffer.concat(chunks);
+}
+
+function reply(response: ServerResponse, status: number, text: string): void {
+	response.writeHead(status, { "content-type": "text/plain" });
+	response.end(text);
+}
+
+/** Constant-time comparison, for secrets. */
+export function sameSecret(a: string, b: string): boolean {
+	const x = Buffer.from(a);
+	const y = Buffer.from(b);
+	return x.length === y.length && timingSafeEqual(x, y);
+}

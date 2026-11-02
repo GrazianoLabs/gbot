@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import type { HarnessOptions, ModelRef } from "@earendil-works/pi-durable";
 import { localComputer } from "@gbot/computer";
 import type { AgentDefinition } from "@gbot/sdk";
+import type { EmailSettings } from "./email.ts";
 import { type RoutineSpec, routineInput } from "./routines.ts";
 
 /** Where the agent's computer comes from: `"local"`, or a function that builds one, such as `firecrackerComputer()`. */
@@ -36,6 +37,11 @@ export interface GbotConfig {
 	 * removed ones deleted. Routines the agent made with its `schedule` tool are its own and stay.
 	 */
 	readonly routines?: readonly RoutineSpec[];
+	/**
+	 * The email channel through Twilio SendGrid: owners email the agent and get its answers as replies. Keep the API
+	 * key and the inbound secret in the environment (`SENDGRID_API_KEY`, `GBOT_EMAIL_SECRET`).
+	 */
+	readonly email?: EmailSettings;
 	/** Serve the live view of the agent's screen next to the API (see `gbot view`). Off unless set. */
 	readonly view?: {
 		readonly listen?: string;
