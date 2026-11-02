@@ -15,7 +15,7 @@ summary. How to use what exists today is in the [Programmer's Manual](PROGRAMMER
 | Model providers | Anthropic only to start |
 | Channels | HTTP first, then email (SendGrid: Mail Send API out, Inbound Parse webhook in) and Telegram (webhooks, secret-token header) |
 | Agent's computer | Firecracker microVMs from day one (Linux host with KVM) |
-| Host | `nucbox` on Marco's LAN (13th-gen Intel i7 with VT-x, `/dev/kvm`, 16 cores, 31 GB RAM): gbot server and microVM on one machine |
+| Host | Any Linux x86_64 machine with KVM, prepared by `infra/firecracker/setup.sh`; gbot server and microVM on one machine. The development host is `nucbox` on Marco's LAN (13th-gen Intel i7 with VT-x, 16 cores, 31 GB RAM) |
 | Tenancy | One agent per gbot server to start |
 | Docs | Programmer's Manual and runnable examples, updated with every change |
 
@@ -105,7 +105,8 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
 2. **Agent on pi-durable:** one Harness per server on SQLite, the `gbot chat` CLI; the agent resumes after `kill -9`
    mid-turn. *(merged in #3)*
 3. **Agent's computer on Firecracker:** microVM `ExecutionEnv` with boot, snapshot on idle and restore; coding tools
-   against it; live view; Firecracker under its jailer.
+   against it; live view; Firecracker under its jailer. *(done; examples in `coding-agent`, `vm-computer`,
+   `computer-use`, `browser-use`, `live-view` and `desktop-agent`)*
    - Host setup: `infra/firecracker/setup.sh` installs pinned Firecracker, kernel and rootfs on nucbox and boots a test
      VM over a NAT'd tap device. *(#4)*
    - `firecrackerComputer()`: the VM boots at the first tool call and stops when idle, keeps a persistent disk, and is
@@ -141,7 +142,7 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
      `setup.sh jailer` lets gbot's user run with `sudo -n` and nothing else. It runs the jailer with fixed options:
      Firecracker as that user, in a fresh chroot under `/srv/gbot` that holds only `stateDir/jail` (bind-mounted in a
      private mount namespace), in a new PID namespace, and in a cgroup v2 that caps memory at `memMib` plus 256 MiB.
-     *(this PR)*
+     *(#14)*
 4. **Server and channels:** Hono API, router feeding submissions, HTTP and WebSocket, then email and Telegram; cron
    routines as sleeping tasks.
 5. **Memory and context:** layered memory, compaction while warm, file offload, approval gates, NeMo Gym rollout

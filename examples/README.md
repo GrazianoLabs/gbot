@@ -13,8 +13,11 @@ scripted model, so they run offline and in CI. With the key set, the model-backe
 | [computer-use](computer-use/src/main.ts) | Let Claude see a screen and use the mouse and keyboard: `computerUse()` on a fake desktop offline, or Chrome on the desktop image with `GBOT_FC=1` and `ANTHROPIC_API_KEY` | `pnpm --filter @gbot/example-computer-use start` |
 | [browser-use](browser-use/src/main.ts) | Let Claude browse with its browser use tools: `browserUse()` reads pages as accessibility trees and clicks and fills forms by element reference, on `fakeBrowser()` offline, or with `ANTHROPIC_API_KEY` the desktop image's Chrome (`GBOT_FC=1`) or any Chrome (`GBOT_CDP`) | `pnpm --filter @gbot/example-browser-use start` |
 | [live-view](live-view/src/main.ts) | Watch the agent's screen in a browser with `startViewServer()` (or `gbot view`): view only by default, enforced by the server; a fake desktop offline, the desktop VM with `GBOT_FC=1` | `pnpm --filter @gbot/example-live-view start` |
+| [coding-agent](coding-agent/src/main.ts) | A coding agent that writes a module and its test, runs `node --test` and commits with git on its machine, then picks the repository up again after the machine was saved and restored; a Firecracker microVM with the tools image with `GBOT_FC=1`, else `testVm()` | `pnpm --filter @gbot/example-coding-agent start` |
+| [desktop-agent](desktop-agent/src/main.ts) | Everything through milestone 3 on one machine: shell and files, browser use and computer use on one Chrome, the live view, and snapshot on idle; the desktop VM with `GBOT_FC=1` (`GBOT_FC_JAILER=1` for the jailer), else `testVm()`, `fakeDesktop()` and `fakeBrowser()` | `pnpm --filter @gbot/example-desktop-agent start` |
 | [cli-chat](cli-chat/src/agent.ts) | An agent module for the `gbot chat` CLI | `pnpm --filter @gbot/example-cli-chat start` (or `start:faux` offline) |
 
 `test/examples.test.ts` runs every example in CI (cli-chat with `--faux`) and checks its output, so an example that stops working fails the
-build. When you add an example, add a row here, a case there, and a section in the
+build. The Firecracker paths (`GBOT_FC=1`) need a host prepared as in
+[Setting up the Firecracker host](../docs/PROGRAMMERS_MANUAL.md#setting-up-the-firecracker-host). When you add an example, add a row here, a case there, and a section in the
 [Programmer's Manual](../docs/PROGRAMMERS_MANUAL.md).

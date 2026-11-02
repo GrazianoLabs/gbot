@@ -92,6 +92,25 @@ describe("examples", () => {
 		expect(out).toContain("[computer] test-vm: stopping (asked to stop)");
 	});
 
+	it("coding-agent tests and commits on its machine, and carries on after a restore", async () => {
+		const out = await example("coding-agent");
+		expect(out).toContain("machine: testVm");
+		expect(out).toContain("Tests and history:\n# pass 1\n# fail 0\nAdd sum()\n");
+		expect(out).toContain("suspended: true\n");
+		expect(out).toContain("Tests and history:\n# pass 2\n# fail 0\nAdd product()\nAdd sum()\n");
+	});
+
+	it("desktop-agent uses the shell, browser and screen on one machine, across a save", async () => {
+		const out = await example("desktop-agent");
+		expect(out).toContain("machine: testVm, fakeDesktop and fakeBrowser");
+		expect(out).toMatch(/view: http:\/\/127\.0\.0\.1:\d+\/#[\w-]{22} \(view only\)/);
+		expect(out).toContain("agent: I read example.com and saved its title to notes.txt.");
+		expect(out).toContain("suspended: true\n");
+		expect(out).toContain(
+			"agent: Chrome is still on example.com; the screenshot came back as [image]; notes.txt says Example Domain.",
+		);
+	});
+
 	it("computer-use runs a batch of actions on a fake desktop", async () => {
 		const out = await example("computer-use");
 		expect(out).toContain("machine: fakeDesktop");

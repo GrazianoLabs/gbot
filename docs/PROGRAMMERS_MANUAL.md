@@ -413,6 +413,11 @@ Example: [vm-computer](../examples/vm-computer/src/main.ts), which saves the mac
 it at the next tool call. It uses Firecracker with `GBOT_FC=1` on a prepared host and `testVm()` everywhere else. Add
 `GBOT_FC_IMAGE=desktop` to boot the desktop image, and `GBOT_FC_JAILER=1` to run it under the jailer.
 
+Example: [coding-agent](../examples/coding-agent/src/main.ts), a coding agent that writes an ES module and its test,
+runs `node --test` and commits with git in its machine; then, after the machine was saved, edits both files with the
+`edit` tool and commits again in the same repository. It needs the tools image (git and Node.js) with `GBOT_FC=1`, and
+git and Node.js on this machine with `testVm()`.
+
 ### Snapshot on idle
 
 To save the VM, the computer:
@@ -721,16 +726,188 @@ Example: [live-view](../examples/live-view/src/main.ts). A scripted model opens 
 through the server and tries to click; the click never arrives. It uses a fake desktop offline and the desktop VM with
 `GBOT_FC=1`; `GBOT_VIEW_HOLD=1` keeps the view up so you can open it in a browser.
 
+### Putting it together
+
+One agent can have every tool at once: the shell and files, browser use and computer use, all on the desktop image.
+`desktopBrowser()` and `computerUse()` work the same Chrome, on the same screen that `gbot view` shows, and snapshot on
+idle saves all of it:
+
+```typescript
+import { CodingTools } from "@earendil-works/pi-durable/tools";
+import { browserUse, computerUse, desktopBrowser, firecrackerComputer } from "@gbot/computer";
+import { startViewServer } from "@gbot/server";
+
+const computer = firecrackerComputer({ stateDir: "/var/lib/gbot/desktop-vm", image: "desktop", memMib: 2048 });
+const agent = defineAgent({
+	name: "desktop",
+	model: { provider: "anthropic", modelId: "claude-opus-5-5" },
+	instructions: "Prefer the browser tools for web pages, the shell for files, and the computer tools for the rest.",
+	extensions: [CodingTools, browserUse({ browser: desktopBrowser() }), computerUse()],
+});
+const host = await AgentHost.open({ agent, storage, models, env: computer });
+const view = await startViewServer(); // the desktop VM's screen on the default network
+```
+
+Order the instructions from cheapest to dearest, as the [architecture](ARCHITECTURE.md#system-model) says: an
+accessibility tree costs far fewer tokens than a screenshot, and a shell command fewer than either.
+
+Example: [desktop-agent](../examples/desktop-agent/src/main.ts). The agent opens a page with browser use and writes a
+note with the coding tools; the machine is saved; then it lists Chrome's tabs, takes a screenshot with computer use and
+reads the note back, all from the restored machine, while the view serves the screen. Offline it uses `testVm()`,
+`fakeDesktop()` shown by `fakeVncServer()`, and `fakeBrowser()`; with `GBOT_FC=1`, the desktop VM. `GBOT_FC_JAILER=1`
+adds the jailer and `GBOT_VIEW_HOLD=1` keeps the view up at the end.
+
 ### Setting up the Firecracker host
 
-`infra/firecracker/setup.sh` prepares a Linux x86_64 machine with KVM, such as nucbox, to run gbot's microVMs. It then
-boots one to prove the setup works. Run it from the repository as your normal user. It calls `sudo` only for the
-network step.
+`infra/firecracker/setup.sh` prepares a Linux x86_64 machine with KVM to run gbot's microVMs, then boots one to prove
+the setup works. Run it from the repository as your normal user, the one that will run gbot. It calls `sudo` only for
+the network and jailer steps. nucbox was set up this way; the steps below work on any machine that meets the
+requirements.
+
+#### On a new machine
+
+**1. Pick a machine.** It needs:
+
+| Requirement | Why | How to check |
+| --- | --- | --- |
+| Linux on x86_64, with systemd and cgroup v2 | Firecracker's release and the guest kernel are x86_64; the jailer's memory cap uses cgroup v2 | `uname -m`; `stat -fc %T /sys/fs/cgroup` prints `cgroup2fs` |
+| Intel VT-x or AMD-V, turned on in the firmware | KVM | `grep -cwE 'vmx\|svm' /proc/cpuinfo` is more than 0 |
+| `/dev/kvm` | Firecracker runs guests through KVM | `ls -l /dev/kvm` |
+| 4 GiB of memory or more; 8 GiB or more for the desktop image | The tools VM takes 512 MiB to 1 GiB, the desktop VM 2 GiB, both only as the guest touches it | `free -g` |
+| About 3 GiB free for the install and tools image, 2.6 GB more for the desktop image, and per agent its disk (up to 4 GiB, sparse) plus `memMib` and 1 GiB for a snapshot | | `df -h ~` |
+| Internet access, at least for setup | Downloads, and `apt-get` inside the build VMs | |
+
+The script's commands use `apt` names for packages, as on Ubuntu 22.04 or 24.04 and Debian 12; other distributions
+work once the same tools are installed. A desktop or a server both do. In the cloud, use a bare-metal instance (such as
+AWS's `*.metal` types) or a VM type with nested virtualization turned on (Google Cloud's
+`--enable-nested-virtualization`, Azure's Dv3 and newer); without it, the VM has no `/dev/kvm`. Containers and WSL 1
+cannot run Firecracker.
+
+**2. Give your user KVM, and install the tools.** On Ubuntu and Debian, `/dev/kvm` belongs to the `kvm` group:
 
 ```bash
+sudo usermod -aG kvm "$USER"     # then log out and in again, or run: newgrp kvm
 sudo apt install curl squashfs-tools e2fsprogs openssh-client iproute2 iptables fakeroot
-infra/firecracker/setup.sh          # check, install, network, tools, smoke
 ```
+
+If `/dev/kvm` is missing, load the module for your CPU (`sudo modprobe kvm_intel` or `kvm_amd`). If
+`/dev/net/tun` is missing, `sudo modprobe tun`.
+
+**3. Get gbot.** It needs Node.js 22.19 or later and pnpm 10 (`corepack enable` turns on the pnpm that `package.json`
+names):
+
+```bash
+git clone https://github.com/marcoeg/gbot && cd gbot
+pnpm install
+```
+
+**4. Check the host.** `check` changes nothing. It reports each requirement and the command that fixes it:
+
+```bash
+infra/firecracker/setup.sh check
+```
+
+**5. Pick addresses, if the default clashes.** Each VM reaches the host over a tap device, `gbot-tap0`, on the /30
+network `172.16.0.0/30`: the host is `172.16.0.1` and the guest `172.16.0.2`. If your LAN or a VPN already uses
+those addresses (`ip -4 route` shows it), choose another /30 and use it everywhere:
+
+```bash
+export GBOT_FC_HOST_IP=10.200.0.1 GBOT_FC_GUEST_IP=10.200.0.2   # for setup.sh network
+```
+
+Then pass the same `hostIp` and `guestIp` to `firecrackerComputer()`, `address` to `desktopBrowser()`, and the guest's
+address to `startViewServer({ vnc })` or `gbot view --vnc 10.200.0.2:5900`.
+
+**6. Install, network, tools image, smoke test.** With no command the script runs all four, and takes a few minutes
+the first time:
+
+```bash
+infra/firecracker/setup.sh        # check, install, network, tools, smoke
+```
+
+It downloads Firecracker, the kernel and Ubuntu's root filesystem, checks their SHA-256 sums, builds the guest image
+with a new SSH key, creates the tap device and NAT rules (sudo asks for your password here), boots a build VM to
+install git, Node.js and the other developer tools, and finally boots a VM, runs a command in it and checks that it
+reaches `https://github.com`. Each step is skipped when its result is already there, so you can run it again after a
+failure.
+
+**7. Optional: the desktop image and the jailer.** For computer use, browser use and the live view, build the desktop
+image, which takes several more minutes, and test it. For agents you don't trust, which is most of them, set up the
+jailer:
+
+```bash
+infra/firecracker/setup.sh desktop && infra/firecracker/setup.sh smoke desktop
+infra/firecracker/setup.sh jailer      # once, and again after 'install' updates Firecracker
+```
+
+**8. Prove it from gbot.** The gated tests boot real VMs, and the examples run their real-machine paths:
+
+```bash
+GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts   # jailer and desktop tests run when set up
+GBOT_FC=1 pnpm --filter @gbot/example-coding-agent start
+GBOT_FC=1 GBOT_FC_JAILER=1 pnpm --filter @gbot/example-vm-computer start
+GBOT_FC=1 pnpm --filter @gbot/example-desktop-agent start
+```
+
+**9. After every reboot, bring the network back.** The tap device and the NAT rules do not survive a reboot:
+
+```bash
+infra/firecracker/setup.sh network
+```
+
+To have the host do it at boot instead, install a systemd unit that runs the same commands as root. Replace `marco`
+with your user and `wlan0` with the interface that reaches the internet (`ip -4 route show default`). The rules carry
+the `gbot` comment, so `setup.sh network` and `network-down` still recognize them:
+
+```ini
+# /etc/systemd/system/gbot-network.service
+[Unit]
+Description=gbot microVM network (tap device and NAT)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/ip tuntap add dev gbot-tap0 mode tap user marco
+ExecStart=/usr/sbin/ip addr add 172.16.0.1/30 dev gbot-tap0
+ExecStart=/usr/sbin/ip link set gbot-tap0 up
+ExecStart=/usr/sbin/sysctl -q -w net.ipv4.ip_forward=1
+ExecStart=/usr/sbin/iptables -t nat -I POSTROUTING 1 -s 172.16.0.0/30 -o wlan0 -j MASQUERADE -m comment --comment gbot
+ExecStart=/usr/sbin/iptables -I FORWARD 1 -i gbot-tap0 -o wlan0 -j ACCEPT -m comment --comment gbot
+ExecStart=/usr/sbin/iptables -I FORWARD 1 -i wlan0 -o gbot-tap0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT -m comment --comment gbot
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload && sudo systemctl enable gbot-network.service
+```
+
+**10. Watch from another machine.** `gbot view` listens on `127.0.0.1:6080` of the host. From your laptop, forward it
+over SSH and open the link it prints, with `localhost:6080` in it:
+
+```bash
+ssh -t -L 6080:127.0.0.1:6080 your-host 'cd gbot && pnpm gbot view'
+```
+
+#### Troubleshooting
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `check`: cannot open `/dev/kvm` read-write | Your user is not in the `kvm` group yet, or you have not logged in again since `usermod` |
+| `check`: `/dev/kvm` not found | Virtualization is off in the firmware, the module is not loaded, or a cloud VM has no nested virtualization |
+| `tap device gbot-tap0 is missing or not owned by this user`, from `firecrackerHostProblem()` | The host rebooted; run `setup.sh network` |
+| `gbot-tap0 exists but is owned by uid ...` | Another user created it; `sudo ip link del gbot-tap0`, then run `network` as the user that runs gbot |
+| The guest boots, but cannot reach the internet | A firewall replaced the rules after `network` (a `ufw reload` or `firewall-cmd --reload` does); run `network` again. `sudo iptables -S FORWARD` should list the two `gbot` rules first. If the default route changed, such as from Wi-Fi to Ethernet, run `network-down` and then `network` |
+| `Resource busy` when Firecracker opens the tap device | Another VM uses it. One tap device serves one running VM: stop the other VM, such as a smoke test or another gbot on this host |
+| The guest does not answer SSH within `bootTimeoutMs` | Read `stateDir/console.log`. A disk copied from an older base image has old SSH keys: delete `stateDir/disk.ext4` after `setup.sh install` rebuilt the base image |
+| `jailer` fails: `/sys/fs/cgroup is not cgroup v2` | The host boots with cgroup v1; boot it with `systemd.unified_cgroup_hierarchy=1`, or use `jailer: false` |
+| `the jailer runs Firecracker v..., but ... is v...` | `install` updated Firecracker; run `setup.sh jailer` again |
+| A snapshot is never used; `onLog` says why | Firecracker, the kernel or the machine's options changed since the save, or `stateDir` is short of `memMib` plus 1 GiB free. The VM boots cold from its disk instead |
+
+#### Commands and files
 
 Each step is also a command of its own, and every command is safe to run again:
 
