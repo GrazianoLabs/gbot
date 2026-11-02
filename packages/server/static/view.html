@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>gbot view</title>
+		<style>
+			:root {
+				color-scheme: dark;
+				--bg: #16181d;
+				--bar: #20232a;
+				--line: #2e323b;
+				--text: #d8dee9;
+				--muted: #8a93a3;
+				--ok: #6fbf73;
+				--warn: #e0b45a;
+			}
+			html,
+			body {
+				margin: 0;
+				height: 100%;
+				background: var(--bg);
+				color: var(--text);
+				font: 13px/1.4 system-ui, sans-serif;
+			}
+			body {
+				display: flex;
+				flex-direction: column;
+			}
+			header {
+				display: flex;
+				flex-wrap: wrap;
+				gap: 4px 14px;
+				align-items: baseline;
+				padding: 8px 16px;
+				background: var(--bar);
+				border-bottom: 1px solid var(--line);
+			}
+			header strong {
+				font-weight: 600;
+			}
+			#mode,
+			#target {
+				color: var(--muted);
+			}
+			#status::before {
+				content: "";
+				display: inline-block;
+				width: 8px;
+				height: 8px;
+				margin-right: 6px;
+				border-radius: 50%;
+				background: var(--warn);
+			}
+			#status.up::before {
+				background: var(--ok);
+			}
+			#screen {
+				flex: 1;
+				min-height: 0;
+			}
+		</style>
+		<script type="module" src="/view.js"></script>
+	</head>
+	<body>
+		<header>
+			<strong id="name">gbot view</strong>
+			<span id="status">connecting</span>
+			<span id="mode"></span>
+			<span id="target"></span>
+		</header>
+		<main id="screen"></main>
+	</body>
+</html>

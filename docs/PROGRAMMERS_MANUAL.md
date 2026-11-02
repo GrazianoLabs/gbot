@@ -52,6 +52,7 @@ Run an example:
 pnpm --filter @gbot/example-hello-agent start
 ANTHROPIC_API_KEY=sk-... pnpm --filter @gbot/example-hello-agent start   # with Claude
 pnpm gbot chat examples/cli-chat/src/agent.ts --faux                      # chat in the terminal (section 6)
+pnpm gbot view                                                            # watch the agent's screen (section 10)
 ```
 
 Packages are TypeScript sources run directly by Node's type stripping; there is no build step yet. Import local files
@@ -213,6 +214,14 @@ finishes and prints any input a previous run accepted but never answered, marked
 is one input with its own request ID; Ctrl-D quits. Input can be piped: `printf 'hi\n' | pnpm gbot chat agent.ts`.
 
 Example: [cli-chat](../examples/cli-chat/src/agent.ts).
+
+`gbot view` serves a page that shows the agent's screen; see [Watching the agent's screen](#watching-the-agents-screen):
+
+```bash
+pnpm gbot view                          # this machine only, on 127.0.0.1:6080
+pnpm gbot view --listen 0.0.0.0:6080    # other machines on the network too
+pnpm gbot view --control                # viewers may use the mouse and keyboard
+```
 
 ## 7. Tools
 
@@ -386,8 +395,8 @@ that runs the same pi-env daemon on this machine with no isolation, so tests and
 Example: [vm-computer](../examples/vm-computer/src/main.ts), which uses Firecracker with `GBOT_FC=1` on a prepared host
 and `testVm()` everywhere else. Add `GBOT_FC_IMAGE=desktop` to boot the desktop image.
 
-Not built yet: the computer-use tools, which let Claude see the screen and work the mouse and keyboard; the live view;
-and snapshot on idle, so that the VM resumes in milliseconds with its processes intact instead of booting again.
+Not built yet: the live view, and snapshot on idle, so that the VM resumes in milliseconds with its processes intact
+instead of booting again.
 
 ### The desktop image
 
@@ -412,14 +421,201 @@ What the VM has, on top of the tools image:
   address bar saying it is for automated testing, which takes about 55 pixels of the screen.
 - **Input and screenshots:** `xdotool` moves the pointer, clicks and types, and ImageMagick's `import` captures the
   screen. For example: `DISPLAY=:0 xdotool mousemove 640 400 click 1` and `DISPLAY=:0 import -window root shot.png`.
-- **VNC:** x11vnc serves the screen on port 5900 of the guest's address. Only the host reaches that address, over the
-  tap device; the live view will connect there.
+- **VNC:** x11vnc serves the screen on port 5900 of the guest's address, with no password. Only the host reaches that
+  address, over the tap device. [`gbot view`](#watching-the-agents-screen) connects there and shows it in a browser.
+- **Chrome's DevTools:** `gbot-chrome` starts Chrome with its DevTools on `127.0.0.1:9222` in the guest, and
+  `gbot-cdp.socket` passes port 9223 of the guest's address through to them, for
+  [browser use](#browser-use). Like VNC, only the host reaches it. Whoever reaches it controls Chrome, so never forward it
+  further.
 - **Startup:** systemd starts all of this at boot, as `gbot-display`, `gbot-wm`, `gbot-panel` and `gbot-vnc`, in about
-  a second. `systemctl status gbot-display` and `journalctl -u gbot-display` show how they are doing.
+  a second, and listens on 9223 with `gbot-cdp.socket`. `systemctl status gbot-display` and `journalctl -u gbot-display` show how they are doing.
 
 Memory: on nucbox, with Chrome open on example.com, the guest used about 470 MiB and the Firecracker process held about
 870 MiB of host memory, the guest's page cache included. Firecracker gives the guest host memory only as it touches it,
 so a 2 GiB VM costs the host only what the guest has used. `setup.sh smoke desktop` prints the guest's figure.
+
+### Computer use
+
+`ComputerUse` lets Claude see the agent's screen and work it with the mouse and keyboard. It adds Claude's computer use
+tools to the agent and runs each action on the desktop image through xdotool:
+
+```typescript
+import { CodingTools } from "@earendil-works/pi-durable/tools";
+import { ComputerUse, firecrackerComputer } from "@gbot/computer";
+
+const computer = firecrackerComputer({ stateDir: "/var/lib/gbot/browser-vm", image: "desktop", memMib: 2048 });
+const agent = defineAgent({
+	name: "browser",
+	model: { provider: "anthropic", modelId: "claude-opus-5-5" },
+	instructions: "To open Chrome, run `gbot-chrome <url>` with bash. Finish each batch of actions with a screenshot.",
+	extensions: [CodingTools, ComputerUse],
+});
+const host = await AgentHost.open({ agent, storage, models, env: computer });
+```
+
+How it works:
+
+- **The tools:** the 17 members of Claude's `computer_toolset_20260801`: `screenshot`, `zoom`, `left_click`,
+  `right_click`, `middle_click`, `double_click`, `triple_click`, `left_click_drag`, `mouse_move`, `left_mouse_down`,
+  `left_mouse_up`, `cursor_position`, `scroll`, `type`, `key`, `hold_key` and `wait`. Coordinates are in screenshot
+  pixels, which on the desktop image are screen pixels, since its 1280×800 screen needs no scaling.
+- **Sent as the toolset:** Claude Opus 5.5 accepts computer use only as that toolset, and pi-ai 1.4.0 sends only plain
+  tools. `AgentHost.open()` wraps the models it is given with `withClientToolsets()`. That rewrites each Anthropic
+  request just before it is sent: the member tools become one `{ "type": "computer_toolset_20260801" }` entry, and their
+  calls and results carry `"toolset_name": "computer"`. Requests without these tools are not changed. Use
+  `withClientToolsets(models)` yourself if you call pi-durable without `AgentHost`.
+- **Batches:** Claude often sends several actions in one turn, such as click, type, Return, screenshot. They run in
+  order, and when one fails, the rest are answered with `Not executed: an earlier computer action in this turn failed.`
+  instead of running, as the API requires.
+- **Durability:** each action is a durable tool call like `bash`. After a crash, `screenshot`, `zoom` and
+  `cursor_position` run again; the others give Claude an `interrupted` error, because a click must not happen twice.
+- **Errors:** a failed command, such as no display because the VM runs the tools image, comes back to Claude as an error
+  result with xdotool's message.
+
+`computerUse(options)` builds a configured instance. `desktop` chooses where actions run: the default is
+`xdotoolDesktop(api.env)`, and `fakeDesktop()` records actions and returns plain PNG screenshots, for tests and offline
+examples. `omit` leaves members out, such as `["zoom"]`, and the request then turns them off in the toolset's `configs`.
+Give each instance its own `name`.
+
+Treat everything on the screen as untrusted input, as with web pages fetched any other way. The VM holds no
+credentials. Approval gates for consequential actions, such as purchases or sending messages, come in milestone 5.
+
+Example: [computer-use](../examples/computer-use/src/main.ts). It runs a scripted model on `fakeDesktop()` offline,
+and Claude Opus 5.5 on the desktop image with `GBOT_FC=1` and `ANTHROPIC_API_KEY`.
+
+### Browser use
+
+`browserUse()` gives Claude its browser use tools. Claude reads a page as an accessibility tree in which each element
+has a reference such as `ref_3`, clicks and fills in forms by reference or by coordinates, and opens, switches and
+closes tabs. The tools work a `Browser`. `desktopBrowser()` is the Chrome on the agent's desktop image:
+
+```typescript
+import { browserUse, desktopBrowser, firecrackerComputer } from "@gbot/computer";
+
+const computer = firecrackerComputer({ stateDir: "/var/lib/gbot/browser-vm", image: "desktop", memMib: 2048 });
+const agent = defineAgent({
+	name: "researcher",
+	model: { provider: "anthropic", modelId: "claude-opus-5-5" },
+	instructions: "You have a web browser. Use the browser tools to read pages and work them.",
+	extensions: [browserUse({ browser: desktopBrowser() })],
+});
+const host = await AgentHost.open({ agent, storage, models, env: computer });
+```
+
+`desktopBrowser()` connects to the DevTools the desktop image serves on the VM's port 9223. When Chrome isn't running,
+it opens it with `gbot-chrome` in the agent's computer, which boots the VM first if needed. So the agent browses in the
+same Chrome that computer use and [`gbot view`](#watching-the-agents-screen) see, and an agent can have both toolsets.
+Each action also makes a small request to the agent's computer, so a VM that only browses isn't stopped as idle, and
+one that was stopped boots again.
+Its options are `cdpBrowser()`'s, below, plus `address` (default `172.16.0.2`; pass your `guestIp` if you changed it),
+`port` (default 9223) and `startTimeoutMs` (default 30 s).
+
+How it works:
+
+- **The tools:** the 27 default members of Claude's `browser_toolset_20260801`. `navigate` opens a URL, or goes `back`,
+  `forward` or `reload`. `screenshot` and `zoom` show the viewport. `read_page`, `find` and `get_page_text` read the
+  page. The mouse members are `left_click`, `right_click`, `middle_click`, `double_click`, `triple_click`, `hover`,
+  `left_click_drag`, `left_mouse_down`, `left_mouse_up`, `mouse_move`, `scroll` and `scroll_to`; the keyboard ones are
+  `type`, `key` and `hold_key`. Then `wait`, `form_input`, and the tab members `new_tab`, `list_tabs`, `switch_tab` and
+  `close_tab`. A click's target is `{ "type": "ref", "ref": "ref_3" }` or `{ "type": "coordinate", "x": 640, "y": 400 }`
+  in screenshot pixels.
+- **Optional members:** `file_upload`, `read_console`, `read_network` and `javascript_exec` are off unless `enable`
+  lists them, as in the API. `javascript_exec` runs any script in the page, so turn it on only when the agent needs it.
+- **Next to computer use:** both toolsets have members named `screenshot`, `left_click` and so on, and pi-durable needs
+  unique tool names. So the browser tools are registered as `browser_navigate`, `browser_screenshot` and so on.
+  `withClientToolsets()`, which `AgentHost` applies, sends them to Claude as one `{ "type": "browser_toolset_20260801" }`
+  entry under their own names, and renames Claude's calls back. An agent can have both toolsets.
+- **Tabs:** each tab action, and each action that changes the tabs, returns a `browser_state` block. It lists the tabs
+  with their IDs (`tab-1`, `tab-2`, and so on), titles and URLs, marks the active one, and names the tabs the action
+  opened, popups included. The block is kept in the tool result's `details`, so it survives a restart, and
+  `withClientToolsets()` adds it to the request. Other providers see the tab list as text.
+- **References:** a reference names one element until the page loads a new document. After that it fails with
+  `Error: ref_3 is stale or not found on the current page.`, and Claude reads the page again. Numbers are never reused.
+  Elements in frames from the same site get references; in frames from another site, Claude uses coordinates.
+- **Batches and durability:** as with computer use. A failed action stops the batch, and the rest are answered with
+  `Not executed: an earlier action in this turn failed.` After a crash the reading members (`screenshot`, `zoom`,
+  `read_page`, `find`, `get_page_text`, `list_tabs`, `read_console` and `read_network`) run again; the others answer
+  `interrupted`, so a click never happens twice.
+
+`cdpBrowser(options)` works any Chrome through the DevTools Protocol; `desktopBrowser()` is built on it. It takes:
+
+- `endpoint`: Chrome's DevTools, as `http://host:port` (Chrome's `--remote-debugging-port`), a `ws://` URL, or a function
+  that returns one and may start Chrome first. It connects on first use and again after the connection drops. Tab IDs
+  survive a reconnect.
+- `allowHosts`: the hosts `navigate` may open, each with its subdomains, such as `["example.com"]`. It checks the URL
+  after redirects too, and sends a page that ended up elsewhere to `about:blank`. Links the page follows by itself are
+  not checked; restricting the network is the way to stop those.
+- `loadTimeoutMs`: how long `navigate` waits for the page to load, default 15 s. After that it returns, saying the page
+  is still loading.
+
+It works the tab, not the window: input goes to the page and screenshots show the viewport, so it works the same with
+headless Chrome. It accepts `alert` and `beforeunload` dialogs, dismisses the others, and says so in the next result.
+`navigate` opens only http and https URLs, and gives a URL without a scheme https. Keep one `cdpBrowser` per Chrome,
+since it holds the tab IDs and references it handed out.
+
+A Chrome's DevTools port gives full control of that Chrome, cookies included. Keep it on `127.0.0.1` or a private
+address, and give the agent a profile without your sign-ins. The desktop image's Chrome has a fresh profile of its own,
+and the VM holds no credentials.
+
+`fakeBrowser({ pages })` serves a few pages from memory, for tests and offline examples. Each page has a `title`,
+`text`, `links`, `fields` and `buttons`; a button opens a URL in which `{Label}` stands for that field's value. It lays
+the elements out in a column, so clicks by coordinate land too, and records each action in `actions`.
+
+Example: [browser-use](../examples/browser-use/src/main.ts). It runs a scripted model on `fakeBrowser()` offline, and
+Claude Opus 5.5 with `ANTHROPIC_API_KEY`: on the desktop image with `GBOT_FC=1`, or on a Chrome you started with
+`GBOT_CDP`.
+
+### Watching the agent's screen
+
+`gbot view` shows the agent's screen in a web page, live, so that you can watch it work. Run it on the Firecracker host
+and open the link it prints:
+
+```bash
+$ pnpm gbot view --listen 0.0.0.0:6080
+gbot: showing the screen at 172.16.0.2:5900, view only.
+open http://192.168.1.20:6080/#mWq3Jx0bVd1c8kq9Z2lH4A
+```
+
+The page connects to x11vnc in the desktop VM through the server, using [noVNC](https://github.com/novnc/noVNC). It
+scales the screen to the window, and shows whether it is live. When the VM is not running, the page says so and keeps
+trying, so you can open it first and then start the agent: the VM boots at the agent's first tool call, and stops when
+the agent has been idle for 10 minutes.
+
+- **View only:** by default viewers only watch. The server enforces this, whatever the viewer's software does: it reads
+  the VNC protocol the viewer sends and passes on only the messages that ask for screen updates. Key presses, pointer
+  moves, clipboard text, resize and power requests are dropped, and anything it cannot read closes the connection.
+  `--control` passes everything through, for when you need to take over, such as to sign in to a site.
+- **The token:** each start makes a new random token, which is in the link after `#`. The page and the WebSocket need
+  it; the browser never sends the `#` part with the page request. Set `GBOT_VIEW_TOKEN` (16 or more letters, digits,
+  `-` or `_`) to keep the same link across restarts.
+- **Where it listens:** `127.0.0.1:6080` by default, this machine only. `--listen 0.0.0.0:6080` opens it to the network,
+  and the CLI prints a link for each of the host's addresses. The page is plain HTTP, so on a network you do not trust,
+  keep the default and reach it through an SSH tunnel (`ssh -L 6080:127.0.0.1:6080 nucbox`) or a tunnel with TLS.
+- **Several viewers** can watch at once, each with its own connection to the VNC server.
+- **What it costs:** VNC sends only the parts of the screen that change. A still screen costs almost nothing; a page
+  that scrolls or plays video costs bandwidth for as long as someone watches.
+
+To watch an agent while it runs, start `gbot view` in one terminal and the agent in another, for example
+`GBOT_FC=1 ANTHROPIC_API_KEY=... pnpm --filter @gbot/example-computer-use start`.
+
+The same server is a library function, for programs that host the agent themselves:
+
+```typescript
+import { startViewServer } from "@gbot/server";
+
+const view = await startViewServer({ listen: { host: "0.0.0.0", port: 6080 } });
+console.log(`watch: ${view.url}`); // http://localhost:6080/#<token>
+// ...
+await view.close();
+```
+
+`vnc` chooses the VNC server (default `{ host: "172.16.0.2", port: 5900 }`, the desktop VM on the default network),
+`control: true` lets viewers act, `token` sets the token and `onLog` gets a line for each viewer that connects or
+leaves. `fakeVncServer(fakeDesktop())` serves a fake desktop over VNC, for tests and offline examples.
+
+Example: [live-view](../examples/live-view/src/main.ts). A scripted model opens Chrome while a scripted viewer watches
+through the server and tries to click; the click never arrives. It uses a fake desktop offline and the desktop VM with
+`GBOT_FC=1`; `GBOT_VIEW_HOLD=1` keeps the view up so you can open it in a browser.
 
 ### Setting up the Firecracker host
 
@@ -443,7 +639,7 @@ Each step is also a command of its own, and every command is safe to run again:
 | `tools` | Builds the tools image that agents' VMs start from. It boots the guest image once, installs developer tools and Node.js inside it with `apt-get`, shuts it down cleanly and checks the disk with `e2fsck`. Takes a few minutes, then is a no-op until its inputs change | KVM, `network`, internet |
 | `desktop` | Builds the desktop image from the tools image, the same way: Xvfb, Openbox, Tint2, xterm, xdotool, ImageMagick, x11vnc, fonts and Chrome for Testing, an `agent` user, and the services that start the desktop at boot. Not part of `all` | KVM, `network`, internet, `tools` |
 | `smoke` | Boots a microVM on a copy of the disk and runs a command in it over SSH. Prints the guest's kernel, OS, vCPUs, memory, disk and developer tools, checks that the guest reaches `https://github.com`, then shuts it down | KVM, `network` |
-| `smoke desktop` | The same on the desktop image, with 2 GiB of memory. Also checks the desktop services, the screen size, `xdotool` and VNC, opens `https://example.com` in Chrome and saves a screenshot to `desktop-smoke.png` | KVM, `network`, `desktop` |
+| `smoke desktop` | The same on the desktop image, with 2 GiB of memory. Also checks the desktop services, the screen size, `xdotool` and VNC, opens `https://example.com` in Chrome, reaches Chrome's DevTools on port 9223, and saves a screenshot to `desktop-smoke.png` | KVM, `network`, `desktop` |
 
 The tap device and the iptables rules are lost on reboot. Run `infra/firecracker/setup.sh network` again after the host
 restarts.
@@ -570,7 +766,7 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | Export | Signature | Notes |
 | --- | --- | --- |
 | `AgentHost.open` | `(options: AgentHostOptions, context?) => Promise<AgentHost>` | Section 5 |
-| `AgentHostOptions` | `{ agent, storage, models, env?, onReport? }` | `onReport` receives pi-durable failure reports |
+| `AgentHostOptions` | `{ agent, storage, models, env?, onReport? }` | `onReport` receives pi-durable failure reports. `models` is wrapped with `withClientToolsets()` |
 | `host.ask` | `(text, { requestId? }?, context?) => Promise<AskResult>` | Idempotent by `requestId` |
 | `host.pending` | `(context?) => Promise<PendingInput[]>` | Unanswered inputs, for example after a crash (section 5) |
 | `host.waitForSubmission` | `(submissionId, context?) => Promise<AskResult>` | Waits for a pending input; `not_found` if unknown |
@@ -580,7 +776,12 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `host.harness`, `host.root` | pi-durable `Harness` and root `Conversation` | Full pi-durable API |
 | `AskResult` | `{ status: "done", text } \| { status: "unanswered", reason }` | |
 | `PendingInput` | `{ submissionId, requestId? }` | |
+| `startViewServer` | `({ vnc?, listen?, control?, token?, onLog? }?) => Promise<ViewServer>` | The live view; see [Watching the agent's screen](#watching-the-agents-screen) |
+| `ViewServer` | `{ url, host, port, token, control, close() }` | `url` includes the token |
+| `viewUrl` | `(host, port, token) => string` | The page's link on another address |
+| `ViewOnlyFilter` | class | The view-only filter on its own, for tests: `fromViewer(bytes)`, `fromServer(bytes)`, `dropped` |
 | CLI | `node packages/server/src/cli.ts chat <agent-module> [--data <dir>] [--faux]` | Section 6; `pnpm gbot` from the repo root |
+| CLI | `node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]` | Section 6; token from `GBOT_VIEW_TOKEN` or random |
 
 ### `@gbot/computer`
 
@@ -594,6 +795,24 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `MicrovmComputer` | `(target) => Promise<RemoteExecutionEnv>` plus `start()`, `stop()`, `close()`, `running`, `vm` | Pass it as `AgentHost.open({ env })` |
 | `testVm` | `({ root, name? }) => TestVm` | A `MicroVm` stand-in on this machine for tests; counts `starts` and `stops` |
 | `microvmConfig`, `guestMac` | | Firecracker's config file and the guest MAC, exported for tests |
+| `ComputerUse`, `computerUse` | `Extension`; `({ name?, desktop?, omit? }?) => Extension` | Claude's computer use tools; see [Computer use](#computer-use) |
+| `Desktop` | interface | The screen, mouse and keyboard the tools work |
+| `xdotoolDesktop` | `(env, { display?, typingDelayMs? }?) => Desktop` | A machine's X display through xdotool and ImageMagick |
+| `fakeDesktop` | `({ width?, height? }?) => FakeDesktop` | Records `actions`; `failNext(message)` makes the next action fail; `pixel(x, y)` and `onChange(listener)` show its screen |
+| `fakeVncServer` | `(desktop, { host?, port?, name? }?) => Promise<FakeVncServer>` | Serves a `FakeDesktop` over VNC (RFB 3.8, no password); records viewers' `inputs` |
+| `browserUse` | `({ browser, name?, enable?, omit? }) => Extension` | Claude's browser use tools; see [Browser use](#browser-use) |
+| `Browser` | `{ run(call, context) => Promise<BrowserResult> }` | What the tools work. `BrowserCall` is `{ member, input }`; `BrowserResult` is `{ text?, image?, state? }` |
+| `desktopBrowser` | `({ address?, port?, startTimeoutMs?, allowHosts?, loadTimeoutMs? }?) => browser` | The desktop image's Chrome; opens it when needed. Pass it as `browserUse({ browser })` |
+| `cdpBrowser` | `({ endpoint, allowHosts?, loadTimeoutMs? }) => CdpBrowser` | Chrome through the DevTools Protocol; `close()` disconnects and leaves Chrome running |
+| `fakeBrowser` | `({ pages?, width?, height? }?) => FakeBrowser` | Pages from memory; records `actions`; `fields()` shows typed values; `failNext(message)` |
+| `devtoolsEndpoint` | `(url, timeoutMs?) => Promise<string>` | Chrome's DevTools WebSocket URL from its `http://host:port` |
+| `checkUrl` | `(url, allowHosts?) => string` | The URL `navigate` opens for this text, or an error saying why not |
+| `CdpConnection`, `CdpError` | classes | A minimal DevTools Protocol client with flattened sessions |
+| `withClientToolsets` | `(models) => models` | Sends computer use and browser use tools as Claude's toolsets; `AgentHost` applies it |
+| `toClientToolsetRequest` | `(payload, browserStates?) => payload \| undefined` | The request rewrite on its own, for tests |
+| `COMPUTER_MEMBERS`, `COMPUTER_TOOLSET`, `NOT_EXECUTED` | | The member names, the toolset type, the text for skipped actions |
+| `BROWSER_MEMBERS`, `OPTIONAL_BROWSER_MEMBERS`, `BROWSER_TOOLSET`, `BROWSER_TOOL_PREFIX`, `BROWSER_NOT_EXECUTED`, `BROWSER_INPUTS` | | The same for browser use; `BROWSER_INPUTS` holds each member's input schema |
+| `describeTabs`, `parseChord`, `keyDefinition` | | The tab list as text; key chords such as `ctrl+shift+t` for CDP |
 
 ## 14. Planned features
 
@@ -601,7 +820,7 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 
 | Feature | Milestone |
 | --- | --- |
-| Computer-use tools on the desktop image, live view, snapshot on idle | 3 |
+| Snapshot on idle | 3 |
 | HTTP API, router, then email (SendGrid) and Telegram (webhooks) channels; cron routines | 4 |
 | Layered memory, compaction while the cache is warm, approval gates, NeMo Gym rollout export | 5 |
 | Postgres storage, helpers, shell-command auto-review, telemetry | 6 |

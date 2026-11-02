@@ -48,9 +48,10 @@ Commands (default: all):
   tools         build the tools image that agents' VMs start from: boot the guest image once, install git, build
                 tools, Python tooling, ripgrep, jq and Node.js $NODE_VERSION inside it, and save it (no sudo)
   desktop       build the desktop image from the tools image: a ${SCREEN} virtual screen, Openbox, Tint2, xdotool,
-                ImageMagick, x11vnc and Chrome for Testing $CHROME_VERSION, run by an unprivileged 'agent' user (no sudo)
+                ImageMagick, x11vnc and Chrome for Testing $CHROME_VERSION, run by an unprivileged 'agent' user, with
+                Chrome's DevTools on the guest's port 9223 for browser use (no sudo)
   smoke         boot one microVM, run a command in it over SSH, and shut it down
-  smoke desktop the same on the desktop image; also open Chrome and save a screenshot
+  smoke desktop the same on the desktop image; also open Chrome, reach its DevTools and save a screenshot
   help          show this text
 
 Environment:
@@ -693,6 +694,10 @@ GUEST
 	ssh_vm 'for _ in $(seq 1 150); do DISPLAY=:0 xdotool search --onlyvisible --name "Chrome for Testing" >/dev/null 2>&1 && exit 0; sleep 0.2; done; exit 1' ||
 		die "Chrome opened no window in 30 s; see 'journalctl -u run-*' in the guest"
 	ok "Chrome opened a window as $(ssh_vm "ps -o user= -C chrome | sort -u | paste -sd,")"
+	local version
+	version=$(curl -fsS --max-time 10 "http://$GUEST_IP:9223/json/version" 2>/dev/null | sed -n 's/.*"Browser": *"\([^"]*\)".*/\1/p')
+	[ -n "$version" ] || die "Chrome's DevTools did not answer on $GUEST_IP:9223; see 'systemctl status gbot-cdp.socket' in the guest"
+	ok "Chrome's DevTools answer on $GUEST_IP:9223 ($version), for browser use"
 	# Give the page a moment to load and paint.
 	sleep 5
 	ssh_vm 'DISPLAY=:0 import -window root png:-' >"$shot"

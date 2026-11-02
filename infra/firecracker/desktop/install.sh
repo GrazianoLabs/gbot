@@ -48,6 +48,9 @@ if [ -n "$missing" ]; then
 	exit 1
 fi
 
+# gbot-cdp.service passes the host's DevTools connections to Chrome with systemd's own proxy.
+[ -x /usr/lib/systemd/systemd-socket-proxyd ] || { echo "this image has no systemd-socket-proxyd" >&2; exit 1; }
+
 echo "== The agent user and its desktop"
 id agent >/dev/null 2>&1 || useradd --create-home --shell /bin/bash --comment "gbot desktop" agent
 cp -R "$HERE/files/." /
@@ -58,6 +61,6 @@ cp -R "$HERE/home/." /home/agent/
 mkdir -p /home/agent/.config/openbox
 sed 's#<number>4</number>#<number>1</number>#' /etc/xdg/openbox/rc.xml >/home/agent/.config/openbox/rc.xml
 chown -R agent:agent /home/agent
-systemctl enable gbot-display.service gbot-wm.service gbot-panel.service gbot-vnc.service
+systemctl enable gbot-display.service gbot-wm.service gbot-panel.service gbot-vnc.service gbot-cdp.socket
 
 echo "== Done: $(/opt/chrome/chrome --version | sed 's/ *$//'), screen $SCREEN, $(df -h / | awk 'NR == 2 {print $4}') free on /"

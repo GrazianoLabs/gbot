@@ -1,0 +1,21 @@
+{
+	"name": "@gbot/example-live-view",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"start": "node src/main.ts"
+	},
+	"dependencies": {
+		"@earendil-works/chord": "1.4.0",
+		"@earendil-works/pi-ai": "1.4.0",
+		"@earendil-works/pi-durable": "1.4.0",
+		"@gbot/computer": "workspace:*",
+		"@gbot/sdk": "workspace:*",
+		"@gbot/server": "workspace:*",
+		"ws": "8.22.1"
+	},
+	"devDependencies": {
+		"@types/ws": "8.18.1"
+	}
+}
