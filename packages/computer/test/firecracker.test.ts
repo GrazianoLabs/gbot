@@ -1,4 +1,4 @@
-import { access, mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -17,6 +17,19 @@ import {
 } from "../src/index.ts";
 
 const target = (conversationId: string) => ({ conversationId }) as never;
+
+/** Firecracker's resident memory in MiB, for the measurements the snapshot tests print. */
+async function firecrackerRss(stateDir: string): Promise<number> {
+	const pid = (await readFile(join(stateDir, "firecracker.pid"), "utf8")).trim();
+	const status = await readFile(`/proc/${pid}/status`, "utf8");
+	return Math.round(Number(/VmRSS:\s+(\d+)/.exec(status)?.[1] ?? 0) / 1024);
+}
+
+/** A snapshot's memory file: its size and the space it takes on disk, in MiB. */
+async function memoryFile(stateDir: string): Promise<string> {
+	const file = await stat(join(stateDir, "snapshot", "memory"));
+	return `memory file ${Math.round(file.size / 2 ** 20)} MiB, ${Math.round((file.blocks * 512) / 2 ** 20)} MiB on disk`;
+}
 
 /** Run a shell command in the guest and return its output, failing on a non-zero exit. */
 async function sh(env: ExecutionEnv, command: string): Promise<string> {
@@ -177,16 +190,23 @@ describe.runIf(process.env.GBOT_FC_TEST === "1")("firecrackerComputer on this ho
 		await sh(env, "setsid sleep 100000 </dev/null >/dev/null 2>&1 & echo $! > /run/gbot-test.pid");
 		const bootId = await sh(env, "cat /proc/sys/kernel/random/boot_id");
 
+		let started = Date.now();
 		await computer.suspend();
+		const saved = Date.now() - started;
 		expect(computer.suspended).toBe(true);
 		const snapshot = join(stateDir, "snapshot");
+		console.log(`[measure] ${options().memMib} MiB VM: saved in ${saved} ms; ${await memoryFile(stateDir)}`);
 		expect((await readdir(snapshot)).sort()).toEqual(["memory", "snapshot.json", "vm.state"]);
 		for (const file of ["memory", "vm.state", "snapshot.json"]) {
 			expect((await stat(join(snapshot, file))).mode & 0o777).toBe(0o600);
 		}
 		expect(log.join("")).toMatch(/gbot-vm: saved in \d+ ms\n/);
 
+		started = Date.now();
 		const again = await computer(target("conv-a"));
+		console.log(
+			`[measure] restored and ready in ${Date.now() - started} ms; Firecracker RSS ${await firecrackerRss(stateDir)} MiB`,
+		);
 		expect(log.join("")).toContain("gbot-vm: restoring it from its snapshot\n");
 		expect(await sh(again, "cat /proc/sys/kernel/random/boot_id")).toBe(bootId);
 		expect(await sh(again, "kill -0 $(cat /run/gbot-test.pid) && echo alive")).toBe("alive\n");
@@ -199,7 +219,11 @@ describe.runIf(process.env.GBOT_FC_TEST === "1")("firecrackerComputer on this ho
 		await computer.suspend();
 		await computer.stop();
 		await expect(access(snapshot)).rejects.toThrow();
+		started = Date.now();
 		const cold = await computer(target("conv-a"));
+		console.log(
+			`[measure] cold boot ready in ${Date.now() - started} ms; Firecracker RSS ${await firecrackerRss(stateDir)} MiB`,
+		);
 		expect(await sh(cold, "cat /proc/sys/kernel/random/boot_id")).not.toBe(bootId);
 		expect(await sh(cold, "test -e /run/gbot-test.pid || echo gone")).toBe("gone\n");
 	}, 300_000);
@@ -280,16 +304,26 @@ describe.runIf(process.env.GBOT_FC_TEST === "1" && desktopBuilt)("firecrackerCom
 			const ref = /link ".+" \[(ref_\d+)\]/.exec(page.text ?? "")?.[1] ?? "";
 			expect(ref).not.toBe("");
 
+			console.log(`[measure] desktop VM before saving: Firecracker RSS ${await firecrackerRss(stateDir)} MiB`);
+			let started = Date.now();
 			await computer.suspend();
+			console.log(`[measure] desktop VM: saved in ${Date.now() - started} ms; ${await memoryFile(stateDir)}`);
 			expect(computer.suspended).toBe(true);
 			// The next action restores the VM, and the reference handed out before the suspend still works.
+			started = Date.now();
 			const hovered = await browser.run(
 				{ member: "hover", input: { target: { type: "ref", ref } } },
 				BACKGROUND_CONTEXT,
 			);
+			console.log(
+				`[measure] desktop VM: restored and first action done in ${Date.now() - started} ms; ` +
+					`Firecracker RSS ${await firecrackerRss(stateDir)} MiB`,
+			);
 			expect(hovered.text).toContain(ref);
 			const tabs = await browser.run({ member: "list_tabs", input: {} }, BACKGROUND_CONTEXT);
 			expect(tabs.state?.tabs.find((tab) => tab.active)?.url).toBe("https://example.com/");
+			await browser.run({ member: "screenshot", input: {} }, BACKGROUND_CONTEXT);
+			console.log(`[measure] desktop VM after a screenshot: Firecracker RSS ${await firecrackerRss(stateDir)} MiB`);
 		} finally {
 			(browser as CdpBrowser).close();
 		}
