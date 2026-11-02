@@ -1,0 +1,12 @@
+#!/bin/sh
+# Opens Chrome for Testing on the desktop as the agent user: gbot-chrome [URL...]
+# Run as root, as the agent's bash tool is, it starts Chrome as a systemd service of its own and returns at once, so
+# Chrome outlives the command. If Chrome is already open, the URLs open in new tabs there.
+set -eu
+if [ "$(id -u)" -eq 0 ]; then
+	exec systemd-run --quiet --collect --uid=agent --gid=agent --property=WorkingDirectory=~ \
+		--setenv=DISPLAY="${DISPLAY:-:0}" /usr/local/bin/gbot-chrome "$@"
+fi
+export DISPLAY="${DISPLAY:-:0}"
+exec /opt/chrome/chrome --user-data-dir="$HOME/.config/gbot-chrome" --no-first-run --no-default-browser-check \
+	--password-store=basic --disable-features=Translate --start-maximized "$@"

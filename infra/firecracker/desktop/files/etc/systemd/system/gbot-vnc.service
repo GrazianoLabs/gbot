@@ -1,0 +1,14 @@
+[Unit]
+Description=gbot desktop: VNC server for the live view (x11vnc on port 5900)
+BindsTo=gbot-display.service
+After=gbot-display.service
+
+[Service]
+User=agent
+# No password: only the host reaches the guest's address, over its tap device. gbot view decides who may watch.
+ExecStart=/usr/bin/x11vnc -display :0 -rfbport 5900 -forever -shared -nopw -quiet
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

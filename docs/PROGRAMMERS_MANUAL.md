@@ -343,16 +343,19 @@ How it behaves:
   ahead of time. A boot takes a few seconds.
 - **Stop when idle:** after `idleTimeoutMs` with no request in flight (default 10 minutes; `0` keeps it running), the
   computer shuts the guest down cleanly. The next tool call boots it again. `computer.stop()` does the same at once.
-- **Persistent disk:** the VM's disk is `stateDir/disk.ext4`, a sparse copy of the installed `rootfs.ext4` made at
-  first boot. Files survive shutdowns, idle stops and gbot restarts. Delete the file to start from a clean image, and after
-  `setup.sh install` rebuilds the base image with new keys, because the old disk still has the old ones.
+- **Persistent disk:** the VM's disk is `stateDir/disk.ext4`, a sparse copy of its image made at first boot: the
+  installed `rootfs.ext4`, or the one named by `image`. Files survive shutdowns, idle stops and gbot restarts. Delete
+  the file to start from a clean image, and after `setup.sh install` rebuilds the base image with new keys, because the
+  old disk still has the old ones. `stateDir/disk.image` records which image the disk came from, and the VM refuses to
+  start when `image` names another one.
 - **Restarts:** Firecracker runs in its own process group, so a gbot process that dies leaves the VM running. The next
   computer on the same `stateDir` adopts that VM instead of booting a second one.
 - **Working directories:** each conversation works in `/root/conversations/<conversation id>` inside the guest. The
   tools run as root there, which is safe because the guest is the sandbox.
 - **Software:** the base image has bash, Python 3 and curl. After `setup.sh tools`, new disks also have git, gcc and
   make, Node.js 22 with npm, pip and venv, ripgrep and jq. The guest reaches the internet through NAT, so the agent can
-  `apt-get install` or `npm install` more as it needs.
+  `apt-get install` or `npm install` more as it needs. `image: "desktop"` adds a screen and Chrome; see
+  [The desktop image](#the-desktop-image).
 - **Logs:** `onLog` receives boots, adoptions and shutdowns. The guest's serial console goes to `stateDir/console.log`.
 
 Under the hood, tools reach the guest through [pi-env](https://www.npmjs.com/package/@earendil-works/pi-env) 1.4.0. It
@@ -366,23 +369,57 @@ Options of `firecrackerComputer()`:
 | --- | --- | --- |
 | `stateDir` | required | The VM's disk, config, console log and pid file |
 | `home` | `GBOT_FC_HOME`, else `~/.local/share/gbot/firecracker` | Where `setup.sh install` put Firecracker, the kernel, the base image and the keys |
+| `image` | `rootfs` | The image a new disk is copied from: a name, meaning `<home>/<name>.ext4`, or a path to an ext4 file. `rootfs` is the tools image, or the base image before `setup.sh tools`; `desktop` is the image `setup.sh desktop` builds |
 | `vcpus`, `memMib` | 2, 1024 | Guest size. Firecracker gives the guest memory only as it touches it, so on nucbox an idle 512 MiB VM used about 130 MiB of host memory |
 | `idleTimeoutMs` | 600 000 | Stop the VM after this long without requests; 0 never |
 | `tap`, `hostIp`, `guestIp` | `gbot-tap0`, `172.16.0.1`, `172.16.0.2` | Must match `setup.sh network` |
 | `bootTimeoutMs` | 60 000 | How long to wait for the guest to answer SSH |
 | `name`, `onLog` | `gbot-vm`, none | The name used in logs; the log callback |
 
-`firecrackerHostProblem()` returns why this host cannot boot the VM right now, such as no install, no `/dev/kvm`, or
-no tap device, with the `setup.sh` step that fixes it. It returns `undefined` when the host is ready.
+`firecrackerHostProblem({ image })` returns why this host cannot boot the VM right now, such as no install, no desktop
+image, no `/dev/kvm`, or no tap device, with the `setup.sh` step that fixes it. It returns `undefined` when the host is
+ready.
 
 `firecrackerComputer()` is `microvmComputer(firecrackerVm(options), options)`. `microvmComputer()` accepts any
 `MicroVm`, which is an object with `start()`, `stop()`, a `name` and a `workspace` directory. `testVm({ root })` is one
 that runs the same pi-env daemon on this machine with no isolation, so tests and examples run where there is no KVM.
 Example: [vm-computer](../examples/vm-computer/src/main.ts), which uses Firecracker with `GBOT_FC=1` on a prepared host
-and `testVm()` everywhere else.
+and `testVm()` everywhere else. Add `GBOT_FC_IMAGE=desktop` to boot the desktop image.
 
-Not built yet: snapshot on idle, so that the VM resumes in milliseconds with its processes intact instead of booting
-again; Chrome and a desktop in the image; and the live view.
+Not built yet: the computer-use tools, which let Claude see the screen and work the mouse and keyboard; the live view;
+and snapshot on idle, so that the VM resumes in milliseconds with its processes intact instead of booting again.
+
+### The desktop image
+
+`setup.sh desktop` builds an image with a screen, for agents that use a browser or desktop apps. Give the agent's
+computer that image, and more memory for Chrome:
+
+```typescript
+const computer = firecrackerComputer({ stateDir: "/var/lib/gbot/browser-vm", image: "desktop", memMib: 2048 });
+```
+
+What the VM has, on top of the tools image:
+
+- **Screen:** display `:0`, an Xvfb virtual screen of 1280×800, one of the sizes Anthropic recommends for computer use.
+  Openbox manages the windows, with one workspace, and a Tint2 panel along the bottom has launchers for Chrome and a
+  terminal, the open windows and a clock in UTC. Fonts cover Latin, Greek, Cyrillic, Arabic, Chinese, Japanese,
+  Korean and emoji.
+- **The `agent` user:** the desktop and every app on it run as `agent`, not root, so Chrome keeps its sandbox. The
+  agent's tools still run as root, and can reach the screen by setting `DISPLAY=:0`.
+- **Chrome:** Chrome for Testing, pinned in `versions.env`, in `/opt/chrome`. `gbot-chrome [URL...]` opens it as
+  `agent` from any shell, including the agent's `bash` tool, and returns at once. It uses a fresh profile in
+  `/home/agent/.config/gbot-chrome` and no stored credentials. Chrome for Testing always shows a notice under the
+  address bar saying it is for automated testing, which takes about 55 pixels of the screen.
+- **Input and screenshots:** `xdotool` moves the pointer, clicks and types, and ImageMagick's `import` captures the
+  screen. For example: `DISPLAY=:0 xdotool mousemove 640 400 click 1` and `DISPLAY=:0 import -window root shot.png`.
+- **VNC:** x11vnc serves the screen on port 5900 of the guest's address. Only the host reaches that address, over the
+  tap device; the live view will connect there.
+- **Startup:** systemd starts all of this at boot, as `gbot-display`, `gbot-wm`, `gbot-panel` and `gbot-vnc`, in about
+  a second. `systemctl status gbot-display` and `journalctl -u gbot-display` show how they are doing.
+
+Memory: on nucbox, with Chrome open on example.com, the guest used about 470 MiB and the Firecracker process held about
+870 MiB of host memory, the guest's page cache included. Firecracker gives the guest host memory only as it touches it,
+so a 2 GiB VM costs the host only what the guest has used. `setup.sh smoke desktop` prints the guest's figure.
 
 ### Setting up the Firecracker host
 
@@ -404,7 +441,9 @@ Each step is also a command of its own, and every command is safe to run again:
 | `network` | Creates tap device `gbot-tap0` owned by you with `172.16.0.1/30`. Turns on IPv4 forwarding and adds three iptables rules, tagged `gbot`, that NAT the guest to the internet | `sudo` |
 | `network-down` | Removes the tap device and the rules. Turns forwarding off again if it was off before | `sudo` |
 | `tools` | Builds the tools image that agents' VMs start from. It boots the guest image once, installs developer tools and Node.js inside it with `apt-get`, shuts it down cleanly and checks the disk with `e2fsck`. Takes a few minutes, then is a no-op until its inputs change | KVM, `network`, internet |
+| `desktop` | Builds the desktop image from the tools image, the same way: Xvfb, Openbox, Tint2, xterm, xdotool, ImageMagick, x11vnc, fonts and Chrome for Testing, an `agent` user, and the services that start the desktop at boot. Not part of `all` | KVM, `network`, internet, `tools` |
 | `smoke` | Boots a microVM on a copy of the disk and runs a command in it over SSH. Prints the guest's kernel, OS, vCPUs, memory, disk and developer tools, checks that the guest reaches `https://github.com`, then shuts it down | KVM, `network` |
+| `smoke desktop` | The same on the desktop image, with 2 GiB of memory. Also checks the desktop services, the screen size, `xdotool` and VNC, opens `https://example.com` in Chrome and saves a screenshot to `desktop-smoke.png` | KVM, `network`, `desktop` |
 
 The tap device and the iptables rules are lost on reboot. Run `infra/firecracker/setup.sh network` again after the host
 restarts.
@@ -416,10 +455,12 @@ Everything is installed in `GBOT_FC_HOME`, which defaults to `~/.local/share/gbo
 | `bin/firecracker`, `bin/jailer` | The release binaries |
 | `vmlinux` | Link to the guest kernel in `kernels/` |
 | `rootfs.ext4` | Link to the image new VM disks are copied from: the tools image once `tools` has built it, else the base image. Both are 4 GiB sparse, about 1.3 GB and 450 MB on disk |
-| `images/*-tools.ext4.manifest` | What the tools image holds: its base, Node.js version, and each package's version. The guest has the same file as `/etc/gbot-image` |
+| `desktop.ext4` | Link to the desktop image, once `desktop` has built it. 4 GiB sparse and about 2.4 GB on disk, with 1.8 GB free inside, so the host needs about 2.6 GB more for it |
+| `images/*.ext4.manifest` | What the tools and desktop images hold: the base, the Node.js and Chrome versions, the screen size, and each package's version. The guest has the same file as `/etc/gbot-image` |
+| `desktop-smoke.png` | The screenshot that `smoke desktop` saves |
 | `keys/id_ed25519`, `keys/known_hosts` | The key that logs in to the guest as root, and the guest's host key, listed under the name `gbot-vm` |
 | `downloads/` | The verified downloads, kept so that a rebuild needs no network |
-| `runs/` | One directory per smoke-test or build boot. A failed boot keeps its `console.log`, `vm.json` and, for `tools`, `build.log` here |
+| `runs/` | One directory per smoke-test or build boot. A failed boot keeps its `console.log`, `vm.json` and, for `tools` and `desktop`, `build.log` here |
 | `network.env` | What `network` changed, so that `network-down` can undo it |
 
 How the guest is built:
@@ -435,6 +476,12 @@ How the guest is built:
     xz-utils, less, vim-tiny, file, procps and ca-certificates. Set `GBOT_FC_PACKAGES` to choose others;
   - Node.js v22 with npm and npx, unpacked into `/usr/local`, so they are on the default `PATH` and `npm install -g`
     works.
+- **What `desktop` adds to the tools image:** the packages listed under [The desktop image](#the-desktop-image) (set
+  `GBOT_FC_DESKTOP_PACKAGES` to change them), Chrome for Testing in `/opt/chrome`, and the packages Chrome needs. Chrome
+  lists those in its `deb.deps` file, and the build installs them through an empty package that depends on them, so
+  apt picks this Ubuntu release's names for them. Chrome's setuid sandbox helper is installed as
+  `/opt/chrome/chrome-sandbox`, for kernels without user namespaces. `GBOT_FC_SCREEN` sets the screen size (default
+  `1280x800`).
 - **apt in the guest:** Firecracker's image ships without dpkg's database, so the first `apt-get install` sees nothing
   installed and also reinstalls the dependencies already in the image. `tools` does this once. The database then lists
   everything it installed, and an agent can run `apt-get update && apt-get install` as root for anything else.
@@ -444,14 +491,16 @@ How the guest is built:
   keeps its old tools until you delete `disk.ext4` in its `stateDir`, which also deletes its files.
 
 The pinned versions and checksums are in `infra/firecracker/versions.env`: Firecracker v1.17.0, guest kernel
-`vmlinux-6.1.188`, `ubuntu-24.04.squashfs` from CI build `20261028-84df49062576-0`, and Node.js v22.23.4. To upgrade,
-change the versions and their SHA-256 sums together, then run `install` and `tools` again. Each rebuilds its image when
-its inputs change. Ubuntu packages are not pinned: `tools` installs the current ones from the Ubuntu archive and records
+`vmlinux-6.1.188`, `ubuntu-24.04.squashfs` from CI build `20261028-84df49062576-0`, Node.js v22.23.4, and Chrome for
+Testing 156.0.8078.79. To upgrade, change the versions and their SHA-256 sums together, then run `install`, `tools` and
+`desktop` again. Each rebuilds its image when its inputs change, and `desktop` also when the files in
+`infra/firecracker/desktop` change. Google publishes no checksum for Chrome for Testing, so its SHA-256 is that of the
+zip as downloaded; the current stable version is listed at https://googlechromelabs.github.io/chrome-for-testing/. Ubuntu packages are not pinned: `tools` installs the current ones from the Ubuntu archive and records
 their versions in the manifest.
 
 The `help` command lists the environment variables that change these defaults: the install directory, tap name,
-addresses, NAT interface, disk size, nameservers, the tools image's packages, and the smoke and build VMs' vCPUs and
-memory.
+addresses, NAT interface, disk size, nameservers, the tools and desktop images' packages, the screen size, and the
+smoke and build VMs' vCPUs and memory.
 
 The smoke test runs Firecracker as your user, without the jailer. Milestone 3 settles how gbot jails, snapshots and
 restores the agent's VM.
@@ -539,7 +588,7 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | --- | --- | --- |
 | `localComputer` | `({ root }) => (target) => Promise<NodeExecutionEnv>` | One directory per conversation; no isolation |
 | `firecrackerComputer` | `(options) => MicrovmComputer` | The agent's Firecracker microVM; see section 10 |
-| `firecrackerHostProblem` | `({ home?, tap? }?) => Promise<string \| undefined>` | Why this host cannot boot the VM, or `undefined` |
+| `firecrackerHostProblem` | `({ home?, tap?, image? }?) => Promise<string \| undefined>` | Why this host cannot boot the VM, or `undefined` |
 | `firecrackerVm` | `(options) => MicroVm` | The Firecracker machine on its own |
 | `microvmComputer` | `(vm, { idleTimeoutMs?, onLog? }?) => MicrovmComputer` | Boot on first use, stop when idle, one directory per conversation |
 | `MicrovmComputer` | `(target) => Promise<RemoteExecutionEnv>` plus `start()`, `stop()`, `close()`, `running`, `vm` | Pass it as `AgentHost.open({ env })` |
@@ -552,7 +601,7 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 
 | Feature | Milestone |
 | --- | --- |
-| Firecracker computer: snapshot on idle, Chrome and a desktop in the image, live view | 3 |
+| Computer-use tools on the desktop image, live view, snapshot on idle | 3 |
 | HTTP API, router, then email (SendGrid) and Telegram (webhooks) channels; cron routines | 4 |
 | Layered memory, compaction while the cache is warm, approval gates, NeMo Gym rollout export | 5 |
 | Postgres storage, helpers, shell-command auto-review, telemetry | 6 |

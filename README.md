@@ -20,7 +20,8 @@ The system has three parts:
 | [Architecture](docs/ARCHITECTURE.md) | The design, decisions and milestones |
 
 > Status: milestones 1 and 2 (scaffold, durable tasks, crash recovery, `gbot chat`), and milestone 3 in progress: the
-> Firecracker host setup script, a guest image with developer tools, and `firecrackerComputer()`. The API will change.
+> Firecracker host setup script, guest images with developer tools and with a desktop and Chrome, and
+> `firecrackerComputer()`. The API will change.
 
 ## Layout
 

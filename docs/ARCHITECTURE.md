@@ -111,8 +111,12 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
    - `firecrackerComputer()`: the VM boots at the first tool call and stops when idle, keeps a persistent disk, and is
      adopted after a gbot restart. Tools reach it through pi-env's daemon over SSH. Boots in about 2 s on nucbox. *(#5)*
    - Tools image: `setup.sh tools` installs git, build tools, Python tooling and Node.js 22 into the guest image
-     inside a build VM, without sudo. *(this PR)*
-   - Next: snapshot on idle and restore, Chrome and a desktop in the image, live view.
+     inside a build VM, without sudo. *(#6)*
+   - Desktop image: `setup.sh desktop` adds a 1280×800 Xvfb screen, Openbox and Tint2, xdotool, ImageMagick, x11vnc
+     and pinned Chrome for Testing, run by an unprivileged `agent` user; `firecrackerComputer({ image: "desktop" })`
+     boots it. *(this PR)*
+   - Next: computer-use tools (Claude's `computer_toolset_20260801`), the live view, then snapshot on idle and
+     restore.
 4. **Server and channels:** Hono API, router feeding submissions, HTTP and WebSocket, then email and Telegram; cron
    routines as sleeping tasks.
 5. **Memory and context:** layered memory, compaction while warm, file offload, approval gates, NeMo Gym rollout

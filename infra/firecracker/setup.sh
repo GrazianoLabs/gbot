@@ -18,15 +18,21 @@ VCPUS="${GBOT_FC_VCPUS:-2}"
 MEM_MIB="${GBOT_FC_MEM_MIB:-1024}"
 # Ubuntu packages baked into the tools image, on top of Node.js from versions.env.
 PACKAGES="${GBOT_FC_PACKAGES:-git build-essential python3-pip python3-venv jq ripgrep unzip zip wget xz-utils less vim-tiny file procps ca-certificates}"
+# Ubuntu packages for the desktop image, on top of the tools image and Chrome for Testing from versions.env.
+DESKTOP_PACKAGES="${GBOT_FC_DESKTOP_PACKAGES:-xvfb x11-utils x11-xserver-utils openbox tint2 xterm xdotool imagemagick x11vnc fonts-dejavu-core fonts-liberation fonts-noto-cjk fonts-noto-color-emoji}"
+SCREEN="${GBOT_FC_SCREEN:-1280x800}"
 
 S3="https://s3.amazonaws.com/spec.ccfc.min"
 RELEASES="https://github.com/firecracker-microvm/firecracker/releases/download"
 NODE_DIST="https://nodejs.org/dist"
+CHROME_DIST="https://storage.googleapis.com/chrome-for-testing-public"
 SELF="$HERE/$(basename "${BASH_SOURCE[0]}")"
 KEY="$FC_HOME/keys/id_ed25519"
 KNOWN_HOSTS="$FC_HOME/keys/known_hosts"
 BASE_IMAGE="$FC_HOME/images/${GUEST_ROOTFS%.squashfs}.ext4"
 TOOLS_IMAGE="$FC_HOME/images/${GUEST_ROOTFS%.squashfs}-tools.ext4"
+DESKTOP_IMAGE="$FC_HOME/images/${GUEST_ROOTFS%.squashfs}-desktop.ext4"
+DESKTOP_DIR="$HERE/desktop"
 
 usage() {
 	cat <<EOF
@@ -41,7 +47,10 @@ Commands (default: all):
   network-down  undo what 'network' did
   tools         build the tools image that agents' VMs start from: boot the guest image once, install git, build
                 tools, Python tooling, ripgrep, jq and Node.js $NODE_VERSION inside it, and save it (no sudo)
+  desktop       build the desktop image from the tools image: a ${SCREEN} virtual screen, Openbox, Tint2, xdotool,
+                ImageMagick, x11vnc and Chrome for Testing $CHROME_VERSION, run by an unprivileged 'agent' user (no sudo)
   smoke         boot one microVM, run a command in it over SSH, and shut it down
+  smoke desktop the same on the desktop image; also open Chrome and save a screenshot
   help          show this text
 
 Environment:
@@ -53,8 +62,11 @@ Environment:
   GBOT_FC_ROOTFS_SIZE  guest disk size, sparse (default 4G)
   GBOT_FC_DNS          nameservers written into the guest (default "1.1.1.1 8.8.8.8")
   GBOT_FC_VCPUS        vCPUs for the smoke-test and build VMs (default 2)
-  GBOT_FC_MEM_MIB      memory for the smoke-test and build VMs in MiB (default 1024)
+  GBOT_FC_MEM_MIB      memory for the smoke-test and build VMs in MiB (default 1024, and 2048 for 'smoke desktop')
   GBOT_FC_PACKAGES     Ubuntu packages for the tools image (default: $PACKAGES)
+  GBOT_FC_DESKTOP_PACKAGES
+                       Ubuntu packages for the desktop image (default: $DESKTOP_PACKAGES)
+  GBOT_FC_SCREEN       the desktop's screen size, WIDTHxHEIGHT (default 1280x800)
 EOF
 }
 
@@ -267,14 +279,17 @@ tools_stamp() {
 	printf 'node %s %s\npackages %s\n' "$NODE_VERSION" "$NODE_TARBALL_SHA256" "$PACKAGES"
 }
 
+# Whether the tools image exists and was built on the current base image.
+tools_current() {
+	[ -f "$TOOLS_IMAGE" ] && [ -f "$TOOLS_IMAGE.stamp" ] && [ -f "$BASE_IMAGE.stamp" ] &&
+		[ "$(head -n 1 "$TOOLS_IMAGE.stamp")" = "$(cat "$BASE_IMAGE.stamp")" ]
+}
+
 # rootfs.ext4 is the image new microVM disks are copied from: the tools image if it was built on the current base
 # image, else the base image.
 point_rootfs() {
 	local image=$BASE_IMAGE
-	if [ -f "$TOOLS_IMAGE" ] && [ -f "$TOOLS_IMAGE.stamp" ] && [ -f "$BASE_IMAGE.stamp" ] &&
-		[ "$(head -n 1 "$TOOLS_IMAGE.stamp")" = "$(cat "$BASE_IMAGE.stamp")" ]; then
-		image=$TOOLS_IMAGE
-	fi
+	if tools_current; then image=$TOOLS_IMAGE; fi
 	ln -sfn "images/$(basename "$image")" "$FC_HOME/rootfs.ext4"
 	echo "$image"
 }
@@ -565,10 +580,139 @@ GUEST
 	note "first boots, so agents started before now keep their old disk until you delete its disk.ext4."
 }
 
-cmd_smoke() {
+# What the desktop image is built from: the tools image's stamp, Chrome, the package list, the screen size and the
+# files in infra/firecracker/desktop. 'desktop' builds it again when any of them changes.
+desktop_stamp() {
+	local files
+	files=$(cd "$DESKTOP_DIR" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
+	cat "$TOOLS_IMAGE.stamp"
+	printf 'chrome %s %s\ndesktop-packages %s\nscreen %s\ndesktop-files %s\n' \
+		"$CHROME_VERSION" "$CHROME_ZIP_SHA256" "$DESKTOP_PACKAGES" "$SCREEN" "$files"
+}
+
+cmd_desktop() {
 	require_vm_host
-	local image
-	image=$(readlink -f "$FC_HOME/rootfs.ext4")
+	need curl sha256sum tar e2fsck
+	[[ $SCREEN =~ ^[1-9][0-9]{2,3}x[1-9][0-9]{2,3}$ ]] || die "GBOT_FC_SCREEN must be WIDTHxHEIGHT, such as 1280x800, not $SCREEN"
+	tools_current || die "no tools image built on the current base image; run '$0 tools' first"
+	local stamp
+	stamp=$(desktop_stamp)
+	if [ -f "$DESKTOP_IMAGE" ] && [ "$(cat "$DESKTOP_IMAGE.stamp" 2>/dev/null)" = "$stamp" ]; then
+		step "Desktop image"
+		ln -sfn "images/$(basename "$DESKTOP_IMAGE")" "$FC_HOME/desktop.ext4"
+		ok "$DESKTOP_IMAGE (already built)"
+		return
+	fi
+
+	step "Chrome for Testing $CHROME_VERSION for the guest"
+	local zip="$FC_HOME/downloads/chrome-linux64-$CHROME_VERSION.zip"
+	mkdir -p "$FC_HOME/downloads"
+	fetch "$CHROME_DIST/$CHROME_VERSION/linux64/chrome-linux64.zip" "$zip" "$CHROME_ZIP_SHA256"
+
+	step "Building the desktop image from the tools image ($VCPUS vCPUs, $MEM_MIB MiB)"
+	start_vm desktop "$TOOLS_IMAGE"
+	ok "booted the build VM in $BOOT_MS ms"
+	local log="$RUN/build.log" work=/var/tmp/gbot-desktop
+	ssh_vm "rm -rf $work && mkdir -p $work"
+	tar -C "$DESKTOP_DIR" -cf - . | ssh_vm "tar -xf - -C $work --no-same-owner"
+	ssh_vm "cat >$work/chrome-linux64.zip" <"$zip"
+	note "installing $DESKTOP_PACKAGES, Chrome and the desktop services (output in $log)"
+	# shellcheck disable=SC2086 # one argument per package
+	ssh_vm bash "$work/install.sh" "$SCREEN" $DESKTOP_PACKAGES >"$log" 2>&1 ||
+		die "building the desktop failed; the end of $log says why"
+	ok "installed $(grep -c '^Setting up ' "$log") packages, with dependencies"
+	ok "$(ssh_vm '/opt/chrome/chrome --version' | sed 's/ *$//') in /opt/chrome, for user agent"
+
+	local manifest="$RUN/manifest"
+	{
+		cat "$TOOLS_IMAGE.manifest"
+		printf '\ngbot desktop image, built %s by infra/firecracker/setup.sh desktop\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+		printf 'chrome: Chrome for Testing %s (sha256 %s), in /opt/chrome\n' "$CHROME_VERSION" "$CHROME_ZIP_SHA256"
+		printf 'screen: %s\n' "$SCREEN"
+		printf 'desktop packages:\n'
+		ssh_vm "dpkg-query -W -f='  \${Package} \${Version}\n' $DESKTOP_PACKAGES"
+	} >"$manifest"
+	ssh_vm 'cat >/etc/gbot-image' <"$manifest"
+	ssh_vm "rm -rf $work"
+	note "$(ssh_vm "df -h / | awk 'NR == 2 {print \$4}'") free on the guest's disk"
+
+	stop_vm 30 || die "the build VM did not shut down in 30 s, so its disk may be incomplete"
+	e2fsck -fn "$RUN/rootfs.ext4" >>"$log" 2>&1 || die "the built disk failed e2fsck; see $log"
+	ok "the build VM shut down and its disk is clean"
+
+	mv "$RUN/rootfs.ext4" "$DESKTOP_IMAGE"
+	cp "$manifest" "$DESKTOP_IMAGE.manifest"
+	printf '%s\n' "$stamp" >"$DESKTOP_IMAGE.stamp"
+	finish_vm
+	ln -sfn "images/$(basename "$DESKTOP_IMAGE")" "$FC_HOME/desktop.ext4"
+	ok "$DESKTOP_IMAGE (what is in it: $DESKTOP_IMAGE.manifest)"
+	note "Agents use it with firecrackerComputer({ image: \"desktop\", memMib: 2048 }). Next: '$0 smoke desktop'."
+}
+
+# The desktop part of 'smoke desktop': the desktop services, the screen, input, VNC, and Chrome, with a screenshot.
+smoke_desktop() {
+	local services="gbot-display gbot-wm gbot-panel gbot-vnc" shot="$FC_HOME/desktop-smoke.png"
+	# The services start at boot alongside SSH, so give them a few seconds.
+	# shellcheck disable=SC2086 # one argument per service
+	if ! ssh_vm 'bash -s' -- $services <<'GUEST'; then
+for _ in $(seq 1 100); do
+	down=""
+	for unit in "$@"; do systemctl is-active --quiet "$unit" || down="$down $unit"; done
+	[ -z "$down" ] && exit 0
+	sleep 0.1
+done
+echo "  not running:$down" >&2
+exit 1
+GUEST
+		ssh_vm "journalctl --no-pager -n 40 -u ${services// / -u }" >"$RUN/desktop.log" 2>&1 || true
+		die "the desktop services did not start; their journal is in $RUN/desktop.log"
+	fi
+	ok "desktop services running: $services"
+
+	local want got
+	# shellcheck disable=SC2016 # expanded in the guest
+	want=$(ssh_vm '. /etc/gbot/desktop.env && echo "$GBOT_SCREEN"')
+	got=$(ssh_vm "DISPLAY=:0 xdpyinfo | awk '/dimensions:/ {print \$2}'")
+	[ "$got" = "$want" ] || die "display :0 is $got, but /etc/gbot/desktop.env says $want"
+	ok "display :0 is $got"
+	got=$(ssh_vm 'DISPLAY=:0 xdotool mousemove 320 240 && DISPLAY=:0 xdotool getmouselocation')
+	[[ $got == "x:320 y:240 "* ]] || die "xdotool moved the pointer, but it reports: $got"
+	ok "xdotool moves the pointer"
+
+	local banner
+	# shellcheck disable=SC2016 # $0 is expanded by the inner bash
+	banner=$(timeout 5 bash -c 'exec 3<>"/dev/tcp/$0/5900" && head -c 12 <&3' "$GUEST_IP" 2>/dev/null || true)
+	if [[ $banner == RFB* ]]; then
+		ok "VNC answers on $GUEST_IP:5900 (${banner%$'\n'})"
+	else
+		die "nothing answered VNC on $GUEST_IP:5900"
+	fi
+
+	ssh_vm 'gbot-chrome https://example.com'
+	# shellcheck disable=SC2016 # expanded in the guest
+	ssh_vm 'for _ in $(seq 1 150); do DISPLAY=:0 xdotool search --onlyvisible --name "Chrome for Testing" >/dev/null 2>&1 && exit 0; sleep 0.2; done; exit 1' ||
+		die "Chrome opened no window in 30 s; see 'journalctl -u run-*' in the guest"
+	ok "Chrome opened a window as $(ssh_vm "ps -o user= -C chrome | sort -u | paste -sd,")"
+	# Give the page a moment to load and paint.
+	sleep 5
+	ssh_vm 'DISPLAY=:0 import -window root png:-' >"$shot"
+	if [ "$(head -c 4 "$shot" | tail -c 3)" != PNG ]; then die "the screenshot $shot is not a PNG"; fi
+	ok "screenshot saved: $shot ($(du -k "$shot" | cut -f1) KiB)"
+	note "guest memory in use with Chrome open: $(ssh_vm "free -m | awk '/^Mem:/ {print \$3}'") MiB of $MEM_MIB"
+}
+
+cmd_smoke() {
+	local which=${1:-} image
+	require_vm_host
+	case "$which" in
+	"") image=$(readlink -f "$FC_HOME/rootfs.ext4") ;;
+	desktop)
+		[ -e "$FC_HOME/desktop.ext4" ] || die "no desktop image in $FC_HOME; run '$0 desktop' first"
+		image=$(readlink -f "$FC_HOME/desktop.ext4")
+		MEM_MIB=${GBOT_FC_MEM_MIB:-2048}
+		;;
+	*) die "'smoke' takes no argument, or 'desktop'; not '$which'" ;;
+	esac
 	step "Booting a microVM ($VCPUS vCPUs, $MEM_MIB MiB, $GUEST_KERNEL, $(basename "$image" .ext4))"
 	start_vm smoke "$image"
 	ok "booted and answered SSH in $BOOT_MS ms"
@@ -584,6 +728,7 @@ cmd_smoke() {
 	else
 		note "warn  the guest could not reach https://github.com; check DNS ($DNS) and the host firewall"
 	fi
+	if [ "$which" = desktop ]; then smoke_desktop; fi
 
 	if stop_vm 10; then
 		ok "the microVM shut down"
@@ -609,7 +754,8 @@ install) cmd_install ;;
 network) cmd_network ;;
 network-down) cmd_network_down ;;
 tools) cmd_tools ;;
-smoke) cmd_smoke ;;
+desktop) cmd_desktop ;;
+smoke) cmd_smoke "${2:-}" ;;
 help | -h | --help) usage ;;
 _build-image)
 	shift

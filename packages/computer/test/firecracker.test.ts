@@ -1,10 +1,11 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	firecrackerComputer,
+	firecrackerHome,
 	firecrackerHostProblem,
 	firecrackerVm,
 	guestMac,
@@ -60,6 +61,31 @@ describe("firecracker host checks", () => {
 	it("refuses to boot without an install, before touching anything", async () => {
 		const vm = firecrackerVm({ home: empty, stateDir: join(empty, "state") });
 		await expect(vm.start()).rejects.toThrow(/setup\.sh install|needs Linux on x86_64/);
+	});
+
+	it("names the setup step that builds a missing desktop image", async () => {
+		const home = join(empty, "installed");
+		await mkdir(join(home, "keys"), { recursive: true });
+		for (const file of ["vmlinux", "rootfs.ext4", "keys/id_ed25519", "keys/known_hosts"]) {
+			await writeFile(join(home, file), "");
+		}
+		expect(await firecrackerHostProblem({ home, image: "desktop" })).toMatch(
+			/setup\.sh desktop|needs Linux on x86_64/,
+		);
+		expect(await firecrackerHostProblem({ home, image: join(empty, "no.ext4") })).toMatch(
+			/no\.ext4 does not exist|needs Linux on x86_64/,
+		);
+	});
+
+	it("refuses to boot a disk that was copied from another image", async () => {
+		const stateDir = join(empty, "desktop-state");
+		await mkdir(stateDir, { recursive: true });
+		await writeFile(join(stateDir, "disk.ext4"), "");
+		await writeFile(join(stateDir, "disk.image"), "rootfs\n");
+		const vm = firecrackerVm({ home: empty, stateDir, image: "desktop" });
+		await expect(vm.start()).rejects.toThrow(
+			`${join(stateDir, "disk.ext4")} was copied from the rootfs image, but gbot-vm asks for desktop.`,
+		);
 	});
 });
 
@@ -121,5 +147,44 @@ describe.runIf(process.env.GBOT_FC_TEST === "1")("firecrackerComputer on this ho
 		const text = await env.readTextFile("kept.txt", BACKGROUND_CONTEXT);
 		expect(text.ok && text.value).toBe("on the VM's disk");
 		await next.close();
+	}, 180_000);
+});
+
+/**
+ * Boots the desktop image, when `setup.sh desktop` has built it:
+ *   GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
+ */
+const desktopBuilt = await access(join(firecrackerHome(), "desktop.ext4")).then(
+	() => true,
+	() => false,
+);
+describe.runIf(process.env.GBOT_FC_TEST === "1" && desktopBuilt)("firecrackerComputer on the desktop image", () => {
+	let stateDir: string;
+	let computer: MicrovmComputer;
+
+	beforeAll(async () => {
+		stateDir = await mkdtemp(join(tmpdir(), "gbot-fc-desktop-"));
+		computer = firecrackerComputer({ stateDir, image: "desktop", memMib: 2048, idleTimeoutMs: 0 });
+	});
+	afterAll(async () => {
+		await computer?.close();
+		await rm(stateDir, { recursive: true, force: true });
+	});
+
+	it("boots with the screen up, run by the agent user", async () => {
+		const env = await computer(target("conv-desktop"));
+		let output = "";
+		const result = await env.exec(
+			"for i in $(seq 1 50); do systemctl is-active --quiet gbot-display && break; sleep 0.2; done; " +
+				"DISPLAY=:0 xdpyinfo | awk '/dimensions:/ {print $2}'; ps -o user= -C Xvfb; test -x /opt/chrome/chrome && echo chrome",
+			{
+				onOutput: (text) => {
+					output += text;
+				},
+			},
+			BACKGROUND_CONTEXT,
+		);
+		expect(result.ok && result.value.exitCode).toBe(0);
+		expect(output).toBe("1280x800\nagent\nchrome\n");
 	}, 180_000);
 });
