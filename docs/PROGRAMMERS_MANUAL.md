@@ -363,7 +363,7 @@ Options of `firecrackerComputer()`:
 | --- | --- | --- |
 | `stateDir` | required | The VM's disk, config, console log and pid file |
 | `home` | `GBOT_FC_HOME`, else `~/.local/share/gbot/firecracker` | Where `setup.sh install` put Firecracker, the kernel, the base image and the keys |
-| `vcpus`, `memMib` | 2, 1024 | Guest size |
+| `vcpus`, `memMib` | 2, 1024 | Guest size. Firecracker gives the guest memory only as it touches it, so on nucbox an idle 512 MiB VM used about 130 MiB of host memory |
 | `idleTimeoutMs` | 600 000 | Stop the VM after this long without requests; 0 never |
 | `tap`, `hostIp`, `guestIp` | `gbot-tap0`, `172.16.0.1`, `172.16.0.2` | Must match `setup.sh network` |
 | `bootTimeoutMs` | 60 000 | How long to wait for the guest to answer SSH |
