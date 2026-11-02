@@ -40,7 +40,8 @@ export async function launchChrome(executable: string): Promise<TestChrome> {
 		"--no-sandbox",
 		"about:blank",
 	];
-	const child: ChildProcess = spawn(executable, args, { stdio: ["ignore", "ignore", "pipe"] });
+	// Its own process group, so closing it stops Chrome's helper processes too.
+	const child: ChildProcess = spawn(executable, args, { stdio: ["ignore", "ignore", "pipe"], detached: true });
 	const endpoint = await new Promise<string>((resolve, reject) => {
 		let output = "";
 		const timer = setTimeout(() => reject(new Error(`Chrome did not start:\n${output}`)), 15_000);
@@ -60,13 +61,17 @@ export async function launchChrome(executable: string): Promise<TestChrome> {
 	return {
 		endpoint,
 		close: async () => {
-			if (child.exitCode === null) {
+			if (child.exitCode === null && child.pid !== undefined) {
 				const exited = new Promise((resolve) => child.once("exit", resolve));
-				child.kill("SIGTERM");
+				process.kill(-child.pid, "SIGTERM");
 				await exited;
 			}
-			// Chrome's helpers can still be writing to the profile for a moment after it exits.
-			rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+			try {
+				rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+			} catch {
+				// A helper Chrome started in a group of its own, such as crashpad, can still be writing to the profile.
+				// It is a temporary directory; leaving it behind is no failure of the code under test.
+			}
 		},
 	};
 }
