@@ -423,8 +423,12 @@ What the VM has, on top of the tools image:
   screen. For example: `DISPLAY=:0 xdotool mousemove 640 400 click 1` and `DISPLAY=:0 import -window root shot.png`.
 - **VNC:** x11vnc serves the screen on port 5900 of the guest's address, with no password. Only the host reaches that
   address, over the tap device. [`gbot view`](#watching-the-agents-screen) connects there and shows it in a browser.
+- **Chrome's DevTools:** `gbot-chrome` starts Chrome with its DevTools on `127.0.0.1:9222` in the guest, and
+  `gbot-cdp.socket` passes port 9223 of the guest's address through to them, for
+  [browser use](#browser-use). Like VNC, only the host reaches it. Whoever reaches it controls Chrome, so never forward it
+  further.
 - **Startup:** systemd starts all of this at boot, as `gbot-display`, `gbot-wm`, `gbot-panel` and `gbot-vnc`, in about
-  a second. `systemctl status gbot-display` and `journalctl -u gbot-display` show how they are doing.
+  a second, and listens on 9223 with `gbot-cdp.socket`. `systemctl status gbot-display` and `journalctl -u gbot-display` show how they are doing.
 
 Memory: on nucbox, with Chrome open on example.com, the guest used about 470 MiB and the Firecracker process held about
 870 MiB of host memory, the guest's page cache included. Firecracker gives the guest host memory only as it touches it,
@@ -483,19 +487,28 @@ and Claude Opus 5.5 on the desktop image with `GBOT_FC=1` and `ANTHROPIC_API_KEY
 
 `browserUse()` gives Claude its browser use tools. Claude reads a page as an accessibility tree in which each element
 has a reference such as `ref_3`, clicks and fills in forms by reference or by coordinates, and opens, switches and
-closes tabs. The tools work a `Browser`; `cdpBrowser()` works Chrome through the DevTools Protocol:
+closes tabs. The tools work a `Browser`. `desktopBrowser()` is the Chrome on the agent's desktop image:
 
 ```typescript
-import { browserUse, cdpBrowser } from "@gbot/computer";
+import { browserUse, desktopBrowser, firecrackerComputer } from "@gbot/computer";
 
-const chrome = cdpBrowser({ endpoint: "http://127.0.0.1:9222" });
+const computer = firecrackerComputer({ stateDir: "/var/lib/gbot/browser-vm", image: "desktop", memMib: 2048 });
 const agent = defineAgent({
 	name: "researcher",
 	model: { provider: "anthropic", modelId: "claude-opus-5-5" },
 	instructions: "You have a web browser. Use the browser tools to read pages and work them.",
-	extensions: [browserUse({ browser: () => chrome })],
+	extensions: [browserUse({ browser: desktopBrowser() })],
 });
+const host = await AgentHost.open({ agent, storage, models, env: computer });
 ```
+
+`desktopBrowser()` connects to the DevTools the desktop image serves on the VM's port 9223. When Chrome isn't running,
+it opens it with `gbot-chrome` in the agent's computer, which boots the VM first if needed. So the agent browses in the
+same Chrome that computer use and [`gbot view`](#watching-the-agents-screen) see, and an agent can have both toolsets.
+Each action also makes a small request to the agent's computer, so a VM that only browses isn't stopped as idle, and
+one that was stopped boots again.
+Its options are `cdpBrowser()`'s, below, plus `address` (default `172.16.0.2`; pass your `guestIp` if you changed it),
+`port` (default 9223) and `startTimeoutMs` (default 30 s).
 
 How it works:
 
@@ -524,7 +537,7 @@ How it works:
   `read_page`, `find`, `get_page_text`, `list_tabs`, `read_console` and `read_network`) run again; the others answer
   `interrupted`, so a click never happens twice.
 
-`cdpBrowser(options)` takes:
+`cdpBrowser(options)` works any Chrome through the DevTools Protocol; `desktopBrowser()` is built on it. It takes:
 
 - `endpoint`: Chrome's DevTools, as `http://host:port` (Chrome's `--remote-debugging-port`), a `ws://` URL, or a function
   that returns one and may start Chrome first. It connects on first use and again after the connection drops. Tab IDs
@@ -541,15 +554,16 @@ headless Chrome. It accepts `alert` and `beforeunload` dialogs, dismisses the ot
 since it holds the tab IDs and references it handed out.
 
 A Chrome's DevTools port gives full control of that Chrome, cookies included. Keep it on `127.0.0.1` or a private
-address, and give the agent a profile without your sign-ins. **Planned:** Chrome on the desktop image with its DevTools
-reachable from the host, so the agent browses inside its VM and [`gbot view`](#watching-the-agents-screen) shows it.
+address, and give the agent a profile without your sign-ins. The desktop image's Chrome has a fresh profile of its own,
+and the VM holds no credentials.
 
 `fakeBrowser({ pages })` serves a few pages from memory, for tests and offline examples. Each page has a `title`,
 `text`, `links`, `fields` and `buttons`; a button opens a URL in which `{Label}` stands for that field's value. It lays
 the elements out in a column, so clicks by coordinate land too, and records each action in `actions`.
 
 Example: [browser-use](../examples/browser-use/src/main.ts). It runs a scripted model on `fakeBrowser()` offline, and
-Claude Opus 5.5 on a Chrome you start with `GBOT_CDP` and `ANTHROPIC_API_KEY`.
+Claude Opus 5.5 with `ANTHROPIC_API_KEY`: on the desktop image with `GBOT_FC=1`, or on a Chrome you started with
+`GBOT_CDP`.
 
 ### Watching the agent's screen
 
@@ -625,7 +639,7 @@ Each step is also a command of its own, and every command is safe to run again:
 | `tools` | Builds the tools image that agents' VMs start from. It boots the guest image once, installs developer tools and Node.js inside it with `apt-get`, shuts it down cleanly and checks the disk with `e2fsck`. Takes a few minutes, then is a no-op until its inputs change | KVM, `network`, internet |
 | `desktop` | Builds the desktop image from the tools image, the same way: Xvfb, Openbox, Tint2, xterm, xdotool, ImageMagick, x11vnc, fonts and Chrome for Testing, an `agent` user, and the services that start the desktop at boot. Not part of `all` | KVM, `network`, internet, `tools` |
 | `smoke` | Boots a microVM on a copy of the disk and runs a command in it over SSH. Prints the guest's kernel, OS, vCPUs, memory, disk and developer tools, checks that the guest reaches `https://github.com`, then shuts it down | KVM, `network` |
-| `smoke desktop` | The same on the desktop image, with 2 GiB of memory. Also checks the desktop services, the screen size, `xdotool` and VNC, opens `https://example.com` in Chrome and saves a screenshot to `desktop-smoke.png` | KVM, `network`, `desktop` |
+| `smoke desktop` | The same on the desktop image, with 2 GiB of memory. Also checks the desktop services, the screen size, `xdotool` and VNC, opens `https://example.com` in Chrome, reaches Chrome's DevTools on port 9223, and saves a screenshot to `desktop-smoke.png` | KVM, `network`, `desktop` |
 
 The tap device and the iptables rules are lost on reboot. Run `infra/firecracker/setup.sh network` again after the host
 restarts.
@@ -788,6 +802,7 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `fakeVncServer` | `(desktop, { host?, port?, name? }?) => Promise<FakeVncServer>` | Serves a `FakeDesktop` over VNC (RFB 3.8, no password); records viewers' `inputs` |
 | `browserUse` | `({ browser, name?, enable?, omit? }) => Extension` | Claude's browser use tools; see [Browser use](#browser-use) |
 | `Browser` | `{ run(call, context) => Promise<BrowserResult> }` | What the tools work. `BrowserCall` is `{ member, input }`; `BrowserResult` is `{ text?, image?, state? }` |
+| `desktopBrowser` | `({ address?, port?, startTimeoutMs?, allowHosts?, loadTimeoutMs? }?) => browser` | The desktop image's Chrome; opens it when needed. Pass it as `browserUse({ browser })` |
 | `cdpBrowser` | `({ endpoint, allowHosts?, loadTimeoutMs? }) => CdpBrowser` | Chrome through the DevTools Protocol; `close()` disconnects and leaves Chrome running |
 | `fakeBrowser` | `({ pages?, width?, height? }?) => FakeBrowser` | Pages from memory; records `actions`; `fields()` shows typed values; `failNext(message)` |
 | `devtoolsEndpoint` | `(url, timeoutMs?) => Promise<string>` | Chrome's DevTools WebSocket URL from its `http://host:port` |
@@ -805,7 +820,7 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 
 | Feature | Milestone |
 | --- | --- |
-| Browser use with Chrome inside the desktop VM, snapshot on idle | 3 |
+| Snapshot on idle | 3 |
 | HTTP API, router, then email (SendGrid) and Telegram (webhooks) channels; cron routines | 4 |
 | Layered memory, compaction while the cache is warm, approval gates, NeMo Gym rollout export | 5 |
 | Postgres storage, helpers, shell-command auto-review, telemetry | 6 |

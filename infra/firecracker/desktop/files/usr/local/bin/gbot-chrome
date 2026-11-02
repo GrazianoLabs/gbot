@@ -2,6 +2,8 @@
 # Opens Chrome for Testing on the desktop as the agent user: gbot-chrome [URL...]
 # Run as root, as the agent's bash tool is, it starts Chrome as a systemd service of its own and returns at once, so
 # Chrome outlives the command. If Chrome is already open, the URLs open in new tabs there.
+# Chrome's DevTools listen on 127.0.0.1:9222 in the guest; gbot-cdp.socket makes them reachable from the host on port
+# 9223, for browser use. Chrome for Testing allows this only with a profile of its own, which it has.
 set -eu
 if [ "$(id -u)" -eq 0 ]; then
 	exec systemd-run --quiet --collect --uid=agent --gid=agent --property=WorkingDirectory=~ \
@@ -9,4 +11,4 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 export DISPLAY="${DISPLAY:-:0}"
 exec /opt/chrome/chrome --user-data-dir="$HOME/.config/gbot-chrome" --no-first-run --no-default-browser-check \
-	--password-store=basic --disable-features=Translate --start-maximized "$@"
+	--password-store=basic --disable-features=Translate --start-maximized --remote-debugging-port=9222 "$@"

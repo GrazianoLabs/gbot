@@ -25,6 +25,7 @@ export {
 	type Point,
 	type ScrollDirection,
 } from "./computer-use.ts";
+export { type DesktopBrowserOptions, desktopBrowser } from "./desktop-browser.ts";
 export { type FakeBrowser, type FakeBrowserOptions, type FakePage, fakeBrowser } from "./fake-browser.ts";
 export { encodePng, type FakeDesktop, type FakeDesktopOptions, fakeDesktop } from "./fake-desktop.ts";
 export { type FakeVncServer, type FakeVncServerOptions, fakeVncServer } from "./fake-vnc.ts";

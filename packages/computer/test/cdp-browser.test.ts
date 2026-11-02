@@ -1,11 +1,13 @@
 // cdpBrowser against a real headless Chrome. Skipped when no Chrome is found (set GBOT_TEST_CHROME to point at one).
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { type BrowserResult, type CdpBrowser, cdpBrowser, checkUrl } from "../src/index.ts";
+import { type BrowserResult, type CdpBrowser, cdpBrowser, checkUrl, desktopBrowser } from "../src/index.ts";
 import { findChrome, launchChrome, type TestChrome } from "./fixtures/chrome.ts";
 
 const executable = findChrome();
@@ -280,6 +282,55 @@ describe.skipIf(executable === undefined)("cdpBrowser with Chrome", () => {
 				other.close();
 			}
 		}
+	});
+
+	it("opens the desktop's Chrome through the agent's computer when it isn't running", async () => {
+		const free = createServer();
+		await new Promise<void>((resolve) => free.listen(0, "127.0.0.1", resolve));
+		const devtools = (free.address() as AddressInfo).port;
+		await new Promise((resolve) => free.close(resolve));
+
+		const commands: unknown[] = [];
+		let launched: TestChrome | undefined;
+		let touched = 0;
+		const env = {
+			exec: async (command: unknown) => {
+				commands.push(command);
+				launched = await launchChrome(executable as string, devtools);
+				return { ok: true, value: { exitCode: 0 } };
+			},
+			fileInfo: async () => {
+				touched++;
+				return { ok: true, value: {} };
+			},
+		} as unknown as ExecutionEnv;
+		const desktop = await desktopBrowser({ address: "127.0.0.1", port: devtools })(
+			{ env } as never,
+			BACKGROUND_CONTEXT,
+		);
+		try {
+			const opened = await desktop.run({ member: "navigate", input: { url: `${base}/two` } }, BACKGROUND_CONTEXT);
+			expect(opened.text).toBe(`Navigated to ${base}/two.`);
+			await desktop.run({ member: "list_tabs", input: {} }, BACKGROUND_CONTEXT);
+			expect(commands).toEqual([["gbot-chrome", "about:blank"]]);
+			// Each action counted as activity on the agent's computer, so its VM isn't stopped as idle.
+			expect(touched).toBe(2);
+		} finally {
+			(desktop as CdpBrowser).close();
+			await launched?.close();
+		}
+
+		const nothing = {
+			exec: async () => ({ ok: true, value: { exitCode: 0 } }),
+			fileInfo: async () => ({ ok: true, value: {} }),
+		} as unknown as ExecutionEnv;
+		const missing = await desktopBrowser({ address: "127.0.0.1", port: devtools, startTimeoutMs: 500 })(
+			{ env: nothing } as never,
+			BACKGROUND_CONTEXT,
+		);
+		await expect(missing.run({ member: "list_tabs", input: {} }, BACKGROUND_CONTEXT)).rejects.toThrow(
+			/did not answer at http:\/\/127\.0\.0\.1:\d+ within 0\.5 s/,
+		);
 	});
 
 	it("keeps navigate to the allowed hosts, after redirects too", async () => {

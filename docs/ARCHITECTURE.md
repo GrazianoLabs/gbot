@@ -126,8 +126,12 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
      survive reconnects, and an allowlist for `navigate`. The members share names with computer use, so gbot registers
      them as `browser_<member>`; `withClientToolsets()` strips the prefix in `onPayload`, puts it back on Claude's calls
      in pi-ai's `onProviderStreamEvent` hook, and adds each result's `browser_state` block, kept in the tool result's
-     `details`. *(this PR)*
-   - Next: DevTools from the desktop image to the host, a live run, then snapshot on idle and restore.
+     `details`. *(#10)*
+   - Browser use in the VM: the desktop image starts Chrome with DevTools on the guest's 127.0.0.1:9222, and
+     `gbot-cdp.socket` (systemd-socket-proxyd) passes the guest's port 9223 to it, since Chrome binds DevTools only
+     to loopback. `desktopBrowser()` connects there and opens Chrome with `gbot-chrome` when it isn't running, so
+     computer use, browser use and the live view share one Chrome. *(this PR)*
+   - Next: snapshot on idle and restore.
 4. **Server and channels:** Hono API, router feeding submissions, HTTP and WebSocket, then email and Telegram; cron
    routines as sleeping tasks.
 5. **Memory and context:** layered memory, compaction while warm, file offload, approval gates, NeMo Gym rollout
