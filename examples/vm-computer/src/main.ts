@@ -5,7 +5,7 @@
 // With GBOT_FC=1 on a host prepared by infra/firecracker/setup.sh, the machine is a Firecracker microVM. Otherwise it is
 // testVm(): the same daemon and environment on this machine, with no isolation, so the example runs anywhere.
 // GBOT_FC_IMAGE=desktop boots the image that `setup.sh desktop` builds, with a screen and Chrome, instead of the tools
-// image.
+// image. GBOT_FC_JAILER=1 runs Firecracker under its jailer, once `setup.sh jailer` has set that up.
 // Uses Anthropic when ANTHROPIC_API_KEY is set, otherwise a faux model scripted to write a file and run a command.
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -25,12 +25,14 @@ const log = (text: string) => process.stdout.write(`[computer] ${text}`);
 let computer: ReturnType<typeof microvmComputer>;
 if (process.env.GBOT_FC === "1") {
 	const image = process.env.GBOT_FC_IMAGE ?? "rootfs";
-	const problem = await firecrackerHostProblem({ image });
+	// In a chroot and namespaces of its own, as this user, with its memory capped.
+	const jailer = process.env.GBOT_FC_JAILER === "1";
+	const problem = await firecrackerHostProblem({ image, jailer });
 	if (problem !== undefined) throw new Error(`GBOT_FC=1, but ${problem}`);
 	// Chrome needs more memory than a shell. The guest takes host memory only as it touches it.
 	const memMib = image === "desktop" ? 2048 : 512;
-	computer = firecrackerComputer({ stateDir: join(data, "vm"), image, memMib, onLog: log });
-	console.log(`machine: Firecracker microVM, ${image} image`);
+	computer = firecrackerComputer({ stateDir: join(data, "vm"), image, memMib, jailer, onLog: log });
+	console.log(`machine: Firecracker microVM, ${image} image${jailer ? ", jailed" : ""}`);
 } else {
 	computer = microvmComputer(testVm({ root: join(data, "machine") }), { onLog: log });
 	console.log("machine: testVm (no Firecracker; set GBOT_FC=1 on a prepared host)");

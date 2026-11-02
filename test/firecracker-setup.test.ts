@@ -60,6 +60,8 @@ describe.skipIf(process.platform !== "linux")("infra/firecracker/setup.sh", () =
 		expect(out).toMatch(/^ {2}tools {9}build the tools image/m);
 		expect(out).toMatch(/^ {2}desktop {7}build the desktop image/m);
 		expect(out).toMatch(/^ {2}smoke desktop /m);
+		expect(out).toMatch(/^ {2}jailer {8}let .+ run microVMs under Firecracker's jailer/m);
+		expect(out).toMatch(/^ {2}jailer-down {3}undo what 'jailer' did/m);
 		expect((await setup(["no-such-command"])).code).toBe(2);
 	});
 
@@ -70,11 +72,14 @@ describe.skipIf(process.platform !== "linux")("infra/firecracker/setup.sh", () =
 		expect(out).toContain("Fix the failures above");
 	});
 
-	it.each(["smoke", "smoke desktop", "tools", "desktop"])("%s refuses to run before install", async (command) => {
-		const { code, out } = await setup(command.split(" "));
-		expect(code).toBe(1);
-		expect(out).toContain(`run '${script} install' first`);
-	});
+	it.each(["smoke", "smoke desktop", "tools", "desktop", "jailer"])(
+		"%s refuses to run before install",
+		async (command) => {
+			const { code, out } = await setup(command.split(" "));
+			expect(code).toBe(1);
+			expect(out).toContain(`run '${script} install' first`);
+		},
+	);
 
 	it("network rejects host and guest addresses outside one /30 before changing anything", async () => {
 		const { code, out } = await setup(["network"], { GBOT_FC_GUEST_IP: "172.16.0.9" });

@@ -374,6 +374,9 @@ How it behaves:
   make, Node.js 22 with npm, pip and venv, ripgrep and jq. The guest reaches the internet through NAT, so the agent can
   `apt-get install` or `npm install` more as it needs. `image: "desktop"` adds a screen and Chrome; see
   [The desktop image](#the-desktop-image).
+- **Jailer:** with `jailer: true`, Firecracker runs under its jailer, in a chroot and namespaces of its own with its
+  memory capped, once `setup.sh jailer` has set that up. See
+  [Running Firecracker under its jailer](#running-firecracker-under-its-jailer).
 - **Logs:** `onLog` receives boots, saves, restores, adoptions and shutdowns, and why a snapshot was not used. The
   guest's serial console goes to `stateDir/console.log`.
 
@@ -394,11 +397,12 @@ Options of `firecrackerComputer()`:
 | `idle` | `"snapshot"` | What to do when idle and at `close()`: `"snapshot"` saves the VM, memory included; `"stop"` shuts it down |
 | `tap`, `hostIp`, `guestIp` | `gbot-tap0`, `172.16.0.1`, `172.16.0.2` | Must match `setup.sh network` |
 | `bootTimeoutMs` | 60 000 | How long to wait for the guest to answer SSH |
+| `jailer` | false | Run Firecracker under its jailer, through the `gbot-jail` helper that `setup.sh jailer` installs |
 | `name`, `onLog` | `gbot-vm`, none | The name used in logs; the log callback |
 
-`firecrackerHostProblem({ image })` returns why this host cannot boot the VM right now, such as no install, no desktop
-image, no `/dev/kvm`, or no tap device, with the `setup.sh` step that fixes it. It returns `undefined` when the host is
-ready.
+`firecrackerHostProblem({ image, jailer })` returns why this host cannot boot the VM right now, such as no install, no
+desktop image, no `/dev/kvm`, no tap device, or, with `jailer`, no `gbot-jail` that sudo runs without a password, with
+the `setup.sh` step that fixes it. It returns `undefined` when the host is ready.
 
 `firecrackerComputer()` is `microvmComputer(firecrackerVm(options), options)`. `microvmComputer()` accepts any
 `MicroVm`, which is an object with `start()`, `stop()`, an optional `suspend()`, a `name` and a `workspace` directory. A
@@ -407,15 +411,15 @@ machine with no isolation, so tests and examples run where there is no KVM. Its 
 `failNextSuspend()` and `failNextRestore()` make the next save or restore fail, to test the fallbacks.
 Example: [vm-computer](../examples/vm-computer/src/main.ts), which saves the machine between two questions and restores
 it at the next tool call. It uses Firecracker with `GBOT_FC=1` on a prepared host and `testVm()` everywhere else. Add
-`GBOT_FC_IMAGE=desktop` to boot the desktop image.
+`GBOT_FC_IMAGE=desktop` to boot the desktop image, and `GBOT_FC_JAILER=1` to run it under the jailer.
 
 ### Snapshot on idle
 
 To save the VM, the computer:
 
 1. Runs `sync` in the guest, so the disk holds everything the guest has written.
-2. Pauses the VM and has Firecracker write a full snapshot to `stateDir/snapshot`: `vm.state` with the devices, and
-   `memory`, which is as large as `memMib`.
+2. Pauses the VM and has Firecracker write a full snapshot to `stateDir/snapshot` (`stateDir/jail/snapshot` under the
+   jailer): `vm.state` with the devices, and `memory`, which is as large as `memMib`.
 3. Flushes the memory file to disk and drops it from the host's page cache, so the host doesn't keep it in memory
    until the next restore.
 4. Writes `snapshot.json` last, recording Firecracker's version, the kernel's SHA-256 and the machine's configuration,
@@ -431,20 +435,70 @@ resumes from the moment it was saved, and deploys pi-env's daemon as after a boo
   VM, resumes it if it was paused, and deletes the snapshot.
 - **Cold boot as the fallback:** the snapshot is deleted and the VM boots from its disk, as after an idle stop, when
   `snapshot.json` is missing (gbot died while saving); when Firecracker, the kernel, `image`, `vcpus`, `memMib`, the
-  tap device or the addresses changed; when `stateDir` moved, because the snapshot records the disk by its path; when
-  the load fails; or when the guest does not answer SSH within `bootTimeoutMs`. The guest ran `sync`, so its disk is
-  sound. `onLog` says why.
+  tap device, the addresses or `jailer` changed; when `stateDir` moved, because the snapshot records the disk by its
+  path; when the load fails; or when the guest does not answer SSH within `bootTimeoutMs`. The guest ran `sync`, so its
+  disk is sound. `onLog` says why.
 - **Disk space:** saving needs `memMib` plus 1 GiB free on `stateDir`'s file system. With less, the computer stops the
   VM instead and logs why. The memory file is always `memMib` in size, however much of it the guest uses.
-- **Host memory:** the memory file is written through the host's page cache. On a host whose memory is nearly full,
-  that briefly pushes other programs' idle memory out to swap. On nucbox, with about 9 GiB available, one save of a
-  2 GiB desktop VM moved between 0.25 and 0.9 GiB to swap. Give the host headroom, or use `idle: "stop"` there.
+- **Host memory:** Firecracker writes the memory file through the host's page cache, which step 3 empties again. Before
+  that step existed, one save of a 2 GiB desktop VM on nucbox, with about 9 GiB available, moved between 0.25 and
+  0.9 GiB of other programs' memory to swap; with it, swap did not grow. Saving a 2 GiB VM takes about 2.3 s on nucbox,
+  0.8 s of that for the flush. Under the jailer, the cache counts against the VM's own memory cap, so the save cannot
+  crowd out other programs even before step 3.
 - **Secrets:** the memory file holds everything in the guest's RAM, such as Chrome's cookies and anything the agent
   typed. The files are mode 0600 in a 0700 directory. Keep `stateDir` where only gbot's user can read it, and treat a
   copy of it taken while the VM is saved as holding those secrets.
 - **Network connections:** the guest's connections are saved with it. An idle one carries on after a restore, as
   `desktopBrowser()`'s connection to Chrome does; one the other end gave up on while the VM was saved is closed, and
   programs reconnect as they would after a network outage.
+
+### Running Firecracker under its jailer
+
+Firecracker is the only thing between the agent and the host: a guest that broke out of the VM would run as
+Firecracker's process. Without the jailer, that is your user, with your files, such as `~/.env`, and your other
+processes. With `jailer: true`, Firecracker runs under
+[its jailer](https://github.com/firecracker-microvm/firecracker/blob/v1.17.0/docs/jailer.md), and a breakout finds:
+
+- **A chroot** that holds the jail's own copy of Firecracker, the devices it needs (`/dev/kvm`, `/dev/net/tun` and
+  `/dev/urandom`) and one directory of yours, `stateDir/jail`, at `/vm`. That directory holds a
+  hard link to the VM's disk, a copy of the kernel, `vm.json` and the snapshot. The pid file and the console log stay
+  outside it, in `stateDir`.
+- **New mount and PID namespaces:** it sees no host mounts and no other processes. Firecracker is process 1 there.
+- **A memory cap:** the cgroup `/sys/fs/cgroup/gbot/<id>` limits it to `memMib` plus 256 MiB, page cache included, so
+  a VM cannot take memory from the host's other programs.
+- **Your user, still:** it runs as the user that runs gbot, so that gbot can reach its API socket, read its snapshot
+  and stop it, and with no supplementary groups. Its own seccomp filters apply as always. The guest's network is the
+  same tap device, in the host's network namespace.
+
+```typescript
+const computer = firecrackerComputer({ stateDir: "/var/lib/gbot/builder-vm", memMib: 1024, jailer: true });
+```
+
+The jailer must start as root. `infra/firecracker/setup.sh jailer`, which you run once and again after `install`
+updates Firecracker, uses sudo to install:
+
+| Path | What it is |
+| --- | --- |
+| `/usr/local/sbin/gbot-jail` | The helper, from `infra/firecracker/gbot-jail`. gbot runs it as `sudo -n gbot-jail start <id> <stateDir/jail> <memMib> boot\|restore` |
+| `/etc/sudoers.d/gbot-jail` | Lets your user run that helper, and nothing else, as root without a password |
+| `/usr/local/lib/gbot-jail/` | Root-owned copies of `bin/firecracker` and `bin/jailer` |
+| `/srv/gbot/firecracker/<id>/root` | Each machine's jail, made fresh at each start. Its API socket is `run/firecracker.socket` there |
+
+The helper is the only code that runs as root, so it accepts no paths to programs and no options for the jailer or
+Firecracker. It checks that the ID is a gbot machine's (`gbot-` and 12 hex digits, from a hash of `stateDir`), that the
+directory belongs to the user who called sudo, and that the memory size is a number. It always runs the copied
+Firecracker as that user, never as root, and mounts the directory, `nosuid` and `nodev`, in a mount namespace of the
+machine's own, so the mount never appears on the host. `sudo gbot-jail check` checks the host and prints the jailed
+Firecracker's version, which `firecrackerHostProblem({ jailer: true })` compares with `bin/firecracker`'s.
+`setup.sh jailer-down` removes everything `jailer` installed.
+
+Notes:
+
+- The host needs cgroup v2, which Ubuntu has had since 21.10.
+- A machine can switch between `jailer: true` and `false` and keep its disk. A snapshot made one way is deleted, and
+  the VM boots cold, the other way.
+- Each start logs to the system journal, as every sudo call does.
+- The jails stay in `/srv/gbot` after their VMs stop, and the next start of the same machine replaces its jail.
 
 ### The desktop image
 
@@ -686,6 +740,8 @@ Each step is also a command of its own, and every command is safe to run again:
 | `install` | Downloads Firecracker, the jailer, a guest kernel and a guest root filesystem, and checks each one's SHA-256. Generates an SSH key and builds the guest disk image | Internet; `fakeroot`, or else `sudo` |
 | `network` | Creates tap device `gbot-tap0` owned by you with `172.16.0.1/30`. Turns on IPv4 forwarding and adds three iptables rules, tagged `gbot`, that NAT the guest to the internet | `sudo` |
 | `network-down` | Removes the tap device and the rules. Turns forwarding off again if it was off before | `sudo` |
+| `jailer` | Sets up [the jailer](#running-firecracker-under-its-jailer) for `firecrackerComputer({ jailer: true })`: the `gbot-jail` helper, root-owned copies of Firecracker and the jailer, `/srv/gbot`, and a sudoers rule for that helper alone. Not part of `all` | `sudo`, cgroup v2, `install` |
+| `jailer-down` | Removes what `jailer` installed, and the jails' cgroups, once no jailed VM runs | `sudo` |
 | `tools` | Builds the tools image that agents' VMs start from. It boots the guest image once, installs developer tools and Node.js inside it with `apt-get`, shuts it down cleanly and checks the disk with `e2fsck`. Takes a few minutes, then is a no-op until its inputs change | KVM, `network`, internet |
 | `desktop` | Builds the desktop image from the tools image, the same way: Xvfb, Openbox, Tint2, xterm, xdotool, ImageMagick, x11vnc, fonts and Chrome for Testing, an `agent` user, and the services that start the desktop at boot. Not part of `all` | KVM, `network`, internet, `tools` |
 | `smoke` | Boots a microVM on a copy of the disk and runs a command in it over SSH. Prints the guest's kernel, OS, vCPUs, memory, disk and developer tools, checks that the guest reaches `https://github.com`, then shuts it down | KVM, `network` |
@@ -748,8 +804,8 @@ The `help` command lists the environment variables that change these defaults: t
 addresses, NAT interface, disk size, nameservers, the tools and desktop images' packages, the screen size, and the
 smoke and build VMs' vCPUs and memory.
 
-The smoke test and `firecrackerComputer()` run Firecracker as your user, without the jailer, which needs root.
-Running the agent's VM under the jailer is [planned](#14-planned-features) for milestone 6.
+The smoke test and the image builds run Firecracker as your user, without the jailer. So does `firecrackerComputer()`
+unless you pass `jailer: true`; see [Running Firecracker under its jailer](#running-firecracker-under-its-jailer).
 
 ## 11. Testing agents
 
@@ -839,7 +895,7 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | --- | --- | --- |
 | `localComputer` | `({ root }) => (target) => Promise<NodeExecutionEnv>` | One directory per conversation; no isolation |
 | `firecrackerComputer` | `(options) => MicrovmComputer` | The agent's Firecracker microVM; see section 10 |
-| `firecrackerHostProblem` | `({ home?, tap?, image? }?) => Promise<string \| undefined>` | Why this host cannot boot the VM, or `undefined` |
+| `firecrackerHostProblem` | `({ home?, tap?, image?, jailer? }?) => Promise<string \| undefined>` | Why this host cannot boot the VM, or `undefined` |
 | `firecrackerVm` | `(options) => MicroVm` | The Firecracker machine on its own |
 | `microvmComputer` | `(vm, { idleTimeoutMs?, idle?, onLog? }?) => MicrovmComputer` | Boot on first use, save or stop when idle, one directory per conversation |
 | `MicrovmComputer` | `(target) => Promise<RemoteExecutionEnv>` plus `start()`, `suspend()`, `stop()`, `close()`, `running`, `suspended`, `vm` | Pass it as `AgentHost.open({ env })` |
@@ -872,5 +928,5 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 | --- | --- |
 | HTTP API, router, then email (SendGrid) and Telegram (webhooks) channels; cron routines | 4 |
 | Layered memory, compaction while the cache is warm, approval gates, NeMo Gym rollout export | 5 |
-| Postgres storage, helpers, shell-command auto-review, telemetry, Firecracker under its jailer | 6 |
+| Postgres storage, helpers, shell-command auto-review, telemetry | 6 |
 | Eval runner, graders, simulated world | 7 |

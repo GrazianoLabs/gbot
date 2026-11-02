@@ -1,9 +1,11 @@
-import { execFile, spawn } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import {
 	access,
 	chmod,
+	copyFile,
+	link,
 	mkdir,
 	open,
 	readFile,
@@ -17,7 +19,7 @@ import {
 } from "node:fs/promises";
 import { request } from "node:http";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import {
 	deployDaemon,
@@ -62,8 +64,27 @@ export interface FirecrackerVmOptions {
 	readonly memMib?: number;
 	/** How long to wait for the guest to answer SSH; default 60 s. */
 	readonly bootTimeoutMs?: number;
+	/**
+	 * Run Firecracker under its jailer, through the `gbot-jail` helper that `infra/firecracker/setup.sh jailer`
+	 * installs. Firecracker then runs as this user in a chroot that holds only `stateDir/jail`, in new mount and PID
+	 * namespaces, with its memory capped at `memMib` plus 256 MiB. Default false. A snapshot made one way is not
+	 * restored the other way.
+	 */
+	readonly jailer?: boolean;
 	readonly onLog?: (text: string) => void;
 }
+
+/** What `infra/firecracker/setup.sh jailer` installs. */
+const JAIL = {
+	/** The only command its user may run as root, with `sudo -n`. */
+	helper: "/usr/local/sbin/gbot-jail",
+	/** The Firecracker that runs jailed, a root-owned copy of `<home>/bin/firecracker`. */
+	firecracker: "/usr/local/lib/gbot-jail/firecracker",
+	/** One jail per machine: `<jails>/<id>/root`. */
+	jails: "/srv/gbot/firecracker",
+	/** Where the jailed Firecracker sees `stateDir/jail`. */
+	vm: "/vm",
+} as const;
 
 /** The install directory `setup.sh` uses: `GBOT_FC_HOME`, else `~/.local/share/gbot/firecracker`. */
 export function firecrackerHome(): string {
@@ -73,11 +94,12 @@ export function firecrackerHome(): string {
 
 /**
  * Why this host cannot boot the microVM right now, or `undefined` when it can: Firecracker installed, the image built,
- * `/dev/kvm` usable, and the tap device present and owned by this user. Each reason names the `setup.sh` step that
+ * `/dev/kvm` usable, and the tap device present and owned by this user. With `jailer`, also that sudo runs `gbot-jail`
+ * without a password and that it jails the same Firecracker as `home`. Each reason names the `setup.sh` step that
  * fixes it.
  */
 export async function firecrackerHostProblem(
-	options: Pick<FirecrackerVmOptions, "home" | "tap" | "image"> = {},
+	options: Pick<FirecrackerVmOptions, "home" | "tap" | "image" | "jailer"> = {},
 ): Promise<string | undefined> {
 	if (process.platform !== "linux" || process.arch !== "x64") {
 		return `Firecracker needs Linux on x86_64; this is ${process.platform} on ${process.arch}`;
@@ -101,10 +123,16 @@ export async function firecrackerHostProblem(
 	} catch {
 		return `Firecracker is not installed in ${home}; run infra/firecracker/setup.sh install`;
 	}
-	try {
-		await access("/dev/kvm", constants.R_OK | constants.W_OK);
-	} catch {
-		return "this user cannot open /dev/kvm read-write; run infra/firecracker/setup.sh check";
+	if (options.jailer) {
+		const problem = await jailerProblem(files.firecracker);
+		if (problem !== undefined) return problem;
+	} else {
+		// A jailed Firecracker opens a /dev/kvm of its own in the jail.
+		try {
+			await access("/dev/kvm", constants.R_OK | constants.W_OK);
+		} catch {
+			return "this user cannot open /dev/kvm read-write; run infra/firecracker/setup.sh check";
+		}
 	}
 	const tap = options.tap ?? "gbot-tap0";
 	const owner = await readFile(`/sys/class/net/${tap}/owner`, "utf8").catch(() => "");
@@ -112,6 +140,39 @@ export async function firecrackerHostProblem(
 		return `tap device ${tap} is missing or not owned by this user; run infra/firecracker/setup.sh network`;
 	}
 	return undefined;
+}
+
+/** Why `gbot-jail` cannot start this Firecracker, or `undefined` when it can. */
+async function jailerProblem(firecracker: string): Promise<string | undefined> {
+	try {
+		await access(JAIL.helper, constants.X_OK);
+	} catch {
+		return `the jailer is not set up (no ${JAIL.helper}); run infra/firecracker/setup.sh jailer`;
+	}
+	let jailed: string;
+	try {
+		jailed = firstLine((await run("sudo", ["-n", JAIL.helper, "check"], { timeout: 10_000 })).stdout);
+	} catch (error) {
+		const stderr = (error as { stderr?: string }).stderr?.trim();
+		return `sudo -n ${JAIL.helper} check failed (${stderr || message(error)}); run infra/firecracker/setup.sh jailer`;
+	}
+	const own = await firecrackerVersion(firecracker);
+	if (jailed !== own) {
+		return `the jailer runs ${jailed}, but ${firecracker} is ${own}; run infra/firecracker/setup.sh jailer again`;
+	}
+	return undefined;
+}
+
+/** The first line of `firecracker --version`, or "" when it does not run. */
+async function firecrackerVersion(path: string): Promise<string> {
+	return await run(path, ["--version"]).then(
+		({ stdout }) => firstLine(stdout),
+		() => "",
+	);
+}
+
+function firstLine(text: string): string {
+	return text.split("\n")[0]?.trim() ?? "";
 }
 
 export interface MicrovmConfigOptions {
@@ -154,9 +215,13 @@ export function guestMac(ip: string): string {
  * that is copied from its image at first boot and kept afterwards. Firecracker runs in its own process group, so a
  * gbot process that dies leaves the VM running, and the next `start()` adopts it instead of booting again.
  *
- * `suspend()` saves the whole machine to `stateDir/snapshot` and stops Firecracker; the next `start()` restores it and
- * deletes the snapshot, so it is used at most once. A snapshot that is incomplete, or was made by another Firecracker,
- * kernel or machine configuration, is deleted, and the machine boots from its disk instead.
+ * `suspend()` saves the whole machine to `stateDir/snapshot` (`stateDir/jail/snapshot` under the jailer) and stops
+ * Firecracker; the next `start()` restores it and deletes the snapshot, so it is used at most once. A snapshot that is
+ * incomplete, or was made by another Firecracker, kernel or machine configuration, is deleted, and the machine boots
+ * from its disk instead.
+ *
+ * With `jailer`, Firecracker sees only `stateDir/jail`, as `/vm`: a hard link to the disk, a copy of the kernel, its
+ * config and its snapshot. Its pid file and console log stay outside, in `stateDir`.
  */
 export function firecrackerVm(options: FirecrackerVmOptions): MicroVm {
 	return new FirecrackerVm(options);
@@ -176,6 +241,11 @@ class FirecrackerVm implements MicroVm {
 	readonly #options: FirecrackerVmOptions;
 	readonly #home: string;
 	readonly #stateDir: string;
+	readonly #jailed: boolean;
+	/** The jailer's ID for this machine, which names its jail and its cgroup. */
+	readonly #jailId: string;
+	/** The directory that holds what Firecracker opens: `stateDir`, or `stateDir/jail` under the jailer. */
+	readonly #vmDir: string;
 	readonly #socket: string;
 	#remote: RemotePlatform | undefined;
 
@@ -184,9 +254,19 @@ class FirecrackerVm implements MicroVm {
 		this.name = options.name ?? "gbot-vm";
 		this.#home = options.home ?? firecrackerHome();
 		this.#stateDir = resolve(options.stateDir);
-		// Unix socket paths are limited to about 100 bytes, so the API socket lives in the temp directory.
+		this.#jailed = options.jailer ?? false;
 		const hash = createHash("sha256").update(this.#stateDir).digest("hex").slice(0, 12);
-		this.#socket = join(tmpdir(), `gbot-fc-${hash}.sock`);
+		this.#jailId = `gbot-${hash}`;
+		this.#vmDir = this.#jailed ? join(this.#stateDir, "jail") : this.#stateDir;
+		// Unix socket paths are limited to about 100 bytes, so the API socket lives in the temp directory, or in the jail.
+		this.#socket = this.#jailed
+			? join(JAIL.jails, this.#jailId, "root", "run", "firecracker.socket")
+			: join(tmpdir(), `gbot-fc-${hash}.sock`);
+	}
+
+	/** A path in `#vmDir` as Firecracker sees it. */
+	#fcPath(path: string): string {
+		return this.#jailed ? join(JAIL.vm, relative(this.#vmDir, path)) : path;
 	}
 
 	get #target(): SshTarget {
@@ -245,8 +325,9 @@ class FirecrackerVm implements MicroVm {
 			}
 		}
 		await rm(join(this.#stateDir, "firecracker.pid"), { force: true });
-		await rm(this.#socket, { force: true });
+		await this.#removeSocket();
 		await rm(this.#snapshotDir, { recursive: true, force: true });
+		await rm(this.#otherSnapshotDir, { recursive: true, force: true });
 	}
 
 	async suspend(): Promise<"suspended" | "stopped"> {
@@ -256,14 +337,14 @@ class FirecrackerVm implements MicroVm {
 			return "stopped";
 		}
 		const memMib = this.#options.memMib ?? 1024;
-		const free = await statfs(this.#stateDir).then(
+		const free = await statfs(this.#vmDir).then(
 			(fs) => fs.bavail * fs.bsize,
 			() => 0,
 		);
 		const needed = (memMib + 1024) * MIB;
 		if (free < needed) {
 			this.#log(
-				`${this.name}: saving it needs ${gib(needed)} free in ${this.#stateDir}, which has ${gib(free)}; stopping it instead\n`,
+				`${this.name}: saving it needs ${gib(needed)} free in ${this.#vmDir}, which has ${gib(free)}; stopping it instead\n`,
 			);
 			await this.stop();
 			return "stopped";
@@ -285,7 +366,11 @@ class FirecrackerVm implements MicroVm {
 				this.#socket,
 				"PUT",
 				"/snapshot/create",
-				{ snapshot_type: "Full", snapshot_path: files.state, mem_file_path: files.memory },
+				{
+					snapshot_type: "Full",
+					snapshot_path: this.#fcPath(files.state),
+					mem_file_path: this.#fcPath(files.memory),
+				},
 				10 * 60_000,
 			);
 			// The memory file holds everything in the guest's RAM, such as its browser's cookies.
@@ -324,11 +409,21 @@ class FirecrackerVm implements MicroVm {
 	}
 
 	get #snapshotDir(): string {
-		return join(this.#stateDir, "snapshot");
+		return join(this.#vmDir, "snapshot");
+	}
+
+	/** Where the snapshot would be if this machine ran with the jailer set the other way. */
+	get #otherSnapshotDir(): string {
+		return this.#jailed ? join(this.#stateDir, "snapshot") : join(this.#stateDir, "jail", "snapshot");
 	}
 
 	/** Restore the saved machine, if there is one that fits this machine; false means boot from the disk instead. */
 	async #restore(): Promise<boolean> {
+		if (await exists(this.#otherSnapshotDir)) {
+			const made = this.#jailed ? "without the jailer" : "under the jailer";
+			this.#log(`${this.name}: deleting its snapshot, which was made ${made}\n`);
+			await rm(this.#otherSnapshotDir, { recursive: true, force: true });
+		}
 		const dir = this.#snapshotDir;
 		const files = snapshotFiles(dir);
 		const text = await readFile(files.record, "utf8").catch(() => undefined);
@@ -345,19 +440,21 @@ class FirecrackerVm implements MicroVm {
 			await rm(dir, { recursive: true, force: true });
 			return false;
 		}
-		const problem = await firecrackerHostProblem({ home: this.#home, tap: this.#options.tap });
+		const problem = await firecrackerHostProblem({ home: this.#home, tap: this.#options.tap, jailer: this.#jailed });
 		if (problem !== undefined) throw new Error(problem);
 		this.#log(`${this.name}: restoring it from its snapshot\n`);
 		try {
-			await this.#spawn([]);
+			// The snapshot names the disk by the path Firecracker opened it at.
+			if (this.#jailed) await this.#prepareJail();
+			await this.#spawn("restore");
 			await this.#waitForSocket();
 			await firecrackerApi(
 				this.#socket,
 				"PUT",
 				"/snapshot/load",
 				{
-					snapshot_path: files.state,
-					mem_backend: { backend_type: "File", backend_path: files.memory },
+					snapshot_path: this.#fcPath(files.state),
+					mem_backend: { backend_type: "File", backend_path: this.#fcPath(files.memory) },
 					resume_vm: true,
 				},
 				2 * 60_000,
@@ -385,9 +482,9 @@ class FirecrackerVm implements MicroVm {
 		const now: Omit<SnapshotRecord, "savedAt"> = { format: SNAPSHOT_FORMAT, ...(await this.#fingerprint()) };
 		for (const [key, value] of Object.entries(now)) {
 			if (saved[key] === value) continue;
-			return key === "kernel"
-				? "was made with another kernel"
-				: `was made with ${key} ${JSON.stringify(saved[key])}, and this machine has ${JSON.stringify(value)}`;
+			if (key === "kernel") return "was made with another kernel";
+			if (key === "jailer") return saved[key] ? "was made under the jailer" : "was made without the jailer";
+			return `was made with ${key} ${JSON.stringify(saved[key])}, and this machine has ${JSON.stringify(value)}`;
 		}
 		return undefined;
 	}
@@ -395,15 +492,13 @@ class FirecrackerVm implements MicroVm {
 	/** What a snapshot must match to be restored: Firecracker, the kernel, and the machine's configuration. */
 	async #fingerprint(): Promise<Omit<SnapshotRecord, "format" | "savedAt">> {
 		const files = layout(this.#home);
-		const version = await run(files.firecracker, ["--version"]).then(
-			({ stdout }) => stdout.split("\n")[0]?.trim() ?? "",
-			() => "",
-		);
+		const version = await firecrackerVersion(this.#jailed ? JAIL.firecracker : files.firecracker);
 		const kernel = createHash("sha256")
 			.update(await readFile(files.kernel))
 			.digest("hex");
 		return {
 			firecracker: version,
+			jailer: this.#jailed,
 			kernel,
 			image: this.#options.image ?? "rootfs",
 			disk: join(this.#stateDir, "disk.ext4"),
@@ -415,12 +510,25 @@ class FirecrackerVm implements MicroVm {
 		};
 	}
 
-	/** Start Firecracker in `stateDir`, in its own process group, with its console going to `console.log`. */
-	async #spawn(extra: readonly string[]): Promise<void> {
-		await rm(this.#socket, { force: true });
+	/**
+	 * Start Firecracker in its own process group, with its console going to `console.log`: booting from `vm.json`, or
+	 * waiting for a snapshot to load. Under the jailer, through `sudo -n gbot-jail`.
+	 */
+	async #spawn(mode: "boot" | "restore"): Promise<void> {
+		await this.#removeSocket();
 		const consoleLog = await open(join(this.#stateDir, "console.log"), "a");
+		let child: ChildProcess;
 		try {
-			const child = spawn(layout(this.#home).firecracker, ["--api-sock", this.#socket, ...extra], {
+			const [command, args] = this.#jailed
+				? [
+						"sudo",
+						["-n", JAIL.helper, "start", this.#jailId, this.#vmDir, String(this.#options.memMib ?? 1024), mode],
+					]
+				: [
+						layout(this.#home).firecracker,
+						["--api-sock", this.#socket, ...(mode === "boot" ? ["--config-file", "vm.json"] : [])],
+					];
+			child = spawn(command, args, {
 				cwd: this.#stateDir,
 				detached: true,
 				stdio: ["ignore", consoleLog.fd, consoleLog.fd],
@@ -430,10 +538,55 @@ class FirecrackerVm implements MicroVm {
 				child.once("error", rejectSpawn);
 			});
 			child.unref();
-			await writeFile(join(this.#stateDir, "firecracker.pid"), `${child.pid}\n`);
 		} finally {
 			await consoleLog.close();
 		}
+		const pid = this.#jailed ? await this.#jailedPid(child) : child.pid;
+		await writeFile(join(this.#stateDir, "firecracker.pid"), `${pid}\n`);
+	}
+
+	/**
+	 * The jailer starts Firecracker in a new PID namespace, writes its pid into the jail and exits. gbot-jail fails
+	 * before that when sudo or the jail is not set up, and its reason is in `console.log`.
+	 */
+	async #jailedPid(child: ChildProcess): Promise<number> {
+		let code: number | null | undefined;
+		child.once("exit", (exitCode) => {
+			code = exitCode ?? -1;
+		});
+		const pidFile = join(JAIL.jails, this.#jailId, "root", "firecracker.pid");
+		const deadline = Date.now() + 10_000;
+		for (;;) {
+			// Read before checking the exit, so a jailer that wrote the pid and exited is not taken for a failure.
+			const pid = Number.parseInt(await readFile(pidFile, "utf8").catch(() => ""), 10);
+			const exited = code;
+			if (await this.#isFirecracker(pid)) return pid;
+			if (exited !== undefined && exited !== 0) {
+				throw new Error(`gbot-jail could not start ${this.name}:\n${await this.#consoleTail()}`);
+			}
+			if (exited === 0) throw new Error(`Firecracker exited:\n${await this.#consoleTail()}`);
+			if (Date.now() > deadline) throw new Error("the jailer did not start Firecracker within 10 s");
+			await new Promise((wake) => setTimeout(wake, 50));
+		}
+	}
+
+	/** Remove a stale API socket. In a jail that root never handed over, it is not ours to remove, and not in the way. */
+	async #removeSocket(): Promise<void> {
+		await rm(this.#socket, { force: true }).catch(() => {});
+	}
+
+	/**
+	 * Fill `stateDir/jail`: a hard link to the disk, so the jail sees the same file, and a copy of the kernel, so a
+	 * jailed Firecracker cannot change the kernel other machines boot.
+	 */
+	async #prepareJail(): Promise<void> {
+		await mkdir(this.#vmDir, { recursive: true, mode: 0o700 });
+		const disk = join(this.#vmDir, "disk.ext4");
+		await rm(disk, { force: true });
+		await link(join(this.#stateDir, "disk.ext4"), disk);
+		const kernel = join(this.#vmDir, "vmlinux");
+		await copyFile(await realpath(layout(this.#home).kernel), `${kernel}.part`, constants.COPYFILE_FICLONE);
+		await rename(`${kernel}.part`, kernel);
 	}
 
 	async #waitForSocket(): Promise<void> {
@@ -457,7 +610,7 @@ class FirecrackerVm implements MicroVm {
 			await exited(pid, 5_000);
 		}
 		await rm(join(this.#stateDir, "firecracker.pid"), { force: true });
-		await rm(this.#socket, { force: true });
+		await this.#removeSocket();
 	}
 
 	async #ssh(command: string, timeoutMs: number): Promise<void> {
@@ -484,6 +637,7 @@ class FirecrackerVm implements MicroVm {
 			home: this.#home,
 			tap: this.#options.tap,
 			image: hasDisk ? undefined : image,
+			jailer: this.#jailed,
 		});
 		if (problem !== undefined) throw new Error(problem);
 		const files = layout(this.#home);
@@ -496,20 +650,22 @@ class FirecrackerVm implements MicroVm {
 			await rename(`${disk}.part`, disk);
 			await writeFile(source, `${image}\n`);
 		}
+		if (this.#jailed) await this.#prepareJail();
 		const config = microvmConfig({
-			kernel: await realpath(files.kernel),
-			disk,
+			kernel: this.#jailed ? this.#fcPath(join(this.#vmDir, "vmlinux")) : await realpath(files.kernel),
+			disk: this.#fcPath(join(this.#vmDir, "disk.ext4")),
 			tap: this.#options.tap ?? "gbot-tap0",
 			hostIp: this.#options.hostIp ?? "172.16.0.1",
 			guestIp: this.#options.guestIp ?? "172.16.0.2",
 			vcpus: this.#options.vcpus ?? 2,
 			memMib: this.#options.memMib ?? 1024,
 		});
-		await writeFile(join(this.#stateDir, "vm.json"), `${JSON.stringify(config, null, 2)}\n`);
+		await writeFile(join(this.#vmDir, "vm.json"), `${JSON.stringify(config, null, 2)}\n`);
+		const jailed = this.#jailed ? ", jailed" : "";
 		this.#log(
-			`${this.name}: booting (${config["machine-config"].vcpu_count} vCPUs, ${config["machine-config"].mem_size_mib} MiB)\n`,
+			`${this.name}: booting (${config["machine-config"].vcpu_count} vCPUs, ${config["machine-config"].mem_size_mib} MiB${jailed})\n`,
 		);
-		await this.#spawn(["--config-file", "vm.json"]);
+		await this.#spawn("boot");
 	}
 
 	async #waitForSsh(): Promise<void> {
@@ -535,12 +691,23 @@ class FirecrackerVm implements MicroVm {
 	async #pid(): Promise<number | undefined> {
 		const text = await readFile(join(this.#stateDir, "firecracker.pid"), "utf8").catch(() => "");
 		const pid = Number.parseInt(text, 10);
-		if (!Number.isInteger(pid) || pid <= 0 || !(await alive(pid))) return undefined;
-		// A recycled pid would belong to some other program, in some other directory.
-		const cwd = await readlink(`/proc/${pid}/cwd`).catch(() => "");
+		return (await this.#isFirecracker(pid)) ? pid : undefined;
+	}
+
+	/**
+	 * Whether `pid` is this machine's Firecracker, alive. A recycled pid would belong to some other program: one in some
+	 * other directory or, under the jailer, one without this machine's jail ID.
+	 */
+	async #isFirecracker(pid: number): Promise<boolean> {
+		if (!Number.isInteger(pid) || pid <= 0 || !(await alive(pid))) return false;
 		const cmdline = await readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => "");
+		if (this.#jailed) {
+			const args = cmdline.split("\0");
+			return args[0] === "/firecracker" && args[args.indexOf("--id") + 1] === this.#jailId;
+		}
+		const cwd = await readlink(`/proc/${pid}/cwd`).catch(() => "");
 		const stateDir = await realpath(this.#stateDir).catch(() => this.#stateDir);
-		return cwd === stateDir && cmdline.includes("firecracker") ? pid : undefined;
+		return cwd === stateDir && cmdline.includes("firecracker");
 	}
 
 	async #consoleTail(): Promise<string> {
@@ -554,13 +721,16 @@ class FirecrackerVm implements MicroVm {
 }
 
 const MIB = 1024 * 1024;
-const SNAPSHOT_FORMAT = 1;
+// 2: records whether the machine ran under the jailer.
+const SNAPSHOT_FORMAT = 2;
 
 /** `snapshot.json`: what the snapshot was made with, which the machine restoring it must match. */
 interface SnapshotRecord {
 	readonly format: number;
 	/** The first line of `firecracker --version`. */
 	readonly firecracker: string;
+	/** Whether Firecracker ran under the jailer, which changes the paths it saved. */
+	readonly jailer: boolean;
 	/** SHA-256 of the guest kernel. */
 	readonly kernel: string;
 	readonly image: string;

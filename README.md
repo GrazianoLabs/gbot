@@ -21,9 +21,10 @@ The system has three parts:
 
 > Status: milestones 1 to 3 are done: the scaffold, durable tasks, crash recovery and `gbot chat`, then the agent's
 > computer: the Firecracker host setup script, guest images with developer tools and with a desktop and Chrome,
-> `firecrackerComputer()`, Claude's computer use on that desktop, `gbot view` to watch it live, Claude's browser use
-> on Chrome over the DevTools Protocol, and snapshot on idle, which saves the VM with its processes and restores it at
-> the next tool call. Milestone 4 (server and channels) is next. The API will change.
+> `firecrackerComputer()`, optionally under Firecracker's jailer, Claude's computer use on that desktop, `gbot view` to
+> watch it live, Claude's browser use on Chrome over the DevTools Protocol, and snapshot on idle, which saves the VM
+> with its processes and restores it at the next tool call. Milestone 4 (server and channels) is next. The API will
+> change.
 
 ## Layout
 

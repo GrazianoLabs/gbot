@@ -64,7 +64,7 @@ From the lecture transcript, details the server must get right:
 | Context manager | Stable, ordered prompt sections; long tool output offloaded to files; compaction while cache is warm | pi-durable sections and compaction |
 | Memory | Core profile in every prompt, dated logs, searchable notes, Markdown skills | `defineDoc` documents + files on the computer |
 | Tool gateway | Approval gates for irreversible actions, shell-command reviewer, secrets kept out of context | `defineTool`, `beforeTool` / `afterTool` hooks |
-| Computer manager | Boots, snapshots and restores the agent's Firecracker microVM; live view | Firecracker, pi-env `RemoteExecutionEnv` over SSH |
+| Computer manager | Boots, snapshots and restores the agent's Firecracker microVM, optionally under the jailer; live view | Firecracker and its jailer, pi-env `RemoteExecutionEnv` over SSH |
 | API | Create the agent, send input, stream a conversation, approve drafts, inspect the task graph | Hono on Node 22 |
 
 ## Trajectory export (NeMo Gym rollouts)
@@ -105,7 +105,7 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
 2. **Agent on pi-durable:** one Harness per server on SQLite, the `gbot chat` CLI; the agent resumes after `kill -9`
    mid-turn. *(merged in #3)*
 3. **Agent's computer on Firecracker:** microVM `ExecutionEnv` with boot, snapshot on idle and restore; coding tools
-   against it; live view. *(done: #4 to #13)*
+   against it; live view; Firecracker under its jailer.
    - Host setup: `infra/firecracker/setup.sh` installs pinned Firecracker, kernel and rootfs on nucbox and boots a test
      VM over a NAT'd tap device. *(#4)*
    - `firecrackerComputer()`: the VM boots at the first tool call and stops when idle, keeps a persistent disk, and is
@@ -137,12 +137,16 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
      the machine's configuration, a failed load or no SSH answer falls back to a cold boot from the disk, which the
      guest `sync`ed first. `idle: "stop"` keeps the old behavior. `desktopBrowser()` keeps its DevTools connection
      across a restore and drops it when the guest's boot ID changes. *(#12)*
+   - Jailer: `firecrackerComputer({ jailer: true })` starts Firecracker through `gbot-jail`, a root-owned helper that
+     `setup.sh jailer` lets gbot's user run with `sudo -n` and nothing else. It runs the jailer with fixed options:
+     Firecracker as that user, in a fresh chroot under `/srv/gbot` that holds only `stateDir/jail` (bind-mounted in a
+     private mount namespace), in a new PID namespace, and in a cgroup v2 that caps memory at `memMib` plus 256 MiB.
+     *(this PR)*
 4. **Server and channels:** Hono API, router feeding submissions, HTTP and WebSocket, then email and Telegram; cron
    routines as sleeping tasks.
 5. **Memory and context:** layered memory, compaction while warm, file offload, approval gates, NeMo Gym rollout
    export.
-6. **Hardening:** Postgres storage, helpers as child conversations, shell-command auto-review, telemetry; Firecracker
-   under its jailer.
+6. **Hardening:** Postgres storage, helpers as child conversations, shell-command auto-review, telemetry.
 7. **Evaluation:** eval runner, graders, simulated world; then the Gym agent endpoint and online evaluation.
 
 Every milestone updates the Programmer's Manual and the examples.

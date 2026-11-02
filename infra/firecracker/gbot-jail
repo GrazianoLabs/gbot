@@ -1,0 +1,107 @@
+#!/bin/bash
+# gbot-jail: start one of gbot's Firecracker microVMs under Firecracker's jailer.
+#
+# The jailer has to start as root. `infra/firecracker/setup.sh jailer` installs this script root-owned as
+# /usr/local/sbin/gbot-jail and lets one user run it with sudo and no password. It is the only code that runs as root,
+# so it takes no binaries, no jailer options and no Firecracker options from its caller. The microVM always runs:
+#   - as the user who called sudo, never as root;
+#   - from the Firecracker binary that setup.sh copied into /usr/local/lib/gbot-jail;
+#   - in a fresh chroot, /srv/gbot/firecracker/ID/root, which holds only that binary, the devices it needs, and one
+#     directory the caller owns, mounted at /vm;
+#   - in new mount and PID namespaces;
+#   - in the cgroup /sys/fs/cgroup/gbot/ID, which caps its memory at its guest memory plus 256 MiB.
+#
+# Commands:
+#   gbot-jail check
+#       Check that this host can jail a microVM, and print the jailed Firecracker's version.
+#   gbot-jail start ID DIR MEM_MIB boot|restore
+#       Start Firecracker for machine ID, a gbot machine ID (gbot- and 12 hex digits), with DIR at /vm, its API socket
+#       at /run/firecracker.socket in the jail, and its pid in /srv/gbot/firecracker/ID/root/firecracker.pid. `boot`
+#       boots from /vm/vm.json, and `restore` waits for a snapshot load through the API. Firecracker's console goes to
+#       this command's standard output.
+set -euo pipefail
+umask 022
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+LIB=/usr/local/lib/gbot-jail
+BASE=/srv/gbot
+CGROUP_PARENT=gbot
+OVERHEAD_MIB=256
+
+die() {
+	echo "gbot-jail: $*" >&2
+	exit 1
+}
+
+usage() {
+	die "usage: gbot-jail check | gbot-jail start ID DIR MEM_MIB boot|restore"
+}
+
+require_root() {
+	[ "$(id -u)" -eq 0 ] || die "needs root; run it with sudo"
+	[[ ${SUDO_UID:-} =~ ^[0-9]+$ && ${SUDO_GID:-} =~ ^[0-9]+$ ]] || die "run it with sudo, which says who called it"
+	[ "$SUDO_UID" -ne 0 ] || die "refusing to run a microVM as root; call it with sudo from the user that runs gbot"
+}
+
+require_host() {
+	if [ ! -x "$LIB/jailer" ] || [ ! -x "$LIB/firecracker" ]; then die "no jailer or firecracker in $LIB; run setup.sh jailer"; fi
+	[ -d "$BASE" ] || die "no $BASE; run setup.sh jailer"
+	[ "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs ] || die "/sys/fs/cgroup is not cgroup v2, which the memory cap needs"
+	[ -c /dev/kvm ] || die "no /dev/kvm on this host"
+}
+
+cmd_check() {
+	[ $# -eq 0 ] || usage
+	require_root
+	require_host
+	"$LIB/firecracker" --version | head -n 1
+}
+
+cmd_start() {
+	[ $# -eq 4 ] || usage
+	local id=$1 dir=$2 mem=$3 mode=$4
+	[[ $id =~ ^gbot-[0-9a-f]{12}$ ]] || die "not a gbot machine ID: $id"
+	if ! [[ $mem =~ ^[1-9][0-9]{2,6}$ ]] || [ "$mem" -lt 128 ]; then die "the memory size must be 128 MiB or more, got $mem"; fi
+	case $mode in boot | restore) ;; *) usage ;; esac
+	require_root
+	require_host
+	dir=$(realpath -e -- "$dir" 2>/dev/null) || die "not a directory: $2"
+	[ -d "$dir" ] || die "not a directory: $2"
+	[ "$(stat -c %u -- "$dir")" = "$SUDO_UID" ] || die "$dir is not owned by the user who called sudo"
+
+	local jail=$BASE/firecracker/$id
+	local root=$jail/root pid
+	# Never take the jail of a machine that is still running.
+	pid=$(cat -- "$root/firecracker.pid" 2>/dev/null || true)
+	if [[ $pid =~ ^[0-9]+$ ]] && tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | grep -qxF -- "$id"; then
+		die "$id is already running as pid $pid"
+	fi
+	# The jailer will not reuse a jail, so each start gets a fresh one. Until the jailer hands it to the caller, the jail
+	# is root's, so the caller cannot change it while root works in it.
+	rm -rf --one-file-system -- "$jail"
+	install -d -o root -g root -m 0755 -- "$BASE/firecracker" "$jail" "$root" "$root/vm"
+
+	local firecracker=(--api-sock /run/firecracker.socket)
+	if [ "$mode" = boot ]; then firecracker+=(--config-file /vm/vm.json); fi
+	# The bind mount lives in a mount namespace of this machine's own, so it never shows on the host and goes away with
+	# the machine. The jailer keeps the mounts under the chroot when it pivots into it.
+	# shellcheck disable=SC2016 # $1 and $2 belong to the inner shell.
+	exec unshare --mount --propagation private -- /bin/sh -c \
+		'mount --bind "$1" "$2" && mount -o remount,bind,nosuid,nodev "$2" && shift 2 && exec "$@"' \
+		gbot-jail "$dir" "$root/vm" \
+		"$LIB/jailer" --id "$id" --exec-file "$LIB/firecracker" --uid "$SUDO_UID" --gid "$SUDO_GID" \
+		--chroot-base-dir "$BASE" --cgroup-version 2 --parent-cgroup "$CGROUP_PARENT" \
+		--cgroup "memory.max=$(((mem + OVERHEAD_MIB) * 1024 * 1024))" --new-pid-ns -- "${firecracker[@]}"
+}
+
+case "${1:-}" in
+check)
+	shift
+	cmd_check "$@"
+	;;
+start)
+	shift
+	cmd_start "$@"
+	;;
+*) usage ;;
+esac
