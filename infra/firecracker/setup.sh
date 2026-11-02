@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Prepare a Linux host with KVM (nucbox) to run gbot's Firecracker microVMs, then boot one to prove it works.
-# Run it as your normal user; it calls sudo only for the network step. See docs/PROGRAMMERS_MANUAL.md, section 10.
+# Prepare a Linux host with KVM (such as nucbox) to run gbot's Firecracker microVMs, then boot one to prove it works.
+# Run it as your normal user; it calls sudo only for the network step. See "On a new machine" in docs/PROGRAMMERS_MANUAL.md, section 10.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

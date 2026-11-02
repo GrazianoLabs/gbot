@@ -17,6 +17,7 @@ The system has three parts:
 | --- | --- |
 | [Programmer's Manual](docs/PROGRAMMERS_MANUAL.md) | Building agents on gbot today |
 | [Examples](examples/README.md) | Runnable programs, tested in CI |
+| [Setting up a Firecracker host](docs/PROGRAMMERS_MANUAL.md#on-a-new-machine) | Preparing a new Linux machine with KVM for the agent's computer |
 | [Architecture](docs/ARCHITECTURE.md) | The design, decisions and milestones |
 
 > Status: milestones 1 to 3 are done: the scaffold, durable tasks, crash recovery and `gbot chat`, then the agent's
@@ -31,10 +32,10 @@ The system has three parts:
 | Path | Package | What it holds |
 | --- | --- | --- |
 | `packages/sdk` | `@gbot/sdk` | `defineAgent()`; compiles an agent to pi-durable agent choices and extensions |
-| `packages/computer` | `@gbot/computer` | Execution environments: `firecrackerComputer()`, and `localComputer()` for development |
-| `packages/server` | `@gbot/server` | `AgentHost`: one agent on one Harness, with recovery on open |
+| `packages/computer` | `@gbot/computer` | The agent's computer: `firecrackerComputer()` (snapshot on idle, optional jailer), `localComputer()` and `testVm()` for development; `computerUse()` and `browserUse()` with `desktopBrowser()` and `cdpBrowser()` |
+| `packages/server` | `@gbot/server` | `AgentHost`: one agent on one Harness, with recovery on open; `startViewServer()`; the `gbot chat` and `gbot view` CLI |
 | `examples/` | | Runnable examples; see [examples/README.md](examples/README.md) |
-| `infra/firecracker` | | `setup.sh` prepares a KVM host to run the agent's microVMs |
+| `infra/firecracker` | | `setup.sh` prepares a KVM host to run the agent's microVMs; `gbot-jail`, the jailer's root helper |
 
 ## Getting started
 
@@ -44,6 +45,15 @@ Requires Node.js 22.19 or later and pnpm 10.
 pnpm install
 pnpm check          # biome, typecheck, tests (including every example)
 pnpm hello          # faux model; set ANTHROPIC_API_KEY to use Claude
+```
+
+Every example runs offline. To give agents a real computer, prepare a Linux machine with KVM as described in
+[On a new machine](docs/PROGRAMMERS_MANUAL.md#on-a-new-machine), then run the examples with `GBOT_FC=1`:
+
+```bash
+infra/firecracker/setup.sh && infra/firecracker/setup.sh desktop
+GBOT_FC=1 pnpm --filter @gbot/example-coding-agent start
+GBOT_FC=1 ANTHROPIC_API_KEY=sk-... pnpm --filter @gbot/example-desktop-agent start
 ```
 
 ## Defining an agent
