@@ -10,6 +10,7 @@ export {
 	type ScrollDirection,
 } from "./computer-use.ts";
 export { encodePng, type FakeDesktop, type FakeDesktopOptions, fakeDesktop } from "./fake-desktop.ts";
+export { type FakeVncServer, type FakeVncServerOptions, fakeVncServer } from "./fake-vnc.ts";
 export {
 	type FirecrackerVmOptions,
 	firecrackerComputer,

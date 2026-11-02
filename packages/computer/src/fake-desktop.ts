@@ -16,6 +16,10 @@ export interface FakeDesktop extends Desktop {
 	readonly actions: readonly string[];
 	/** Make the next action fail with this message, as a real desktop's command might. */
 	failNext(message: string): void;
+	/** The colour of a pixel on the screen as it is now, as `[r, g, b]`. */
+	pixel(x: number, y: number): readonly [number, number, number];
+	/** Call `listener` after each action that changes the screen. Returns a function that stops the calls. */
+	onChange(listener: () => void): () => void;
 }
 
 /**
@@ -29,6 +33,10 @@ export function fakeDesktop(options: FakeDesktopOptions = {}): FakeDesktop {
 	let cursor: Point = [Math.floor(width / 2), Math.floor(height / 2)];
 	let clicked = false;
 	let failure: string | undefined;
+	const listeners = new Set<() => void>();
+	const changed = () => {
+		for (const listener of listeners) listener();
+	};
 
 	function act(line: string): void {
 		if (failure !== undefined) {
@@ -40,11 +48,11 @@ export function fakeDesktop(options: FakeDesktopOptions = {}): FakeDesktop {
 	}
 	const point = (p: Point) => `${p[0]},${p[1]}`;
 	const held = (modifiers: readonly string[]) => (modifiers.length > 0 ? ` holding ${modifiers.join("+")}` : "");
-	const render = () =>
-		encodePng(width, height, (x, y) => {
-			if (Math.abs(x - cursor[0]) <= 5 && Math.abs(y - cursor[1]) <= 5) return [32, 32, 32];
-			return clicked ? [70, 110, 200] : [200, 200, 200];
-		});
+	const pixel = (x: number, y: number): readonly [number, number, number] => {
+		if (Math.abs(x - cursor[0]) <= 5 && Math.abs(y - cursor[1]) <= 5) return [32, 32, 32];
+		return clicked ? [70, 110, 200] : [200, 200, 200];
+	};
+	const render = () => encodePng(width, height, pixel);
 
 	return {
 		width,
@@ -52,6 +60,11 @@ export function fakeDesktop(options: FakeDesktopOptions = {}): FakeDesktop {
 		actions,
 		failNext: (message) => {
 			failure = message;
+		},
+		pixel,
+		onChange: (listener) => {
+			listeners.add(listener);
+			return () => listeners.delete(listener);
 		},
 		screenshot: async () => {
 			act("screenshot");
@@ -66,14 +79,17 @@ export function fakeDesktop(options: FakeDesktopOptions = {}): FakeDesktop {
 			act(`${name} ${point(at ?? cursor)}${held(modifiers)}`);
 			if (at !== undefined) cursor = at;
 			clicked = true;
+			changed();
 		},
 		drag: async (from, to, modifiers) => {
 			act(`left_click_drag ${point(from)} to ${point(to)}${held(modifiers)}`);
 			cursor = to;
+			changed();
 		},
 		move: async (to) => {
 			act(`mouse_move ${point(to)}`);
 			cursor = to;
+			changed();
 		},
 		leftButton: async (down) => {
 			act(down ? "left_mouse_down" : "left_mouse_up");
@@ -84,7 +100,10 @@ export function fakeDesktop(options: FakeDesktopOptions = {}): FakeDesktop {
 		},
 		scroll: async (direction, amount, at, modifiers) => {
 			act(`scroll ${direction} ${amount} at ${point(at ?? cursor)}${held(modifiers)}`);
-			if (at !== undefined) cursor = at;
+			if (at !== undefined) {
+				cursor = at;
+				changed();
+			}
 		},
 		type: async (text) => {
 			act(`type ${JSON.stringify(text)}`);

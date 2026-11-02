@@ -52,6 +52,7 @@ Run an example:
 pnpm --filter @gbot/example-hello-agent start
 ANTHROPIC_API_KEY=sk-... pnpm --filter @gbot/example-hello-agent start   # with Claude
 pnpm gbot chat examples/cli-chat/src/agent.ts --faux                      # chat in the terminal (section 6)
+pnpm gbot view                                                            # watch the agent's screen (section 10)
 ```
 
 Packages are TypeScript sources run directly by Node's type stripping; there is no build step yet. Import local files
@@ -213,6 +214,14 @@ finishes and prints any input a previous run accepted but never answered, marked
 is one input with its own request ID; Ctrl-D quits. Input can be piped: `printf 'hi\n' | pnpm gbot chat agent.ts`.
 
 Example: [cli-chat](../examples/cli-chat/src/agent.ts).
+
+`gbot view` serves a page that shows the agent's screen; see [Watching the agent's screen](#watching-the-agents-screen):
+
+```bash
+pnpm gbot view                          # this machine only, on 127.0.0.1:6080
+pnpm gbot view --listen 0.0.0.0:6080    # other machines on the network too
+pnpm gbot view --control                # viewers may use the mouse and keyboard
+```
 
 ## 7. Tools
 
@@ -412,8 +421,8 @@ What the VM has, on top of the tools image:
   address bar saying it is for automated testing, which takes about 55 pixels of the screen.
 - **Input and screenshots:** `xdotool` moves the pointer, clicks and types, and ImageMagick's `import` captures the
   screen. For example: `DISPLAY=:0 xdotool mousemove 640 400 click 1` and `DISPLAY=:0 import -window root shot.png`.
-- **VNC:** x11vnc serves the screen on port 5900 of the guest's address. Only the host reaches that address, over the
-  tap device; the live view will connect there.
+- **VNC:** x11vnc serves the screen on port 5900 of the guest's address, with no password. Only the host reaches that
+  address, over the tap device. [`gbot view`](#watching-the-agents-screen) connects there and shows it in a browser.
 - **Startup:** systemd starts all of this at boot, as `gbot-display`, `gbot-wm`, `gbot-panel` and `gbot-vnc`, in about
   a second. `systemctl status gbot-display` and `journalctl -u gbot-display` show how they are doing.
 
@@ -469,6 +478,58 @@ credentials. Approval gates for consequential actions, such as purchases or send
 
 Example: [computer-use](../examples/computer-use/src/main.ts). It runs a scripted model on `fakeDesktop()` offline,
 and Claude Opus 5.5 on the desktop image with `GBOT_FC=1` and `ANTHROPIC_API_KEY`.
+
+### Watching the agent's screen
+
+`gbot view` shows the agent's screen in a web page, live, so that you can watch it work. Run it on the Firecracker host
+and open the link it prints:
+
+```bash
+$ pnpm gbot view --listen 0.0.0.0:6080
+gbot: showing the screen at 172.16.0.2:5900, view only.
+open http://192.168.1.20:6080/#mWq3Jx0bVd1c8kq9Z2lH4A
+```
+
+The page connects to x11vnc in the desktop VM through the server, using [noVNC](https://github.com/novnc/noVNC). It
+scales the screen to the window, and shows whether it is live. When the VM is not running, the page says so and keeps
+trying, so you can open it first and then start the agent: the VM boots at the agent's first tool call, and stops when
+the agent has been idle for 10 minutes.
+
+- **View only:** by default viewers only watch. The server enforces this, whatever the viewer's software does: it reads
+  the VNC protocol the viewer sends and passes on only the messages that ask for screen updates. Key presses, pointer
+  moves, clipboard text, resize and power requests are dropped, and anything it cannot read closes the connection.
+  `--control` passes everything through, for when you need to take over, such as to sign in to a site.
+- **The token:** each start makes a new random token, which is in the link after `#`. The page and the WebSocket need
+  it; the browser never sends the `#` part with the page request. Set `GBOT_VIEW_TOKEN` (16 or more letters, digits,
+  `-` or `_`) to keep the same link across restarts.
+- **Where it listens:** `127.0.0.1:6080` by default, this machine only. `--listen 0.0.0.0:6080` opens it to the network,
+  and the CLI prints a link for each of the host's addresses. The page is plain HTTP, so on a network you do not trust,
+  keep the default and reach it through an SSH tunnel (`ssh -L 6080:127.0.0.1:6080 nucbox`) or a tunnel with TLS.
+- **Several viewers** can watch at once, each with its own connection to the VNC server.
+- **What it costs:** VNC sends only the parts of the screen that change. A still screen costs almost nothing; a page
+  that scrolls or plays video costs bandwidth for as long as someone watches.
+
+To watch an agent while it runs, start `gbot view` in one terminal and the agent in another, for example
+`GBOT_FC=1 ANTHROPIC_API_KEY=... pnpm --filter @gbot/example-computer-use start`.
+
+The same server is a library function, for programs that host the agent themselves:
+
+```typescript
+import { startViewServer } from "@gbot/server";
+
+const view = await startViewServer({ listen: { host: "0.0.0.0", port: 6080 } });
+console.log(`watch: ${view.url}`); // http://localhost:6080/#<token>
+// ...
+await view.close();
+```
+
+`vnc` chooses the VNC server (default `{ host: "172.16.0.2", port: 5900 }`, the desktop VM on the default network),
+`control: true` lets viewers act, `token` sets the token and `onLog` gets a line for each viewer that connects or
+leaves. `fakeVncServer(fakeDesktop())` serves a fake desktop over VNC, for tests and offline examples.
+
+Example: [live-view](../examples/live-view/src/main.ts). A scripted model opens Chrome while a scripted viewer watches
+through the server and tries to click; the click never arrives. It uses a fake desktop offline and the desktop VM with
+`GBOT_FC=1`; `GBOT_VIEW_HOLD=1` keeps the view up so you can open it in a browser.
 
 ### Setting up the Firecracker host
 
@@ -629,7 +690,12 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `host.harness`, `host.root` | pi-durable `Harness` and root `Conversation` | Full pi-durable API |
 | `AskResult` | `{ status: "done", text } \| { status: "unanswered", reason }` | |
 | `PendingInput` | `{ submissionId, requestId? }` | |
+| `startViewServer` | `({ vnc?, listen?, control?, token?, onLog? }?) => Promise<ViewServer>` | The live view; see [Watching the agent's screen](#watching-the-agents-screen) |
+| `ViewServer` | `{ url, host, port, token, control, close() }` | `url` includes the token |
+| `viewUrl` | `(host, port, token) => string` | The page's link on another address |
+| `ViewOnlyFilter` | class | The view-only filter on its own, for tests: `fromViewer(bytes)`, `fromServer(bytes)`, `dropped` |
 | CLI | `node packages/server/src/cli.ts chat <agent-module> [--data <dir>] [--faux]` | Section 6; `pnpm gbot` from the repo root |
+| CLI | `node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]` | Section 6; token from `GBOT_VIEW_TOKEN` or random |
 
 ### `@gbot/computer`
 
@@ -646,7 +712,8 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `ComputerUse`, `computerUse` | `Extension`; `({ name?, desktop?, omit? }?) => Extension` | Claude's computer use tools; see [Computer use](#computer-use) |
 | `Desktop` | interface | The screen, mouse and keyboard the tools work |
 | `xdotoolDesktop` | `(env, { display?, typingDelayMs? }?) => Desktop` | A machine's X display through xdotool and ImageMagick |
-| `fakeDesktop` | `({ width?, height? }?) => FakeDesktop` | Records `actions`; `failNext(message)` makes the next action fail |
+| `fakeDesktop` | `({ width?, height? }?) => FakeDesktop` | Records `actions`; `failNext(message)` makes the next action fail; `pixel(x, y)` and `onChange(listener)` show its screen |
+| `fakeVncServer` | `(desktop, { host?, port?, name? }?) => Promise<FakeVncServer>` | Serves a `FakeDesktop` over VNC (RFB 3.8, no password); records viewers' `inputs` |
 | `withComputerToolset` | `(models) => models` | Sends computer use tools as Claude's toolset; `AgentHost` applies it |
 | `toComputerToolsetRequest` | `(payload) => payload \| undefined` | The request rewrite on its own, for tests |
 | `COMPUTER_MEMBERS`, `COMPUTER_TOOLSET`, `NOT_EXECUTED` | | The member names, the toolset type, the text for skipped actions |
@@ -657,7 +724,7 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 
 | Feature | Milestone |
 | --- | --- |
-| Live view of the agent's screen, Chrome's browser toolset, snapshot on idle | 3 |
+| Chrome's browser toolset, snapshot on idle | 3 |
 | HTTP API, router, then email (SendGrid) and Telegram (webhooks) channels; cron routines | 4 |
 | Layered memory, compaction while the cache is warm, approval gates, NeMo Gym rollout export | 5 |
 | Postgres storage, helpers, shell-command auto-review, telemetry | 6 |

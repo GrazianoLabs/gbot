@@ -24,9 +24,11 @@ async function example(name: string): Promise<string> {
 	return stdout;
 }
 
+const cliPath = join(root, "..", "packages", "server", "src", "cli.ts");
+
 /** Run the gbot CLI in an example directory, feeding `input` on stdin. */
 async function cli(name: string, args: string[], input: string): Promise<string> {
-	const proc = spawn(process.execPath, [join(root, "..", "packages", "server", "src", "cli.ts"), ...args], {
+	const proc = spawn(process.execPath, [cliPath, ...args], {
 		cwd: join(root, name),
 		env: offlineEnv(),
 		stdio: ["pipe", "pipe", "inherit"],
@@ -56,6 +58,7 @@ describe("examples", () => {
 		const out = await cli("cli-chat", ["--help"], "");
 		expect(out).toContain("usage: gbot chat <agent-module>");
 		expect(out).toContain("--faux");
+		expect(out).toContain("gbot view [--listen <host:port>]");
 	});
 
 	it("cli-chat answers each line on stdin", async () => {
@@ -88,6 +91,40 @@ describe("examples", () => {
 		expect(out).toContain("machine: fakeDesktop");
 		expect(out).toContain('action: click "left" 1 [640,62]\naction: type "example.com"\naction: key "Return" 1\n');
 		expect(out).toContain("answer: I ran 5 actions and looked at the screen 2 times.");
+	});
+
+	it("live-view shows the agent's screen to a viewer whose input goes nowhere", async () => {
+		const out = await example("live-view");
+		expect(out).toMatch(/view: http:\/\/127\.0\.0\.1:\d+\/#[\w-]{22} \(view only\)/);
+		expect(out).toContain('viewer: watching "gbot fake desktop", 1280x800');
+		expect(out).toMatch(/viewer: saw [1-9]\d* screen updates while the agent worked/);
+		expect(out).toContain("vnc: got 0 input events from viewers");
+		expect(out).toContain("agent: The pointer is at X=540, Y=62.");
+	});
+
+	it("gbot view serves the page until it is stopped", async () => {
+		const proc = spawn(process.execPath, [cliPath, "view", "--listen", "127.0.0.1:0", "--vnc", "127.0.0.1:1"], {
+			env: { ...offlineEnv(), GBOT_VIEW_TOKEN: "test-token-0123456789" },
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		let out = "";
+		let err = "";
+		proc.stdout.on("data", (chunk: Buffer) => {
+			out += chunk.toString();
+		});
+		proc.stderr.on("data", (chunk: Buffer) => {
+			err += chunk.toString();
+		});
+		const exited = new Promise<number | null>((resolve) => proc.on("close", resolve));
+		while (!err.includes("Ctrl-C to stop")) await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(out).toContain("gbot: showing the screen at 127.0.0.1:1, view only.");
+		expect(err).toContain("nothing answers at 127.0.0.1:1 yet");
+		const link = /open (http:\/\/127\.0\.0\.1:\d+\/)#test-token-0123456789/.exec(out)?.[1];
+		expect(link).toBeDefined();
+		const session = await fetch(`${link}session`, { headers: { Authorization: "Bearer test-token-0123456789" } });
+		expect(await session.json()).toEqual({ control: false, vnc: "127.0.0.1:1" });
+		proc.kill("SIGINT");
+		expect(await exited).toBe(0);
 	});
 
 	it("durable-reminder fires after a server restart", async () => {

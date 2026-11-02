@@ -117,8 +117,11 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
      boots it. *(#7)*
    - Computer use: `ComputerUse` runs Claude's `computer_toolset_20260801` members on the desktop through xdotool,
      in order, halting a batch at the first failure. pi-ai 1.4.0 sends only plain tools, so `withComputerToolset()`
-     rewrites each Anthropic request in pi-ai's `onPayload` hook into the toolset form. *(this PR)*
-   - Next: the live view, Chrome's browser toolset, then snapshot on idle and restore.
+     rewrites each Anthropic request in pi-ai's `onPayload` hook into the toolset form. *(#8)*
+   - Live view: `gbot view` and `startViewServer()` serve noVNC and a WebSocket bridge to the desktop's x11vnc, behind
+     a random token. Viewers only watch unless `--control`: the bridge parses the viewer's RFB stream and passes only
+     screen update requests, so view-only holds whatever the viewer's software does. *(this PR)*
+   - Next: Chrome's browser toolset, then snapshot on idle and restore.
 4. **Server and channels:** Hono API, router feeding submissions, HTTP and WebSocket, then email and Telegram; cron
    routines as sleeping tasks.
 5. **Memory and context:** layered memory, compaction while warm, file offload, approval gates, NeMo Gym rollout
