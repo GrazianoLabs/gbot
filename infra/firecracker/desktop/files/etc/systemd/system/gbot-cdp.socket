@@ -1,0 +1,10 @@
+[Unit]
+Description=gbot desktop: Chrome's DevTools for browser use, on port 9223
+
+[Socket]
+# Chrome listens only on 127.0.0.1:9222, so this passes the guest's port 9223 through to it. Only the host reaches the
+# guest's address, over its tap device. Whoever reaches this port controls Chrome: never forward it further.
+ListenStream=9223
+
+[Install]
+WantedBy=sockets.target

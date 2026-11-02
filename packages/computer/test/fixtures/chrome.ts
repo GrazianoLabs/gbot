@@ -23,11 +23,12 @@ export interface TestChrome {
 	close(): Promise<void>;
 }
 
-export async function launchChrome(executable: string): Promise<TestChrome> {
+/** Start headless Chrome with its DevTools on 127.0.0.1, on `port` or any free port. */
+export async function launchChrome(executable: string, port = 0): Promise<TestChrome> {
 	const profile = mkdtempSync(join(tmpdir(), "gbot-chrome-"));
 	const args = [
 		"--headless=new",
-		"--remote-debugging-port=0",
+		`--remote-debugging-port=${port}`,
 		"--remote-debugging-address=127.0.0.1",
 		`--user-data-dir=${profile}`,
 		"--no-first-run",

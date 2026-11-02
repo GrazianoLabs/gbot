@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+	type CdpBrowser,
+	desktopBrowser,
 	firecrackerComputer,
 	firecrackerHome,
 	firecrackerHostProblem,
@@ -186,5 +188,18 @@ describe.runIf(process.env.GBOT_FC_TEST === "1" && desktopBuilt)("firecrackerCom
 		);
 		expect(result.ok && result.value.exitCode).toBe(0);
 		expect(output).toBe("1280x800\nagent\nchrome\n");
+	}, 180_000);
+
+	it("opens Chrome and works it through its DevTools from the host", async () => {
+		const env = await computer(target("conv-desktop"));
+		const browser = await desktopBrowser()({ env } as never, BACKGROUND_CONTEXT);
+		try {
+			const opened = await browser.run({ member: "navigate", input: { url: "example.com" } }, BACKGROUND_CONTEXT);
+			expect(opened.text).toBe("Navigated to https://example.com/.");
+			const links = await browser.run({ member: "read_page", input: { filter: "interactive" } }, BACKGROUND_CONTEXT);
+			expect(links.text).toMatch(/^link ".+" \[ref_\d+\]$/m);
+		} finally {
+			(browser as CdpBrowser).close();
+		}
 	}, 180_000);
 });
