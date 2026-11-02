@@ -1,15 +1,17 @@
-// Launch a headless Chrome for the CDP tests: GBOT_TEST_CHROME, else Playwright's Chromium, else google-chrome.
+// Launch a headless Chrome for the CDP tests: GBOT_TEST_CHROME, else a Playwright Chromium, else the system's Chrome.
+// Each runs as a separate headless instance with a fresh profile in /tmp, so a Chrome the user has open is not touched.
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 export function findChrome(): string | undefined {
 	const fromEnv = process.env.GBOT_TEST_CHROME;
 	if (fromEnv) return fromEnv;
-	const playwright = "/opt/pw-browsers";
 	const candidates: string[] = [];
-	if (existsSync(playwright)) {
+	// Playwright's browsers: preinstalled in some CI images, or in its cache after `playwright install`.
+	for (const playwright of ["/opt/pw-browsers", join(homedir(), ".cache", "ms-playwright")]) {
+		if (!existsSync(playwright)) continue;
 		for (const name of readdirSync(playwright).sort().reverse()) {
 			if (/^chromium-\d+$/.test(name)) candidates.push(join(playwright, name, "chrome-linux64", "chrome"));
 		}
