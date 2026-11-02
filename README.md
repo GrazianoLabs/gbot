@@ -52,8 +52,8 @@ Every example runs offline. To give agents a real computer, prepare a Linux mach
 
 ```bash
 infra/firecracker/setup.sh && infra/firecracker/setup.sh desktop
-GBOT_FC=1 pnpm --filter @gbot/example-coding-agent start
-GBOT_FC=1 ANTHROPIC_API_KEY=sk-... pnpm --filter @gbot/example-desktop-agent start
+GBOT_FC=1 ANTHROPIC_API_KEY=sk-... pnpm --filter @gbot/example-bugfix-agent start   # Claude fixes a bug in its VM
+GBOT_FC=1 ANTHROPIC_API_KEY=sk-... pnpm --filter @gbot/example-signup-agent start   # Claude uses the desktop
 ```
 
 ## Defining an agent

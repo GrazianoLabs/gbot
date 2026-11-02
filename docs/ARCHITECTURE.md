@@ -106,7 +106,8 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
    mid-turn. *(merged in #3)*
 3. **Agent's computer on Firecracker:** microVM `ExecutionEnv` with boot, snapshot on idle and restore; coding tools
    against it; live view; Firecracker under its jailer. *(done; examples in `coding-agent`, `vm-computer`,
-   `computer-use`, `browser-use`, `live-view` and `desktop-agent`)*
+   `computer-use`, `browser-use`, `live-view` and `desktop-agent`, and real agents with Claude in `bugfix-agent`,
+   `research-agent` and `signup-agent`)*
    - Host setup: `infra/firecracker/setup.sh` installs pinned Firecracker, kernel and rootfs on nucbox and boots a test
      VM over a NAT'd tap device. *(#4)*
    - `firecrackerComputer()`: the VM boots at the first tool call and stops when idle, keeps a persistent disk, and is

@@ -3,6 +3,17 @@
 Each example is a small program you can run. Without `ANTHROPIC_API_KEY` they use pi-ai's faux provider with a
 scripted model, so they run offline and in CI. With the key set, the model-backed ones call Claude.
 
+The three **real agents** (`bugfix-agent`, `research-agent`, `signup-agent`) are the place to start for what gbot is
+for: Claude does an open-ended task on its own Firecracker microVM, and the program then checks the outcome itself
+instead of trusting the agent's answer. Run them on a prepared host:
+
+```bash
+export ANTHROPIC_API_KEY=sk-...
+GBOT_FC=1 pnpm --filter @gbot/example-bugfix-agent start
+GBOT_FC=1 pnpm --filter @gbot/example-research-agent start
+GBOT_FC=1 GBOT_FC_JAILER=1 pnpm --filter @gbot/example-signup-agent start   # prints a link to watch it
+```
+
 | Example | Shows | Run |
 | --- | --- | --- |
 | [hello-agent](hello-agent/src/main.ts) | Define an agent, persist it in SQLite, ask idempotently by request ID | `pnpm --filter @gbot/example-hello-agent start` |
@@ -15,6 +26,9 @@ scripted model, so they run offline and in CI. With the key set, the model-backe
 | [live-view](live-view/src/main.ts) | Watch the agent's screen in a browser with `startViewServer()` (or `gbot view`): view only by default, enforced by the server; a fake desktop offline, the desktop VM with `GBOT_FC=1` | `pnpm --filter @gbot/example-live-view start` |
 | [coding-agent](coding-agent/src/main.ts) | A coding agent that writes a module and its test, runs `node --test` and commits with git on its machine, then picks the repository up again after the machine was saved and restored; a Firecracker microVM with the tools image with `GBOT_FC=1`, else `testVm()` | `pnpm --filter @gbot/example-coding-agent start` |
 | [desktop-agent](desktop-agent/src/main.ts) | Everything through milestone 3 on one machine: shell and files, browser use and computer use on one Chrome, the live view, and snapshot on idle; the desktop VM with `GBOT_FC=1` (`GBOT_FC_JAILER=1` for the jailer), else `testVm()`, `fakeDesktop()` and `fakeBrowser()` | `pnpm --filter @gbot/example-desktop-agent start` |
+| [bugfix-agent](bugfix-agent/src/main.ts) | **A real agent.** Claude gets a project with a failing test on its microVM, finds the bug, fixes it, runs the tests and commits; the program then checks the tests, the work tree and the commit itself. Live with `GBOT_FC=1` and `ANTHROPIC_API_KEY` | `pnpm --filter @gbot/example-bugfix-agent start` |
+| [research-agent](research-agent/src/main.ts) | **A real agent.** Claude browses GitHub with browser use on the desktop VM's Chrome (allowlisted to github.com) and writes a report on the VM; the program checks the version in it against GitHub's API. Live with `GBOT_FC=1` and `ANTHROPIC_API_KEY` | `pnpm --filter @gbot/example-research-agent start` |
+| [signup-agent](signup-agent/src/main.ts) | **A real agent.** Claude uses only computer use (screenshots, mouse, keyboard) to open Chrome and fill in a sign-up form on a site served inside the VM, while the live view shows it; the program checks the site's request log. Live with `GBOT_FC=1` and `ANTHROPIC_API_KEY` | `pnpm --filter @gbot/example-signup-agent start` |
 | [cli-chat](cli-chat/src/agent.ts) | An agent module for the `gbot chat` CLI | `pnpm --filter @gbot/example-cli-chat start` (or `start:faux` offline) |
 
 `test/examples.test.ts` runs every example in CI (cli-chat with `--faux`) and checks its output, so an example that stops working fails the

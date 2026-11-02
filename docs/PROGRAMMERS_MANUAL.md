@@ -757,6 +757,31 @@ reads the note back, all from the restored machine, while the view serves the sc
 `fakeDesktop()` shown by `fakeVncServer()`, and `fakeBrowser()`; with `GBOT_FC=1`, the desktop VM. `GBOT_FC_JAILER=1`
 adds the jailer and `GBOT_VIEW_HOLD=1` keeps the view up at the end.
 
+### Real agents on the VM
+
+The examples above script the model so they run offline. Three examples are real agents: with `GBOT_FC=1` and
+`ANTHROPIC_API_KEY`, Claude Opus 5.5 does an open-ended task on its own microVM, and the program then checks the
+outcome on the VM instead of trusting the agent's answer. Each keeps its state in SQLite and prints its token use and
+cost. Offline they fall back to a scripted model, so CI runs them too.
+
+| Example | Task | Tools | How the program checks it |
+| --- | --- | --- | --- |
+| [bugfix-agent](../examples/bugfix-agent/src/main.ts) | A small project's tests fail; find the bug, fix it, commit | `CodingTools` on the tools image | `npm test` passes, the work tree is clean, there is a new commit |
+| [research-agent](../examples/research-agent/src/main.ts) | Find Firecracker's newest release on GitHub and write `report.md` | `browserUse({ browser: desktopBrowser({ allowHosts: ["github.com"] }) })` and `CodingTools` on the desktop image | The version in the report is GitHub's API's latest release |
+| [signup-agent](../examples/signup-agent/src/main.ts) | Open Chrome and fill in a sign-up form | `computerUse()` only, on the desktop image, jailed with `GBOT_FC_JAILER=1` | The site, which the program serves on the guest's loopback with Python, logged the right fields |
+
+Patterns they show:
+
+- **Seed the machine before the agent starts.** `computer({ conversationId: host.root.id })` returns the environment
+  the agent's tools will use, with the conversation's working directory as `cwd`, so the program can write files and
+  run commands there first, and check them afterwards.
+- **Check outcomes, not answers.** A model can say it is done when it is not. Each example decides pass or fail from
+  the machine's state, and exits non-zero on a failure, so it can run as a smoke test of the whole stack.
+- **Cheapest tool first.** The research agent reads pages as text and never needs a screenshot; the sign-up agent has
+  only the screen, as a person would, which costs more tokens per step.
+- **Keep the browser on a leash.** `allowHosts` limits where `navigate` goes, and the sign-up site listens only inside
+  the guest.
+
 ### Setting up the Firecracker host
 
 `infra/firecracker/setup.sh` prepares a Linux x86_64 machine with KVM to run gbot's microVMs, then boots one to prove

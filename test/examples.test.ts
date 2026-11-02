@@ -111,6 +111,28 @@ describe("examples", () => {
 		);
 	});
 
+	it("bugfix-agent fixes a failing test, and the program checks the commit", async () => {
+		const out = await example("bugfix-agent");
+		expect(out).toContain("project: committed, npm test exits 1");
+		expect(out).toContain("check: tests pass (# pass 6, # fail 0)");
+		expect(out).toContain("check: work tree clean");
+		expect(out).toContain("check: commits: Accept seconds with more than one digit <- Parse durations");
+		expect(out).toContain("result: fixed");
+	});
+
+	it("research-agent browses for a release and writes a report the program checks", async () => {
+		const out = await example("research-agent");
+		expect(out).toContain("report.md:\n# Firecracker v1.17.0\n");
+		expect(out).toContain("check: report names v1.17.0, expected v1.17.0: match");
+	});
+
+	it("signup-agent works a desktop with the mouse and keyboard", async () => {
+		const out = await example("signup-agent");
+		expect(out).toMatch(/view: http:\/\/127\.0\.0\.1:\d+\/#[\w-]{22} \(view only\)/);
+		expect(out).toContain("agent: I filled in the form for Ada Lovelace, weekly, and submitted it.");
+		expect(out).toContain("check: 13 actions on the fake desktop (no site offline)");
+	});
+
 	it("computer-use runs a batch of actions on a fake desktop", async () => {
 		const out = await example("computer-use");
 		expect(out).toContain("machine: fakeDesktop");
