@@ -26,6 +26,8 @@ import { defineAgent } from "@gbot/sdk";
 import { AgentHost } from "@gbot/server";
 
 const live = process.env.GBOT_FC === "1" && Boolean(process.env.ANTHROPIC_API_KEY);
+// Claude Sonnet 5.5 by default; GBOT_MODEL picks another, such as claude-opus-5-5 or claude-haiku-5-5.
+const MODEL = process.env.GBOT_MODEL ?? "claude-sonnet-5-5";
 const data = await mkdtemp(join(tmpdir(), "gbot-bugfix-agent-"));
 const log = (text: string) => process.stdout.write(`[computer] ${text}`);
 
@@ -77,7 +79,7 @@ if (process.env.GBOT_FC === "1") {
 const models = createModels();
 if (live) {
 	models.setProvider(anthropicProvider());
-	console.log("model: Claude Opus 5.5");
+	console.log(`model: ${MODEL}`);
 } else {
 	const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
 	faux.setResponses([
@@ -113,7 +115,7 @@ if (live) {
 
 const agent = defineAgent({
 	name: "bugfix",
-	model: live ? { provider: "anthropic", modelId: "claude-opus-5-5" } : { provider: "faux", modelId: "faux-1" },
+	model: live ? { provider: "anthropic", modelId: MODEL } : { provider: "faux", modelId: "faux-1" },
 	instructions:
 		"You are a careful software engineer with a Linux computer that has git and Node.js. Find the root cause before " +
 		"changing code, keep the fix minimal, run the tests to prove it, and commit with a message that says why. " +

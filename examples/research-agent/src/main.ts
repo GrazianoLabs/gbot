@@ -32,6 +32,8 @@ import { defineAgent } from "@gbot/sdk";
 import { AgentHost } from "@gbot/server";
 
 const live = process.env.GBOT_FC === "1" && Boolean(process.env.ANTHROPIC_API_KEY);
+// Claude Sonnet 5.5 by default; GBOT_MODEL picks another, such as claude-opus-5-5 or claude-haiku-5-5.
+const MODEL = process.env.GBOT_MODEL ?? "claude-sonnet-5-5";
 const data = await mkdtemp(join(tmpdir(), "gbot-research-agent-"));
 const log = (text: string) => process.stdout.write(`[computer] ${text}`);
 const RELEASES = "https://github.com/firecracker-microvm/firecracker/releases";
@@ -46,7 +48,7 @@ if (live) {
 	computer = firecrackerComputer({ stateDir: join(data, "vm"), image: "desktop", memMib: 2048, jailer, onLog: log });
 	browser = desktopBrowser({ allowHosts: ["github.com"] });
 	models.setProvider(anthropicProvider());
-	console.log(`machine: Firecracker microVM, desktop image${jailer ? ", jailed" : ""}; model: Claude Opus 5.5`);
+	console.log(`machine: Firecracker microVM, desktop image${jailer ? ", jailed" : ""}; model: ${MODEL}`);
 } else {
 	computer = microvmComputer(testVm({ root: join(data, "machine") }), { onLog: log });
 	const pages = fakeBrowser({
@@ -87,7 +89,7 @@ if (live) {
 
 const agent = defineAgent({
 	name: "researcher",
-	model: live ? { provider: "anthropic", modelId: "claude-opus-5-5" } : { provider: "faux", modelId: "faux-1" },
+	model: live ? { provider: "anthropic", modelId: MODEL } : { provider: "faux", modelId: "faux-1" },
 	instructions:
 		"You are a research assistant with a Linux computer and a web browser. Read pages with the browser tools: prefer " +
 		"get_page_text and find over screenshots. Write files with the file tools. Be brief in your answer.",

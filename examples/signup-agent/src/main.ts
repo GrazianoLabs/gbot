@@ -30,6 +30,8 @@ import { defineAgent } from "@gbot/sdk";
 import { AgentHost, type HostPort, startViewServer } from "@gbot/server";
 
 const live = process.env.GBOT_FC === "1" && Boolean(process.env.ANTHROPIC_API_KEY);
+// Claude Sonnet 5.5 by default; GBOT_MODEL picks another, such as claude-opus-5-5 or claude-haiku-5-5.
+const MODEL = process.env.GBOT_MODEL ?? "claude-sonnet-5-5";
 const data = await mkdtemp(join(tmpdir(), "gbot-signup-agent-"));
 const log = (text: string) => process.stdout.write(`[computer] ${text}`);
 const cleanup: (() => Promise<void>)[] = [() => rm(data, { recursive: true, force: true })];
@@ -84,7 +86,7 @@ try {
 		screen = {}; // the VM's screen, through xdotool
 		vnc = { host: "172.16.0.2", port: 5900 };
 		models.setProvider(anthropicProvider());
-		console.log(`machine: Firecracker microVM, desktop image${jailer ? ", jailed" : ""}; model: Claude Opus 5.5`);
+		console.log(`machine: Firecracker microVM, desktop image${jailer ? ", jailed" : ""}; model: ${MODEL}`);
 	} else {
 		computer = microvmComputer(testVm({ root: join(data, "machine") }));
 		const desktop = fakeDesktop();
@@ -130,7 +132,7 @@ try {
 
 	const agent = defineAgent({
 		name: "signup",
-		model: live ? { provider: "anthropic", modelId: "claude-opus-5-5" } : { provider: "faux", modelId: "faux-1" },
+		model: live ? { provider: "anthropic", modelId: MODEL } : { provider: "faux", modelId: "faux-1" },
 		instructions:
 			"You have a Linux desktop with a 1280x800 screen. Use the computer tools to see it and work it with the mouse " +
 			"and keyboard. Chrome's launcher is the first icon in the panel at the bottom left. Finish each batch of actions " +

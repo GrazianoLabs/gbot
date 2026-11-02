@@ -760,9 +760,10 @@ adds the jailer and `GBOT_VIEW_HOLD=1` keeps the view up at the end.
 ### Real agents on the VM
 
 The examples above script the model so they run offline. Three examples are real agents: with `GBOT_FC=1` and
-`ANTHROPIC_API_KEY`, Claude Opus 5.5 does an open-ended task on its own microVM, and the program then checks the
+`ANTHROPIC_API_KEY`, Claude does an open-ended task on its own microVM, and the program then checks the
 outcome on the VM instead of trusting the agent's answer. Each keeps its state in SQLite and prints its token use and
-cost. Offline they fall back to a scripted model, so CI runs them too.
+cost. Offline they fall back to a scripted model, so CI runs them too. They use Claude Sonnet 5.5 by default;
+`GBOT_MODEL` picks another model, such as `claude-opus-5-5` or `claude-haiku-5-5`.
 
 | Example | Task | Tools | How the program checks it |
 | --- | --- | --- | --- |
@@ -770,8 +771,8 @@ cost. Offline they fall back to a scripted model, so CI runs them too.
 | [research-agent](../examples/research-agent/src/main.ts) | Find Firecracker's newest release on GitHub and write `report.md` | `browserUse({ browser: desktopBrowser({ allowHosts: ["github.com"] }) })` and `CodingTools` on the desktop image | The version in the report is GitHub's API's latest release |
 | [signup-agent](../examples/signup-agent/src/main.ts) | Open Chrome and fill in a sign-up form | `computerUse()` only, on the desktop image, jailed with `GBOT_FC_JAILER=1` | The site, which the program serves on the guest's loopback with Python, logged the right fields |
 
-On nucbox on 2026-11-02, all three passed live: bugfix-agent in 12 s for $0.03, research-agent in 19 s for $0.12, and
-signup-agent, jailed, in 24 s for $0.08, each including the VM's boot of about 2.5 s.
+On nucbox on 2026-11-02, all three passed live on Claude Opus 5.5: bugfix-agent in 12 s for $0.03, research-agent in
+19 s for $0.12, and signup-agent, jailed, in 24 s for $0.08, each including the VM's boot of about 2.5 s.
 
 Patterns they show:
 
