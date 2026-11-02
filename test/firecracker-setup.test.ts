@@ -10,8 +10,8 @@ const dir = join(import.meta.dirname, "..", "infra", "firecracker");
 const script = join(dir, "setup.sh");
 
 /**
- * Only the steps that touch nothing run here: no downloads, no sudo, no KVM. The full run (install, network, smoke) is
- * done on the Firecracker host itself; see the Programmer's Manual, section 10.
+ * Only the steps that touch nothing run here: no downloads, no sudo, no KVM. The full run (install, network, tools,
+ * smoke) is done on the Firecracker host itself; see the Programmer's Manual, section 10.
  */
 describe.skipIf(process.platform !== "linux")("infra/firecracker/setup.sh", () => {
 	let home: string;
@@ -39,7 +39,13 @@ describe.skipIf(process.platform !== "linux")("infra/firecracker/setup.sh", () =
 	it("pins every download to a SHA-256", async () => {
 		const versions = await readFile(join(dir, "versions.env"), "utf8");
 		expect(versions).toMatch(/^FIRECRACKER_VERSION=v\d+\.\d+\.\d+$/m);
-		for (const name of ["FIRECRACKER_TGZ_SHA256", "GUEST_KERNEL_SHA256", "GUEST_ROOTFS_SHA256"]) {
+		expect(versions).toMatch(/^NODE_VERSION=v22\.\d+\.\d+$/m);
+		for (const name of [
+			"FIRECRACKER_TGZ_SHA256",
+			"GUEST_KERNEL_SHA256",
+			"GUEST_ROOTFS_SHA256",
+			"NODE_TARBALL_SHA256",
+		]) {
 			expect(versions).toMatch(new RegExp(`^${name}=[0-9a-f]{64}$`, "m"));
 		}
 	});
@@ -49,6 +55,7 @@ describe.skipIf(process.platform !== "linux")("infra/firecracker/setup.sh", () =
 		expect(code).toBe(0);
 		expect(out).toContain("Usage:");
 		expect(out).toContain("network-down");
+		expect(out).toMatch(/^ {2}tools {9}build the tools image/m);
 		expect((await setup(["no-such-command"])).code).toBe(2);
 	});
 
@@ -59,8 +66,8 @@ describe.skipIf(process.platform !== "linux")("infra/firecracker/setup.sh", () =
 		expect(out).toContain("Fix the failures above");
 	});
 
-	it("smoke refuses to run before install", async () => {
-		const { code, out } = await setup(["smoke"]);
+	it.each(["smoke", "tools"])("%s refuses to run before install", async (command) => {
+		const { code, out } = await setup([command]);
 		expect(code).toBe(1);
 		expect(out).toContain(`run '${script} install' first`);
 	});

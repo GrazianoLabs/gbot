@@ -16,24 +16,31 @@ ROOTFS_SIZE="${GBOT_FC_ROOTFS_SIZE:-4G}"
 DNS="${GBOT_FC_DNS:-1.1.1.1 8.8.8.8}"
 VCPUS="${GBOT_FC_VCPUS:-2}"
 MEM_MIB="${GBOT_FC_MEM_MIB:-1024}"
+# Ubuntu packages baked into the tools image, on top of Node.js from versions.env.
+PACKAGES="${GBOT_FC_PACKAGES:-git build-essential python3-pip python3-venv jq ripgrep unzip zip wget xz-utils less vim-tiny file procps ca-certificates}"
 
 S3="https://s3.amazonaws.com/spec.ccfc.min"
 RELEASES="https://github.com/firecracker-microvm/firecracker/releases/download"
+NODE_DIST="https://nodejs.org/dist"
 SELF="$HERE/$(basename "${BASH_SOURCE[0]}")"
 KEY="$FC_HOME/keys/id_ed25519"
 KNOWN_HOSTS="$FC_HOME/keys/known_hosts"
+BASE_IMAGE="$FC_HOME/images/${GUEST_ROOTFS%.squashfs}.ext4"
+TOOLS_IMAGE="$FC_HOME/images/${GUEST_ROOTFS%.squashfs}-tools.ext4"
 
 usage() {
 	cat <<EOF
 Usage: $0 [command]
 
 Commands (default: all):
-  all           check, install, network, then smoke
+  all           check, install, network, tools, then smoke
   check         report whether this host can run Firecracker; changes nothing
   install       download Firecracker $FIRECRACKER_VERSION, the jailer, guest kernel and rootfs into GBOT_FC_HOME,
                 verify each SHA-256, and build the guest disk image with an SSH key (no sudo needed with fakeroot)
   network       create tap device $TAP owned by $(id -un), turn on IPv4 forwarding, add NAT rules (uses sudo)
   network-down  undo what 'network' did
+  tools         build the tools image that agents' VMs start from: boot the guest image once, install git, build
+                tools, Python tooling, ripgrep, jq and Node.js $NODE_VERSION inside it, and save it (no sudo)
   smoke         boot one microVM, run a command in it over SSH, and shut it down
   help          show this text
 
@@ -45,8 +52,9 @@ Environment:
   GBOT_FC_HOST_IFACE   interface to NAT out of (default: the one with the default route)
   GBOT_FC_ROOTFS_SIZE  guest disk size, sparse (default 4G)
   GBOT_FC_DNS          nameservers written into the guest (default "1.1.1.1 8.8.8.8")
-  GBOT_FC_VCPUS        vCPUs for the smoke-test VM (default 2)
-  GBOT_FC_MEM_MIB      memory for the smoke-test VM in MiB (default 1024)
+  GBOT_FC_VCPUS        vCPUs for the smoke-test and build VMs (default 2)
+  GBOT_FC_MEM_MIB      memory for the smoke-test and build VMs in MiB (default 1024)
+  GBOT_FC_PACKAGES     Ubuntu packages for the tools image (default: $PACKAGES)
 EOF
 }
 
@@ -68,7 +76,8 @@ as_root() {
 package_for() {
 	case "$1" in
 	unsquashfs) echo squashfs-tools ;;
-	mkfs.ext4) echo e2fsprogs ;;
+	mkfs.ext4 | e2fsck) echo e2fsprogs ;;
+	xz) echo xz-utils ;;
 	ssh | ssh-keygen) echo openssh-client ;;
 	ip) echo iproute2 ;;
 	sha256sum) echo coreutils ;;
@@ -192,10 +201,10 @@ cmd_check() {
 	local dir=$FC_HOME avail_kib
 	while [ ! -d "$dir" ]; do dir=$(dirname "$dir"); done
 	avail_kib=$(df -Pk "$dir" | awk 'NR == 2 {print $4}')
-	if [ "$avail_kib" -ge $((2 * 1024 * 1024)) ]; then
+	if [ "$avail_kib" -ge $((3 * 1024 * 1024)) ]; then
 		ok "$((avail_kib / 1024 / 1024)) GiB free for $FC_HOME"
 	else
-		bad "only $((avail_kib / 1024)) MiB free at $dir; the install needs about 2 GiB"
+		bad "only $((avail_kib / 1024)) MiB free at $dir; the install and the tools image need about 3 GiB"
 		failed=1
 	fi
 
@@ -239,7 +248,7 @@ cmd_install() {
 	step "Guest root filesystem from $GUEST_ROOTFS"
 	local squashfs="$FC_HOME/downloads/$GUEST_ROOTFS"
 	fetch "$S3/$FC_CI_ARTIFACTS/x86_64/$GUEST_ROOTFS" "$squashfs" "$GUEST_ROOTFS_SHA256"
-	local image="$FC_HOME/images/${GUEST_ROOTFS%.squashfs}.ext4" stamp
+	local image=$BASE_IMAGE stamp
 	stamp="$GUEST_ROOTFS_SHA256 $(ssh-keygen -lf "$KEY.pub" | awk '{print $2}') $ROOTFS_SIZE $DNS"
 	if [ -f "$image" ] && [ -f "$KNOWN_HOSTS" ] && [ "$(cat "$image.stamp" 2>/dev/null)" = "$stamp" ]; then
 		ok "$image (already built)"
@@ -247,8 +256,27 @@ cmd_install() {
 		build_image "$squashfs" "$image"
 		printf '%s\n' "$stamp" >"$image.stamp"
 	fi
+	point_rootfs >/dev/null
+	note "Installed in $FC_HOME. Next: '$0 network', then '$0 tools' and '$0 smoke'."
+}
+
+# What the tools image is built from: the base image's stamp, Node.js and the package list. 'tools' builds it again when
+# any of them changes.
+tools_stamp() {
+	cat "$BASE_IMAGE.stamp"
+	printf 'node %s %s\npackages %s\n' "$NODE_VERSION" "$NODE_TARBALL_SHA256" "$PACKAGES"
+}
+
+# rootfs.ext4 is the image new microVM disks are copied from: the tools image if it was built on the current base
+# image, else the base image.
+point_rootfs() {
+	local image=$BASE_IMAGE
+	if [ -f "$TOOLS_IMAGE" ] && [ -f "$TOOLS_IMAGE.stamp" ] && [ -f "$BASE_IMAGE.stamp" ] &&
+		[ "$(head -n 1 "$TOOLS_IMAGE.stamp")" = "$(cat "$BASE_IMAGE.stamp")" ]; then
+		image=$TOOLS_IMAGE
+	fi
 	ln -sfn "images/$(basename "$image")" "$FC_HOME/rootfs.ext4"
-	note "Installed in $FC_HOME. Next: '$0 network', then '$0 smoke'."
+	echo "$image"
 }
 
 # Unpacking the squashfs and packing the ext4 image must keep root ownership inside the guest, so this part runs as
@@ -383,7 +411,8 @@ ssh_vm() {
 		-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KNOWN_HOSTS" "root@$GUEST_IP" "$@"
 }
 
-cmd_smoke() {
+# Everything a microVM boot needs: an install, KVM, and the tap device.
+require_vm_host() {
 	require_host
 	check_addresses
 	need ssh
@@ -392,15 +421,19 @@ cmd_smoke() {
 	fi
 	if [ ! -r "$KVM_DEVICE" ] || [ ! -w "$KVM_DEVICE" ]; then die "$(id -un) cannot use $KVM_DEVICE; run '$0 check'"; fi
 	[ "$(tap_owner)" = "$(id -u)" ] || die "$TAP is missing or not owned by $(id -un); run '$0 network' first"
+}
 
-	step "Booting a microVM ($VCPUS vCPUs, $MEM_MIB MiB, $GUEST_KERNEL, ${GUEST_ROOTFS%.squashfs})"
+# start_vm KIND IMAGE: boot a microVM on a copy of IMAGE in a new run directory, and wait until it answers SSH.
+# Sets RUN, FC_PID and BOOT_MS. finish_vm removes the run directory; if the script exits before that, vm_cleanup stops
+# the VM and keeps the directory for its logs.
+start_vm() {
+	local kind=$1 image=$2 started now
 	mkdir -p "$FC_HOME/runs"
-	RUN=$(mktemp -d "$FC_HOME/runs/smoke.XXXXXX")
+	RUN=$(mktemp -d "$FC_HOME/runs/$kind.XXXXXX")
 	FC_PID=""
-	SMOKE_DONE=0
-	trap smoke_cleanup EXIT
+	trap vm_cleanup EXIT
 	# Each VM writes to its own copy of the disk, so the installed image stays clean.
-	cp --sparse=always "$(readlink -f "$FC_HOME/rootfs.ext4")" "$RUN/rootfs.ext4"
+	cp --sparse=always "$(readlink -f "$image")" "$RUN/rootfs.ext4"
 	cat >"$RUN/vm.json" <<EOF
 {
   "boot-source": {
@@ -416,7 +449,6 @@ cmd_smoke() {
   "machine-config": { "vcpu_count": $VCPUS, "mem_size_mib": $MEM_MIB }
 }
 EOF
-	local started now
 	started=$(date +%s%N)
 	"$FC_HOME/bin/firecracker" --no-api --config-file "$RUN/vm.json" </dev/null >"$RUN/console.log" 2>&1 &
 	FC_PID=$!
@@ -428,10 +460,124 @@ EOF
 		sleep 0.2
 	done
 	now=$(date +%s%N)
-	ok "booted and answered SSH in $(((now - started) / 1000000)) ms"
+	BOOT_MS=$(((now - started) / 1000000))
+}
+
+# stop_vm SECONDS: shut the guest down from inside (with reboot=k, Firecracker then exits). Fails if it is still running
+# after SECONDS.
+stop_vm() {
+	local tries=$(($1 * 5)) _
+	ssh_vm 'sync; reboot' 2>/dev/null || true
+	for _ in $(seq 1 "$tries"); do
+		kill -0 "$FC_PID" 2>/dev/null || return 0
+		sleep 0.2
+	done
+	return 1
+}
+
+kill_vm() {
+	if [ -n "${FC_PID:-}" ] && kill -0 "$FC_PID" 2>/dev/null; then
+		kill "$FC_PID" 2>/dev/null || true
+		wait "$FC_PID" 2>/dev/null || true
+	fi
+	FC_PID=""
+}
+
+finish_vm() {
+	kill_vm
+	rm -rf "$RUN"
+	RUN=""
+}
+
+vm_cleanup() {
+	kill_vm
+	if [ -n "${RUN:-}" ]; then
+		rm -f "$RUN/rootfs.ext4"
+		printf 'Kept %s for its logs and VM config.\n' "$RUN" >&2
+	fi
+}
+
+cmd_tools() {
+	require_vm_host
+	need curl sha256sum xz e2fsck
+	if [ ! -f "$BASE_IMAGE" ] || [ ! -f "$BASE_IMAGE.stamp" ]; then die "no $BASE_IMAGE; run '$0 install' first"; fi
+	local stamp
+	stamp=$(tools_stamp)
+	if [ -f "$TOOLS_IMAGE" ] && [ "$(cat "$TOOLS_IMAGE.stamp" 2>/dev/null)" = "$stamp" ]; then
+		step "Tools image"
+		ok "$TOOLS_IMAGE (already built)"
+		note "rootfs.ext4 points to $(basename "$(point_rootfs)")."
+		return
+	fi
+
+	step "Node.js $NODE_VERSION for the guest"
+	local node="node-$NODE_VERSION-linux-x64.tar.xz"
+	mkdir -p "$FC_HOME/downloads"
+	fetch "$NODE_DIST/$NODE_VERSION/$node" "$FC_HOME/downloads/$node" "$NODE_TARBALL_SHA256"
+
+	step "Building the tools image from ${GUEST_ROOTFS%.squashfs} ($VCPUS vCPUs, $MEM_MIB MiB)"
+	start_vm tools "$BASE_IMAGE"
+	ok "booted the build VM in $BOOT_MS ms"
+	local log="$RUN/build.log"
+	note "installing $PACKAGES (output in $log)"
+	# The guest image ships without dpkg's database and apt's directories, so apt sees nothing installed and also
+	# installs the requested packages' dependencies, over the copies already in the image.
+	# shellcheck disable=SC2086 # one argument per package
+	ssh_vm 'bash -s' -- $PACKAGES >"$log" 2>&1 <<'GUEST' || die "installing the packages failed; the end of $log says why"
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+mkdir -p /var/cache/apt/archives/partial /var/lib/apt/lists/partial /var/lib/dpkg/info /var/lib/dpkg/updates /var/log
+[ -e /var/lib/dpkg/status ] || : >/var/lib/dpkg/status
+apt-get update -q
+apt-get install -y -q --no-install-recommends -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@"
+apt-get clean
+GUEST
+	ok "installed $(grep -c '^Setting up ' "$log") packages, with dependencies"
+
+	# Unpacked into /usr/local, so node, npm and npx are on the default PATH and global npm installs land there too.
+	xz -dc "$FC_HOME/downloads/$node" |
+		ssh_vm 'tar -xf - -C /usr/local --strip-components=1 --no-same-owner &&
+			mkdir -p /usr/local/share/doc/node && mv /usr/local/CHANGELOG.md /usr/local/LICENSE /usr/local/README.md /usr/local/share/doc/node/' \
+			>>"$log" 2>&1 || die "installing Node.js failed; the end of $log says why"
+	ok "Node.js $(ssh_vm 'node --version'), npm $(ssh_vm 'npm --version')"
+
+	# A record of what is in the image, in the guest and next to the image.
+	local manifest="$RUN/manifest"
+	{
+		printf 'gbot tools image, built %s by infra/firecracker/setup.sh tools\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+		printf 'base: %s (sha256 %s)\n' "$GUEST_ROOTFS" "$GUEST_ROOTFS_SHA256"
+		printf 'node: %s (sha256 %s)\n' "$NODE_VERSION" "$NODE_TARBALL_SHA256"
+		printf 'packages:\n'
+		ssh_vm "dpkg-query -W -f='  \${Package} \${Version}\n' $PACKAGES"
+	} >"$manifest"
+	ssh_vm 'cat >/etc/gbot-image' <"$manifest"
+
+	stop_vm 30 || die "the build VM did not shut down in 30 s, so its disk may be incomplete"
+	e2fsck -fn "$RUN/rootfs.ext4" >>"$log" 2>&1 || die "the built disk failed e2fsck; see $log"
+	ok "the build VM shut down and its disk is clean"
+
+	mv "$RUN/rootfs.ext4" "$TOOLS_IMAGE"
+	cp "$manifest" "$TOOLS_IMAGE.manifest"
+	printf '%s\n' "$stamp" >"$TOOLS_IMAGE.stamp"
+	finish_vm
+	ok "$TOOLS_IMAGE (what is in it: $TOOLS_IMAGE.manifest)"
+	note "rootfs.ext4 points to $(basename "$(point_rootfs)"). An agent's disk is copied from it when the agent's VM"
+	note "first boots, so agents started before now keep their old disk until you delete its disk.ext4."
+}
+
+cmd_smoke() {
+	require_vm_host
+	local image
+	image=$(readlink -f "$FC_HOME/rootfs.ext4")
+	step "Booting a microVM ($VCPUS vCPUs, $MEM_MIB MiB, $GUEST_KERNEL, $(basename "$image" .ext4))"
+	start_vm smoke "$image"
+	ok "booted and answered SSH in $BOOT_MS ms"
 
 	# shellcheck disable=SC2016 # expanded in the guest
 	ssh_vm 'uname -srm; . /etc/os-release; echo "$PRETTY_NAME"; echo "$(nproc) vCPUs, $(($(awk "/MemTotal/ {print \$2}" /proc/meminfo) / 1024)) MiB"; df -h / | awk "NR == 2 {print \$2 \" disk, \" \$4 \" free\"}"' |
+		sed 's/^/  guest /'
+	# shellcheck disable=SC2016 # expanded in the guest
+	ssh_vm 'found=""; for t in git gcc make python3 pip3 node npm rg jq; do command -v "$t" >/dev/null && found="$found $t"; done; echo "tools:${found:- none beyond the base image}"' |
 		sed 's/^/  guest /'
 	if ssh_vm 'curl -fsS -o /dev/null --max-time 10 https://github.com'; then
 		ok "the guest reached https://github.com through NAT"
@@ -439,38 +585,20 @@ EOF
 		note "warn  the guest could not reach https://github.com; check DNS ($DNS) and the host firewall"
 	fi
 
-	ssh_vm reboot 2>/dev/null || true
-	local _
-	for _ in $(seq 1 50); do
-		kill -0 "$FC_PID" 2>/dev/null || break
-		sleep 0.2
-	done
-	if kill -0 "$FC_PID" 2>/dev/null; then
-		note "warn  the guest did not shut down in 10 s; stopping firecracker"
-	else
+	if stop_vm 10; then
 		ok "the microVM shut down"
+	else
+		note "warn  the guest did not shut down in 10 s; stopping firecracker"
 	fi
-	SMOKE_DONE=1
+	finish_vm
 	note "Firecracker works on this host."
-}
-
-smoke_cleanup() {
-	if [ -n "${FC_PID:-}" ] && kill -0 "$FC_PID" 2>/dev/null; then
-		kill "$FC_PID" 2>/dev/null || true
-		wait "$FC_PID" 2>/dev/null || true
-	fi
-	if [ "${SMOKE_DONE:-0}" = 1 ]; then
-		rm -rf "$RUN"
-	elif [ -n "${RUN:-}" ]; then
-		rm -f "$RUN/rootfs.ext4"
-		printf 'Kept %s for its console log and VM config.\n' "$RUN" >&2
-	fi
 }
 
 cmd_all() {
 	cmd_check || exit 1
 	cmd_install
 	cmd_network
+	cmd_tools
 	cmd_smoke
 }
 
@@ -480,6 +608,7 @@ check) cmd_check ;;
 install) cmd_install ;;
 network) cmd_network ;;
 network-down) cmd_network_down ;;
+tools) cmd_tools ;;
 smoke) cmd_smoke ;;
 help | -h | --help) usage ;;
 _build-image)

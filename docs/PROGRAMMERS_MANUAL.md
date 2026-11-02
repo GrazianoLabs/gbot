@@ -333,18 +333,19 @@ network step.
 
 ```bash
 sudo apt install curl squashfs-tools e2fsprogs openssh-client iproute2 iptables fakeroot
-infra/firecracker/setup.sh          # check, install, network, smoke
+infra/firecracker/setup.sh          # check, install, network, tools, smoke
 ```
 
 Each step is also a command of its own, and every command is safe to run again:
 
 | Command | What it does | Needs |
 | --- | --- | --- |
-| `check` | Reports whether the host can run Firecracker: x86_64, VT-x or AMD-V, read-write `/dev/kvm` and `/dev/net/tun`, the tools above, 2 GiB free. Changes nothing | |
+| `check` | Reports whether the host can run Firecracker: x86_64, VT-x or AMD-V, read-write `/dev/kvm` and `/dev/net/tun`, the tools above, 3 GiB free. Changes nothing | |
 | `install` | Downloads Firecracker, the jailer, a guest kernel and a guest root filesystem, and checks each one's SHA-256. Generates an SSH key and builds the guest disk image | Internet; `fakeroot`, or else `sudo` |
 | `network` | Creates tap device `gbot-tap0` owned by you with `172.16.0.1/30`. Turns on IPv4 forwarding and adds three iptables rules, tagged `gbot`, that NAT the guest to the internet | `sudo` |
 | `network-down` | Removes the tap device and the rules. Turns forwarding off again if it was off before | `sudo` |
-| `smoke` | Boots a microVM on a copy of the disk and runs a command in it over SSH. Prints the guest's kernel, OS, vCPUs, memory and disk, checks that the guest reaches `https://github.com`, then shuts it down | KVM, `network` |
+| `tools` | Builds the tools image that agents' VMs start from. It boots the guest image once, installs developer tools and Node.js inside it with `apt-get`, shuts it down cleanly and checks the disk with `e2fsck`. Takes a few minutes, then is a no-op until its inputs change | KVM, `network`, internet |
+| `smoke` | Boots a microVM on a copy of the disk and runs a command in it over SSH. Prints the guest's kernel, OS, vCPUs, memory, disk and developer tools, checks that the guest reaches `https://github.com`, then shuts it down | KVM, `network` |
 
 The tap device and the iptables rules are lost on reboot. Run `infra/firecracker/setup.sh network` again after the host
 restarts.
@@ -355,10 +356,11 @@ Everything is installed in `GBOT_FC_HOME`, which defaults to `~/.local/share/gbo
 | --- | --- |
 | `bin/firecracker`, `bin/jailer` | The release binaries |
 | `vmlinux` | Link to the guest kernel in `kernels/` |
-| `rootfs.ext4` | Link to the guest disk image in `images/`, 4 GiB sparse (about 450 MB on disk) |
+| `rootfs.ext4` | Link to the image new VM disks are copied from: the tools image once `tools` has built it, else the base image. Both are 4 GiB sparse, about 1.3 GB and 450 MB on disk |
+| `images/*-tools.ext4.manifest` | What the tools image holds: its base, Node.js version, and each package's version. The guest has the same file as `/etc/gbot-image` |
 | `keys/id_ed25519`, `keys/known_hosts` | The key that logs in to the guest as root, and the guest's host key, listed under the name `gbot-vm` |
 | `downloads/` | The verified downloads, kept so that a rebuild needs no network |
-| `runs/` | One directory per smoke-test boot. A failed boot keeps its `console.log` and `vm.json` here |
+| `runs/` | One directory per smoke-test or build boot. A failed boot keeps its `console.log`, `vm.json` and, for `tools`, `build.log` here |
 | `network.env` | What `network` changed, so that `network-down` can undo it |
 
 How the guest is built:
@@ -369,15 +371,28 @@ How the guest is built:
   - new SSH host keys, because the published image gives everyone the same ones;
   - nameservers in `/etc/resolv.conf`;
   - the hostname `gbot-vm`.
+- **What `tools` adds to that:**
+  - git, `build-essential` (gcc, g++, make), `python3-pip` and `python3-venv`, ripgrep, jq, zip and unzip, wget,
+    xz-utils, less, vim-tiny, file, procps and ca-certificates. Set `GBOT_FC_PACKAGES` to choose others;
+  - Node.js v22 with npm and npx, unpacked into `/usr/local`, so they are on the default `PATH` and `npm install -g`
+    works.
+- **apt in the guest:** Firecracker's image ships without dpkg's database, so the first `apt-get install` sees nothing
+  installed and also reinstalls the dependencies already in the image. `tools` does this once. The database then lists
+  everything it installed, and an agent can run `apt-get update && apt-get install` as root for anything else.
 - **Address:** the guest gets `172.16.0.2`, with `172.16.0.1` as its gateway, from the kernel's `ip=` boot argument.
-- **Disk:** each VM writes to its own copy of the disk image, so the installed image stays clean.
+- **Disk:** each VM writes to its own copy of the disk image, so the installed images stay clean. An agent's computer
+  copies `rootfs.ext4` when its VM first boots and keeps that disk. An agent created before you rebuild the tools image
+  keeps its old tools until you delete `disk.ext4` in its `stateDir`, which also deletes its files.
 
 The pinned versions and checksums are in `infra/firecracker/versions.env`: Firecracker v1.17.0, guest kernel
-`vmlinux-6.1.188`, and `ubuntu-24.04.squashfs` from CI build `20261028-84df49062576-0`. To upgrade, change the versions
-and their SHA-256 sums together, then run `install` again; it rebuilds the image when the inputs change.
+`vmlinux-6.1.188`, `ubuntu-24.04.squashfs` from CI build `20261028-84df49062576-0`, and Node.js v22.23.4. To upgrade,
+change the versions and their SHA-256 sums together, then run `install` and `tools` again. Each rebuilds its image when
+its inputs change. Ubuntu packages are not pinned: `tools` installs the current ones from the Ubuntu archive and records
+their versions in the manifest.
 
 The `help` command lists the environment variables that change these defaults: the install directory, tap name,
-addresses, NAT interface, disk size, nameservers, and the smoke VM's vCPUs and memory.
+addresses, NAT interface, disk size, nameservers, the tools image's packages, and the smoke and build VMs' vCPUs and
+memory.
 
 The smoke test runs Firecracker as your user, without the jailer. Milestone 3 settles how gbot jails, snapshots and
 restores the agent's VM.
