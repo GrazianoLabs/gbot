@@ -10,7 +10,7 @@ export interface LocalComputerOptions {
 
 /**
  * A development computer: each conversation gets its own directory on this machine, with no isolation. Use it for
- * local work and tests; the Docker computer (milestone 3) is the one to give an agent you do not fully trust.
+ * local work and tests; `firecrackerComputer()` is the one to give an agent you do not fully trust.
  *
  * Returns a factory for pi-durable's `HarnessOptions.env`.
  */

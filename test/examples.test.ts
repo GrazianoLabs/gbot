@@ -11,6 +11,7 @@ const root = join(import.meta.dirname, "..", "examples");
 function offlineEnv(): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = { ...process.env, NODE_NO_WARNINGS: "1" };
 	delete env.ANTHROPIC_API_KEY; // always the faux model in tests
+	delete env.GBOT_FC; // and never a real microVM
 	return env;
 }
 
@@ -73,6 +74,13 @@ describe("examples", () => {
 		expect(out).toContain("server 1 killed with SIGKILL");
 		expect(out).toContain("server 2 found 1 unanswered input(s): deploy-1");
 		expect(out).toContain("answer: Done: deployed build 42.");
+	});
+
+	it("vm-computer runs the agent's tools on its machine", async () => {
+		const out = await example("vm-computer");
+		expect(out).toContain("machine: testVm");
+		expect(out).toContain("The computer printed:\nhello from the agent's computer\nLinux\n");
+		expect(out).toContain("[computer] test-vm: stopping (closing)");
 	});
 
 	it("durable-reminder fires after a server restart", async () => {
