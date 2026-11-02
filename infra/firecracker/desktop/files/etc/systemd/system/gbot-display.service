@@ -1,0 +1,15 @@
+[Unit]
+Description=gbot desktop: virtual display :0 (Xvfb)
+
+[Service]
+User=agent
+EnvironmentFile=/etc/gbot/desktop.env
+ExecStart=/usr/bin/Xvfb :0 -screen 0 ${GBOT_SCREEN}x24 -dpi 96 -nolisten tcp -noreset
+# Units that need the display start once it accepts clients.
+ExecStartPost=/usr/local/lib/gbot/wait-for-display
+ExecStartPost=/usr/bin/xsetroot -display :0 -solid "#2e3440"
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

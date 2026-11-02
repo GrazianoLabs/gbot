@@ -1,0 +1,12 @@
+#!/bin/sh
+# Waits up to 10 s for the X server on $DISPLAY (default :0) to accept clients.
+display=${DISPLAY:-:0}
+tries=0
+until xdpyinfo -display "$display" >/dev/null 2>&1; do
+	tries=$((tries + 1))
+	if [ "$tries" -ge 100 ]; then
+		echo "no X server on $display after 10 s" >&2
+		exit 1
+	fi
+	sleep 0.1
+done

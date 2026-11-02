@@ -40,11 +40,13 @@ describe.skipIf(process.platform !== "linux")("infra/firecracker/setup.sh", () =
 		const versions = await readFile(join(dir, "versions.env"), "utf8");
 		expect(versions).toMatch(/^FIRECRACKER_VERSION=v\d+\.\d+\.\d+$/m);
 		expect(versions).toMatch(/^NODE_VERSION=v22\.\d+\.\d+$/m);
+		expect(versions).toMatch(/^CHROME_VERSION=\d+\.\d+\.\d+\.\d+$/m);
 		for (const name of [
 			"FIRECRACKER_TGZ_SHA256",
 			"GUEST_KERNEL_SHA256",
 			"GUEST_ROOTFS_SHA256",
 			"NODE_TARBALL_SHA256",
+			"CHROME_ZIP_SHA256",
 		]) {
 			expect(versions).toMatch(new RegExp(`^${name}=[0-9a-f]{64}$`, "m"));
 		}
@@ -56,6 +58,8 @@ describe.skipIf(process.platform !== "linux")("infra/firecracker/setup.sh", () =
 		expect(out).toContain("Usage:");
 		expect(out).toContain("network-down");
 		expect(out).toMatch(/^ {2}tools {9}build the tools image/m);
+		expect(out).toMatch(/^ {2}desktop {7}build the desktop image/m);
+		expect(out).toMatch(/^ {2}smoke desktop /m);
 		expect((await setup(["no-such-command"])).code).toBe(2);
 	});
 
@@ -66,8 +70,8 @@ describe.skipIf(process.platform !== "linux")("infra/firecracker/setup.sh", () =
 		expect(out).toContain("Fix the failures above");
 	});
 
-	it.each(["smoke", "tools"])("%s refuses to run before install", async (command) => {
-		const { code, out } = await setup([command]);
+	it.each(["smoke", "smoke desktop", "tools", "desktop"])("%s refuses to run before install", async (command) => {
+		const { code, out } = await setup(command.split(" "));
 		expect(code).toBe(1);
 		expect(out).toContain(`run '${script} install' first`);
 	});
@@ -84,6 +88,12 @@ describe.skipIf(process.platform !== "linux")("infra/firecracker/setup.sh", () =
 			() => false,
 		);
 		if (!found) context.skip();
-		await run("shellcheck", ["-x", script]);
+		await run("shellcheck", [
+			"-x",
+			script,
+			join(dir, "desktop", "install.sh"),
+			join(dir, "desktop", "files", "usr", "local", "bin", "gbot-chrome"),
+			join(dir, "desktop", "files", "usr", "local", "lib", "gbot", "wait-for-display"),
+		]);
 	});
 });

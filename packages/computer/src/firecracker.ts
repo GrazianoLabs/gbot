@@ -26,6 +26,13 @@ export interface FirecrackerVmOptions {
 	 * `GBOT_FC_HOME`, else `~/.local/share/gbot/firecracker`.
 	 */
 	readonly home?: string;
+	/**
+	 * The image a new disk is copied from: a name, meaning `<home>/<name>.ext4`, or a path to an ext4 file. Default
+	 * `rootfs`, the tools image (or the base image before `setup.sh tools`). `desktop` is the image that
+	 * `setup.sh desktop` builds, with a screen, Chrome and an `agent` user; give it `memMib: 2048`. A machine whose disk
+	 * already exists keeps it, and refuses to start if the disk was copied from another image.
+	 */
+	readonly image?: string;
 	/** Default `gbot-vm`. */
 	readonly name?: string;
 	/** Tap device made by `setup.sh network`; default `gbot-tap0`. */
@@ -49,21 +56,29 @@ export function firecrackerHome(): string {
 }
 
 /**
- * Why this host cannot boot the microVM right now, or `undefined` when it can: Firecracker installed, `/dev/kvm`
- * usable, and the tap device present and owned by this user. Each reason names the `setup.sh` step that fixes it.
+ * Why this host cannot boot the microVM right now, or `undefined` when it can: Firecracker installed, the image built,
+ * `/dev/kvm` usable, and the tap device present and owned by this user. Each reason names the `setup.sh` step that
+ * fixes it.
  */
 export async function firecrackerHostProblem(
-	options: Pick<FirecrackerVmOptions, "home" | "tap"> = {},
+	options: Pick<FirecrackerVmOptions, "home" | "tap" | "image"> = {},
 ): Promise<string | undefined> {
 	if (process.platform !== "linux" || process.arch !== "x64") {
 		return `Firecracker needs Linux on x86_64; this is ${process.platform} on ${process.arch}`;
 	}
 	const home = options.home ?? firecrackerHome();
 	const files = layout(home);
-	for (const path of [files.kernel, files.baseImage, files.key, files.knownHosts]) {
+	for (const path of [files.kernel, imagePath(home, "rootfs"), files.key, files.knownHosts]) {
 		if (!(await readable(path))) {
 			return `Firecracker is not installed in ${home} (no ${path}); run infra/firecracker/setup.sh install`;
 		}
+	}
+	const image = options.image ?? "rootfs";
+	const path = imagePath(home, image);
+	if (!(await readable(path))) {
+		return image === "desktop"
+			? `the desktop image is not built in ${home} (no ${path}); run infra/firecracker/setup.sh desktop`
+			: `the image ${path} does not exist`;
 	}
 	try {
 		await access(files.firecracker, constants.X_OK);
@@ -120,7 +135,7 @@ export function guestMac(ip: string): string {
 
 /**
  * The agent's microVM: Firecracker as installed by `infra/firecracker/setup.sh`, on a disk of its own in `stateDir`
- * that is copied from the base image at first boot and kept afterwards. Firecracker runs in its own process group, so a
+ * that is copied from its image at first boot and kept afterwards. Firecracker runs in its own process group, so a
  * gbot process that dies leaves the VM running, and the next `start()` adopts it instead of booting again.
  */
 export function firecrackerVm(options: FirecrackerVmOptions): MicroVm {
@@ -192,16 +207,36 @@ class FirecrackerVm implements MicroVm {
 	}
 
 	async #boot(): Promise<void> {
-		const problem = await firecrackerHostProblem({ home: this.#home, tap: this.#options.tap });
+		const image = this.#options.image ?? "rootfs";
+		const disk = join(this.#stateDir, "disk.ext4");
+		// Which image the disk was copied from. Disks made before gbot recorded it have no record and are not checked.
+		const source = join(this.#stateDir, "disk.image");
+		const hasDisk = await readable(disk);
+		if (hasDisk) {
+			const madeFrom = (await readFile(source, "utf8").catch(() => "")).trim();
+			if (madeFrom !== "" && madeFrom !== image) {
+				throw new Error(
+					`${disk} was copied from the ${madeFrom} image, but ${this.name} asks for ${image}. Delete the disk ` +
+						`to start over from ${image}, losing its files, or set image: "${madeFrom}".`,
+				);
+			}
+		}
+		// An existing disk needs no image.
+		const problem = await firecrackerHostProblem({
+			home: this.#home,
+			tap: this.#options.tap,
+			image: hasDisk ? undefined : image,
+		});
 		if (problem !== undefined) throw new Error(problem);
 		const files = layout(this.#home);
 		await mkdir(this.#stateDir, { recursive: true });
-		const disk = join(this.#stateDir, "disk.ext4");
-		if (!(await readable(disk))) {
-			this.#log(`${this.name}: creating its disk from ${files.baseImage}\n`);
-			// A sparse copy: the 4 GiB image holds about 450 MB of data.
-			await run("cp", ["--sparse=always", await realpath(files.baseImage), `${disk}.part`]);
+		if (!hasDisk) {
+			const from = await realpath(imagePath(this.#home, image));
+			this.#log(`${this.name}: creating its disk from ${from}\n`);
+			// A sparse copy: the 4 GiB tools image holds about 1.3 GB of data.
+			await run("cp", ["--sparse=always", from, `${disk}.part`]);
 			await rename(`${disk}.part`, disk);
+			await writeFile(source, `${image}\n`);
 		}
 		const config = microvmConfig({
 			kernel: await realpath(files.kernel),
@@ -281,10 +316,14 @@ function layout(home: string) {
 	return {
 		firecracker: join(home, "bin", "firecracker"),
 		kernel: join(home, "vmlinux"),
-		baseImage: join(home, "rootfs.ext4"),
 		key: join(home, "keys", "id_ed25519"),
 		knownHosts: join(home, "keys", "known_hosts"),
 	};
+}
+
+/** `<home>/<name>.ext4` for an image name such as `rootfs` or `desktop`; any other value is a path. */
+function imagePath(home: string, image: string): string {
+	return /^[a-z0-9][a-z0-9-]*$/.test(image) ? join(home, `${image}.ext4`) : resolve(image);
 }
 
 async function readable(path: string): Promise<boolean> {

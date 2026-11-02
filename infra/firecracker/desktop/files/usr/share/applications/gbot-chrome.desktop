@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Chrome
+Comment=Chrome for Testing, as the agent user
+Exec=/usr/local/bin/gbot-chrome %U
+Icon=/opt/chrome/product_logo_48.png
+Terminal=false
+Categories=Network;WebBrowser;
