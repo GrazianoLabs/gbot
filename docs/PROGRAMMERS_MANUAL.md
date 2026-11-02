@@ -505,6 +505,8 @@ const host = await AgentHost.open({ agent, storage, models, env: computer });
 `desktopBrowser()` connects to the DevTools the desktop image serves on the VM's port 9223. When Chrome isn't running,
 it opens it with `gbot-chrome` in the agent's computer, which boots the VM first if needed. So the agent browses in the
 same Chrome that computer use and [`gbot view`](#watching-the-agents-screen) see, and an agent can have both toolsets.
+Each action also makes a small request to the agent's computer, so a VM that only browses isn't stopped as idle, and
+one that was stopped boots again.
 Its options are `cdpBrowser()`'s, below, plus `address` (default `172.16.0.2`; pass your `guestIp` if you changed it),
 `port` (default 9223) and `startTimeoutMs` (default 30 s).
 

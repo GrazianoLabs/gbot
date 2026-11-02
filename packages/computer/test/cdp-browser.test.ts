@@ -292,11 +292,16 @@ describe.skipIf(executable === undefined)("cdpBrowser with Chrome", () => {
 
 		const commands: unknown[] = [];
 		let launched: TestChrome | undefined;
+		let touched = 0;
 		const env = {
 			exec: async (command: unknown) => {
 				commands.push(command);
 				launched = await launchChrome(executable as string, devtools);
 				return { ok: true, value: { exitCode: 0 } };
+			},
+			fileInfo: async () => {
+				touched++;
+				return { ok: true, value: {} };
 			},
 		} as unknown as ExecutionEnv;
 		const desktop = await desktopBrowser({ address: "127.0.0.1", port: devtools })(
@@ -308,12 +313,17 @@ describe.skipIf(executable === undefined)("cdpBrowser with Chrome", () => {
 			expect(opened.text).toBe(`Navigated to ${base}/two.`);
 			await desktop.run({ member: "list_tabs", input: {} }, BACKGROUND_CONTEXT);
 			expect(commands).toEqual([["gbot-chrome", "about:blank"]]);
+			// Each action counted as activity on the agent's computer, so its VM isn't stopped as idle.
+			expect(touched).toBe(2);
 		} finally {
 			(desktop as CdpBrowser).close();
 			await launched?.close();
 		}
 
-		const nothing = { exec: async () => ({ ok: true, value: { exitCode: 0 } }) } as unknown as ExecutionEnv;
+		const nothing = {
+			exec: async () => ({ ok: true, value: { exitCode: 0 } }),
+			fileInfo: async () => ({ ok: true, value: {} }),
+		} as unknown as ExecutionEnv;
 		const missing = await desktopBrowser({ address: "127.0.0.1", port: devtools, startTimeoutMs: 500 })(
 			{ env: nothing } as never,
 			BACKGROUND_CONTEXT,
