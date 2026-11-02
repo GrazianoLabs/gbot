@@ -6,6 +6,7 @@ import { localComputer } from "@gbot/computer";
 import type { AgentDefinition } from "@gbot/sdk";
 import type { EmailSettings } from "./email.ts";
 import { type RoutineSpec, routineInput } from "./routines.ts";
+import type { TelegramSettings } from "./telegram.ts";
 
 /** Where the agent's computer comes from: `"local"`, or a function that builds one, such as `firecrackerComputer()`. */
 export type ComputerSetting = "local" | ((paths: { readonly storage: string }) => NonNullable<HarnessOptions["env"]>);
@@ -42,6 +43,11 @@ export interface GbotConfig {
 	 * key and the inbound secret in the environment (`SENDGRID_API_KEY`, `GBOT_EMAIL_SECRET`).
 	 */
 	readonly email?: EmailSettings;
+	/**
+	 * The Telegram channel: the owner messages the agent's bot and gets its answers in the same chat. Keep the bot
+	 * token and the webhook secret in the environment (`TELEGRAM_BOT_TOKEN`, `GBOT_TELEGRAM_SECRET`).
+	 */
+	readonly telegram?: TelegramSettings;
 	/** Serve the live view of the agent's screen next to the API (see `gbot view`). Off unless set. */
 	readonly view?: {
 		readonly listen?: string;

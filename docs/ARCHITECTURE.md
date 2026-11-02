@@ -152,9 +152,12 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
    through a Cloudflare Tunnel on `dialogika.ai`; MCP moves to milestone 5. PRs in order: config, `gbot serve`, the
    HTTP and WebSocket API and the router (plain `node:http` and `ws`, no Hono) *(#17)*; routines, one durable
    `gbot.routine` task each, cron parsed by `croner` *(#18)*; SendGrid email (Inbound Parse webhook with a secret
-   path, owners authenticated by DKIM or SPF, threaded replies through Mail Send); Telegram.
+   path, owners authenticated by DKIM or SPF, threaded replies through Mail Send) *(#19)*; Telegram (webhook checked by
+   the `X-Telegram-Bot-Api-Secret-Token` header, owners by user ID in private chats, `setWebhook` at start, answers as
+   plain-text replies split at 4096 characters).
 5. **Memory and context:** layered memory, compaction while warm, file offload, approval gates, NeMo Gym rollout
-   export.
+   export. With the approval gates: a `send_email` tool for third parties (config allowlist; anyone else needs the
+   owner's approval), decided 2026-11-02.
 6. **Hardening:** Postgres storage, helpers as child conversations, shell-command auto-review, telemetry.
 7. **Evaluation:** eval runner, graders, simulated world; then the Gym agent endpoint and online evaluation.
 
