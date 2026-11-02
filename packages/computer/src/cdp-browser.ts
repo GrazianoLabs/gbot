@@ -390,7 +390,9 @@ export function cdpBrowser(options: CdpBrowserOptions): CdpBrowser {
 			.sort((a, b) => Number(a.id.slice(4)) - Number(b.id.slice(4)))
 			.map((tab) => ({
 				tab_id: tab.id,
-				title: tab.title,
+				// A tab that has not committed its first page, such as a new about:blank one, has no title yet for a
+				// moment; Chrome's tab strip shows its URL then, and so does the tab list.
+				title: tab.title || tab.url,
 				url: tab.url,
 				...(tab.id === state.active ? { active: true } : {}),
 			}));
