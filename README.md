@@ -10,7 +10,7 @@ The system has three parts:
 - **gbot server:** hosts one agent on a pi-durable Harness and owns the database, context, memory, messaging,
   scheduling and tool calls (`@gbot/server`).
 - **Agent's computer:** a sandbox the agent's tools reach through pi-durable's `ExecutionEnv` (`@gbot/computer`): a
-  Firecracker microVM (planned) or a local directory for development. It holds no agent state, so it can be stopped
+  Firecracker microVM or a local directory for development. It holds no agent state, so it can be stopped
   when idle and rebuilt at any time.
 
 | Read | For |
@@ -19,15 +19,15 @@ The system has three parts:
 | [Examples](examples/README.md) | Runnable programs, tested in CI |
 | [Architecture](docs/ARCHITECTURE.md) | The design, decisions and milestones |
 
-> Status: milestones 1 and 2 (scaffold, durable tasks, crash recovery, `gbot chat`), plus the Firecracker host setup
-> script that starts milestone 3. The API will change.
+> Status: milestones 1 and 2 (scaffold, durable tasks, crash recovery, `gbot chat`), and milestone 3 in progress: the
+> Firecracker host setup script and `firecrackerComputer()`. The API will change.
 
 ## Layout
 
 | Path | Package | What it holds |
 | --- | --- | --- |
 | `packages/sdk` | `@gbot/sdk` | `defineAgent()`; compiles an agent to pi-durable agent choices and extensions |
-| `packages/computer` | `@gbot/computer` | Execution environments; `localComputer()` for development |
+| `packages/computer` | `@gbot/computer` | Execution environments: `firecrackerComputer()`, and `localComputer()` for development |
 | `packages/server` | `@gbot/server` | `AgentHost`: one agent on one Harness, with recovery on open |
 | `examples/` | | Runnable examples; see [examples/README.md](examples/README.md) |
 | `infra/firecracker` | | `setup.sh` prepares a KVM host to run the agent's microVMs |
