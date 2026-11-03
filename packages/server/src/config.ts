@@ -12,6 +12,7 @@ import type { GymSettings } from "./gym.ts";
 import type { HelperSettings } from "./helpers.ts";
 import { Mcp, type McpServerSettings } from "./mcp.ts";
 import { Memory, type MemoryOptions, type MemorySettings } from "./memory.ts";
+import { type ProviderSettings, validateProviders } from "./providers.ts";
 import type { ReviewSettings } from "./review.ts";
 import { type RoutineSpec, routineInput } from "./routines.ts";
 import type { SecretSettings } from "./secrets.ts";
@@ -132,6 +133,12 @@ export interface GbotConfig extends Partial<AgentConfig> {
 	 * `compaction`, `mcp`, `budget`) at the top level, not both.
 	 */
 	readonly agents?: readonly AgentConfig[];
+	/**
+	 * OpenAI-compatible model servers, such as vLLM, Ollama or llama.cpp, by the provider name agents use in `model`:
+	 * `providers: { local: { baseUrl: "http://127.0.0.1:11434/v1", models: [{ id: "qwen3:14b" }] } }` and then
+	 * `model: { provider: "local", modelId: "qwen3:14b" }`. Anthropic, OpenAI, Google and OpenRouter need no entry.
+	 */
+	readonly providers?: ProviderSettings;
 	/** Storage directory, shared by the agents: each lives in `<storage>/<agent name>.sqlite`. Default `.data`. */
 	readonly storage?: string;
 	/**
@@ -366,6 +373,7 @@ function validate(config: GbotConfig, where: string): void {
 	} else if (config.agent === undefined) {
 		throw new TypeError(`${where}: give \`agent\`, an agent made with defineAgent(), or \`agents\``);
 	}
+	if (config.providers !== undefined) validateProviders(config.providers, where);
 	const names = new Set<string>();
 	const addresses = new Set<string>();
 	for (const entry of agentConfigs(config)) {

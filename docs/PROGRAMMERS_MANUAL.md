@@ -985,7 +985,8 @@ touch ~/.config/gbot/gbot.env ~/.config/gbot/tunnel.env && chmod 600 ~/.config/g
 
 | Variable | File | Needed for |
 | --- | --- | --- |
-| `ANTHROPIC_API_KEY` | `gbot.env` | Claude. Without it, `gbot serve` refuses to start unless given `--faux` |
+| `ANTHROPIC_API_KEY` | `gbot.env` | Claude. Without the key of the agents' provider, `gbot serve` refuses to start unless given `--faux` |
+| `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` | `gbot.env` | Agents on [other providers](#model-providers) |
 | `GBOT_MODEL` | `gbot.env` | The examples' configs: the model, default `claude-haiku-5-5` |
 | `GBOT_TOKEN` | `gbot.env` | The API's bearer token. Make it with `openssl rand -hex 32`; without it a new one is printed at each start |
 | `SENDGRID_API_KEY` | `gbot.env` | [Email](#email): a SendGrid key with Mail Send only |
@@ -1569,18 +1570,69 @@ second server delivers it on time.
 
 ## 9. Models
 
-gbot reaches models through pi-ai. Anthropic is the supported provider:
+gbot reaches models through pi-ai. A server built from a config (`gbot serve`, `gbot chat`, `startGbot()` without
+`models`) registers four providers, each with its key from the environment, and the OpenAI-compatible servers the
+config lists under `providers`:
+
+| Provider | `model.provider` | Key | Example model IDs |
+| --- | --- | --- | --- |
+| Anthropic | `anthropic` | `ANTHROPIC_API_KEY` | `claude-haiku-5-5`, `claude-sonnet-5-5` |
+| OpenAI | `openai` | `OPENAI_API_KEY` | `gpt-5.4-mini`, `gpt-5-nano` |
+| Google | `google` | `GEMINI_API_KEY` | `gemini-3.5-flash`, `gemini-3.1-pro-preview` |
+| OpenRouter | `openrouter` | `OPENROUTER_API_KEY` | `qwen/qwen3-32b`, `anthropic/claude-haiku-5.5` |
+| Your own server | the name under `providers` | `apiKey`, if the server wants one | what the server serves |
+
+These are the providers gbot tests. A model that names any other pi-ai provider, such as `mistral`, `groq` or
+`deepseek`, loads that provider too, with a log line saying gbot does not test it.
+
+### Model providers
+
+The agent's `model` picks the model: `{ provider: "openai", modelId: "gpt-5.4-mini" }`. In a config, `model` replaces
+it per agent, so one agent definition can run on several providers. pi-durable retries a failed model request with
+backoff, and the backoff is a stored sleep, so it survives restarts too.
+
+Open-weights models run on your own GPU behind any server that speaks the OpenAI Chat Completions API: vLLM, Ollama,
+llama.cpp's `llama-server` or LM Studio. List each server under `providers`, by the name agents use:
 
 ```typescript
-import { createModels } from "@earendil-works/pi-ai/models";
-import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
-
-const models = createModels();
-models.setProvider(anthropicProvider()); // reads ANTHROPIC_API_KEY
+export default defineConfig({
+	providers: {
+		gpu: {
+			baseUrl: "http://192.168.1.50:11434/v1", // Ollama; vLLM is usually :8000/v1
+			// apiKey: process.env.GBOT_GPU_KEY,       // only if the server was started with a key
+			models: [{ id: "qwen3:14b", contextWindow: 32_768, maxTokens: 8192 }],
+		},
+	},
+	agent,
+	model: { provider: "gpu", modelId: "qwen3:14b" },
+});
 ```
 
-The agent's `model` field picks the model: `{ provider: "anthropic", modelId: "claude-haiku-5-5" }`. pi-durable retries a
-failed model request with backoff, and the backoff is a stored sleep, so it survives restarts too.
+Each model takes `id` (its name on the server), `contextWindow` (default 32768: set what the server runs with, or
+compaction starts too late), `maxTokens` (default 8192), `images` (default false), `reasoning` (default false),
+`costPerMTok` (`{ input, output }` in US dollars, default 0, for the usage records and budget) and `compat`, pi-ai's
+switches for servers that differ. gbot's defaults suit vLLM, Ollama and llama.cpp: the system prompt goes as a
+`system` message and no `reasoning_effort` is sent. The model must support tool calls; for vLLM that means starting
+it with `--enable-auto-tool-choice` and the model's `--tool-call-parser`.
+
+Before any agent opens, gbot checks that each agent's model exists and that its provider has a key, and refuses to
+start with every problem in one message:
+
+```text
+gbot: agent mail-assistant: openai has no model gpt-9-mega; try gpt-4.1-mini, gpt-5.4-mini
+agent researcher: google has no API key: set GEMINI_API_KEY
+(or pass --faux for an offline echo model)
+```
+
+In your own program, `gbotModels({ providers, refs, onLog })` builds the same catalog and `checkModels(models, uses)`
+runs the same check. A program that hands `startGbot()` its own `models` skips the check. `gbot eval run --model`
+takes `<provider>/<id>`, such as `--model openai/gpt-5.4-mini`, or a bare Claude ID.
+
+So far the agent's helpers, compaction summaries, auto-review, judges and simulated users still default to Claude
+Haiku or Sonnet, and computer use needs Claude. See [Planned features](#14-planned-features).
+
+The [providers-agent](../examples/providers-agent/src/main.ts) example runs one agent on a stand-in OpenAI-compatible
+server offline, and also on Claude, GPT and Gemini when their keys are set.
 
 ## 10. The agent's computer
 
@@ -2385,6 +2437,7 @@ Run it with the CLI, or with `runSuite()` from code:
 ```bash
 gbot eval run src/suite.ts                       # Claude, with ANTHROPIC_API_KEY; the agent's model
 gbot eval run src/suite.ts --model claude-sonnet-5-5 --k 3 --only prices
+gbot eval run src/suite.ts --model openai/gpt-5.4-mini   # another provider: <provider>/<id>
 gbot eval run src/suite.ts --faux                # the module's fauxModels(), else the echo model
 gbot eval report .eval/shop-assistant-2026-11-03T19-39-47-188Z
 gbot eval compare baseline.json .eval/shop-assistant-2026-11-03T19-39-47-188Z   # see Baselines and variants
@@ -2760,6 +2813,8 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `Outbox` | class | The `send_to_user` tool as `outbox.extension`; `subscribe(listener)` |
 | `startApiServer` | `({ agents \| host, router, routines?, webhooks?, listen?, token? }) => Promise<ApiServer>` | The HTTP and WebSocket API on its own; `ApiServer` is `{ url, host, port, token, close() }` |
 | `transcript` | `(host) => Promise<TranscriptItem[]>` | What `GET /v1/transcript` returns |
+| `gbotModels`, `checkModels`, `configuredModels` | `({ providers?, refs?, onLog? }) => Promise<Models>`; `(models, uses) => Promise<void>`; `(config) => Promise<Models>` | The models a config runs on, and the start-up check of each agent's model and key ([Model providers](#model-providers)) |
+| `compatibleProvider`, `parseModelRef`, `TESTED_PROVIDERS` | | A pi-ai provider for one OpenAI-compatible server; `provider/id` to a model reference; the tested providers and their key variables |
 | `echoModels`, `anthropicModels` | `() => { models, model }`; `() => Models` | The offline echo model of `--faux`; Claude from `ANTHROPIC_API_KEY` |
 | `AgentHostOptions.extensions` | `Extension[]` | Extra extensions installed and selected next to the agent's own |
 | `AgentHostOptions.now`, `.setTimer` | pi-durable `HarnessOptions` | A fake clock for tests; `startGbot()` takes them too |
@@ -2810,5 +2865,8 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 
 | Feature | Milestone |
 | --- | --- |
-| MCP servers inside the microVM, OAuth sign-in for MCP servers | Later |
+| A model per job (helpers, compaction, review, judges) on any provider; computer use on other models | 8 |
+| Training exports for open-weights models | 8 |
+| Several users per agent, with roles | 8 |
+| MCP servers inside the microVM, OAuth sign-in for MCP servers | 8 |
 | Stub MCP servers in a simulated world | 7 |
