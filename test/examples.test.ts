@@ -1,5 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -26,6 +27,15 @@ async function example(name: string): Promise<string> {
 }
 
 const cliPath = join(root, "..", "packages", "server", "src", "cli.ts");
+
+/** A TCP port nothing listens on right now. */
+async function freePort(): Promise<number> {
+	const server = createServer();
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const { port } = server.address() as { port: number };
+	await new Promise((resolve) => server.close(resolve));
+	return port;
+}
 
 /** Run the gbot CLI in an example directory, feeding `input` on stdin. */
 async function cli(name: string, args: string[], input: string): Promise<string> {
@@ -334,6 +344,69 @@ describe("examples", () => {
 			expect(await response.json()).toMatchObject({ status: "done", text: "echo: ping" });
 			proc.kill("SIGTERM");
 			expect(await exited).toBe(0);
+		} finally {
+			proc.kill("SIGKILL");
+			await rm(data, { recursive: true, force: true });
+		}
+	});
+
+	it("rollout-export writes NeMo Gym rollouts, with and without email bodies", async () => {
+		const out = await example("rollout-export");
+		expect(out).toContain("exported 2 rollouts");
+		expect(out).toContain("turn 0 input: message:developer, message:user");
+		expect(out).toContain("turn 0 tools include memory_log and send_to_user: true");
+		expect(out).toContain("turn 0 output: function_call, function_call_output, message");
+		expect(out).toContain(
+			'turn 0 reward: null, signals: {"tool_calls":1,"tool_errors":0,"unanswered":false,"error":false}',
+		);
+		expect(out).toContain("turn 1 channels: email, history items: 4");
+		expect(out).toContain("full export has the insurance number: true");
+		expect(out).toContain("redacted export has the insurance number: false");
+		expect(out).toContain("redacted export keeps the subject: true");
+	});
+
+	it("gbot export reads rollouts from the running server, then from the storage once it stops", async () => {
+		const data = await mkdtemp(join(tmpdir(), "gbot-export-"));
+		const token = "test-token-0123456789";
+		const port = await freePort();
+		const env = { ...offlineEnv(), GBOT_TOKEN: token, GBOT_LISTEN: `127.0.0.1:${port}` };
+		const cwd = join(root, "rollout-export");
+		const proc = spawn(process.execPath, [cliPath, "serve", "--faux", "--data", data], {
+			cwd,
+			env,
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		let err = "";
+		proc.stderr.on("data", (chunk: Buffer) => {
+			err += chunk.toString();
+		});
+		const exited = new Promise<number | null>((resolve) => proc.on("close", resolve));
+		const exportNow = async (...args: string[]) => {
+			const { stdout, stderr } = await run(process.execPath, [cliPath, "export", "--data", data, ...args], {
+				cwd,
+				env,
+				timeout: 30_000,
+			});
+			return { lines: stdout.trimEnd().split("\n"), stderr };
+		};
+		try {
+			while (!err.includes("Ctrl-C to stop") && proc.exitCode === null) {
+				await new Promise((resolve) => setTimeout(resolve, 50));
+			}
+			const response = await fetch(`http://127.0.0.1:${port}/v1/messages`, {
+				method: "POST",
+				headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+				body: JSON.stringify({ text: "ping", wait: true }),
+			});
+			expect(await response.json()).toMatchObject({ status: "done", text: "echo: ping" });
+			const fromServer = await exportNow();
+			expect(fromServer.stderr).toContain(`1 rollouts of rollout-assistant from the server at 127.0.0.1:${port}`);
+			expect(JSON.parse(fromServer.lines[0] as string).response.output[0].content[0].text).toBe("echo: ping");
+			proc.kill("SIGTERM");
+			expect(await exited).toBe(0);
+			const fromStorage = await exportNow("--since", "2000-01-01");
+			expect(fromStorage.stderr).toMatch(/1 rollouts of rollout-assistant from .*rollout-assistant\.sqlite/);
+			expect(fromStorage.lines[0]).toBe(fromServer.lines[0]);
 		} finally {
 			proc.kill("SIGKILL");
 			await rm(data, { recursive: true, force: true });

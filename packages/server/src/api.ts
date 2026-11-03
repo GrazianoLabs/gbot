@@ -9,6 +9,7 @@ import type { AgentHost } from "./agent-host.ts";
 import type { ApprovalRequest, Approvals } from "./approvals.ts";
 import type { Compaction } from "./compaction.ts";
 import type { Memory } from "./memory.ts";
+import { exportRollouts, rolloutLines } from "./rollouts.ts";
 import type { Router, RouterEvent } from "./router.ts";
 import type { RoutineSpec, Routines } from "./routines.ts";
 import type { SendEmail } from "./send-email.ts";
@@ -269,6 +270,33 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			}
 			const taskId = await compaction.compact(body.instructions, BACKGROUND_CONTEXT);
 			return json(response, 202, { taskId });
+		}
+
+		if (request.method === "GET" && path === "/v1/rollouts") {
+			const time = (name: string) => {
+				const value = url.searchParams.get(name);
+				if (value === null) return undefined;
+				const date = new Date(value);
+				return Number.isNaN(date.getTime()) ? null : date;
+			};
+			const since = time("since");
+			const until = time("until");
+			if (since === null || until === null) {
+				return json(response, 400, { error: "`since` and `until` must be dates or ISO times" });
+			}
+			const result = await exportRollouts(host.root, {
+				agent: host.agent.name,
+				since,
+				until,
+				dropEmailBodies: url.searchParams.get("email_bodies") === "drop",
+			});
+			response.writeHead(200, {
+				"content-type": "application/x-ndjson",
+				"cache-control": "no-store",
+				"x-gbot-skipped": String(result.skipped),
+			});
+			response.end(rolloutLines(result.rollouts));
+			return;
 		}
 
 		if (request.method === "GET" && path === "/v1/transcript") {

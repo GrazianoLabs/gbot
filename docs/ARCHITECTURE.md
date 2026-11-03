@@ -69,21 +69,22 @@ From the lecture transcript, details the server must get right:
 
 ## Trajectory export (NeMo Gym rollouts)
 
-Optional, per agent: each run is written as one line of
-[NeMo Gym](https://github.com/NVIDIA-NeMo/Gym) rollout JSONL, the format `gym eval run` produces.
+Built on demand from the stored transcript (M5): `gbot export`, or `GET /v1/rollouts`, writes one line of
+[NeMo Gym](https://github.com/NVIDIA-NeMo/Gym) rollout JSONL per turn (an input and what the agent did until the
+next one). Nothing extra is stored while the agent runs; pi-durable keeps every entry, compacted or not.
 
 | Field | Content |
 | --- | --- |
-| `responses_create_params` | OpenAI Responses API request: `input`, `instructions`, `tools`, `model`, sampling settings |
-| `response` | Responses API response with ordered `output` items: `reasoning`, `message`, `function_call`, `function_call_output` |
-| `reward` | From the agent's optional reward function; `null` when none is set |
+| `schema` | `gbot-rollout/1`. New fields keep the version; a rename or removal bumps it |
+| `responses_create_params` | The turn's first request as the OpenAI Responses API takes it: `input` (a `developer` message with the system prompt and sections in effect, then the context the model saw, as `message`, `function_call` and `function_call_output` items), `tools` (`type: "function"`), `model`, `parallel_tool_calls` |
+| `response` | `output` items after the input: `reasoning` (thinking), `function_call`, `function_call_output`, assistant `message`s; `status`; summed `usage` |
+| `reward` | `null` for now. Rewards from the owner's feedback or graders start the evaluation work (M7) |
 | `agent_ref` | `{ "type": "responses_api_agents", "name": "<agent>" }` |
-| `_ng_task_index`, `_ng_rollout_index` | Set when the run came from a task set |
-| `gbot` | Conversation id, run id, trigger kind, timestamps |
-| Token fields | `prompt_token_ids`, `generation_token_ids`, `generation_log_probs`, only when the model server returns them |
+| `gbot` | Agent, conversation, turn index, input entry, trigger (`message` with its channels, or `routine`), times, whether the context was compacted, each request's model, finish reason and tokens, and signals: tool calls, tool errors, unanswered, error |
 
-A durable export task builds each line from the stored transcript after the run settles, keyed by run id, so a crash
-never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
+The context of each turn comes from pi-durable's `context({ at })`, so a turn after a compaction shows the summary the
+model was given. `--no-email-bodies` replaces the bodies of received emails and of `send_email` emails. Token IDs and
+log probabilities are not available from Anthropic's API and are left out.
 
 ## Evaluation
 
@@ -171,7 +172,8 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
    70% of the window, summary by Haiku, last 10 turns kept word for word, full history kept) and tool output over 8 KB
    offloaded to a file *(PR (d))*; MCP client (config `mcp`: remote Streamable HTTP and host stdio servers, header
    tokens from the environment or `refreshingToken()`, tools `mcp__<server>__<tool>`, writes need approval by default,
-   output marked untrusted, tool lists cached for a server that is down) *(PR (e))*.
+   output marked untrusted, tool lists cached for a server that is down) *(PR (e))*; NeMo Gym rollout export (`gbot export`,
+   `GET /v1/rollouts`, one Responses-shaped line per turn, no rewards yet, `--no-email-bodies`) *(PR (f))*.
 6. **Hardening:** Postgres storage, helpers as child conversations, shell-command auto-review, telemetry.
 7. **Evaluation:** eval runner, graders, simulated world; then the Gym agent endpoint and online evaluation.
 

@@ -3,6 +3,7 @@
 //   node packages/server/src/cli.ts serve [--config <file>] [--data <dir>] [--faux]
 //   node packages/server/src/cli.ts chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]
 //   node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]
+//   node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--since <date>] [--until <date>] [--no-email-bodies] [--out <file>]
 //
 // `serve` runs the gbot server for a config file (default ./gbot.config.ts): its agents, their routers and channels,
 // and the HTTP and WebSocket API, until Ctrl-C. See "The gbot server" in docs/PROGRAMMERS_MANUAL.md.
@@ -14,15 +15,21 @@
 //
 // `view` serves a web page that shows the agent's screen, the desktop image's VNC server, until Ctrl-C. Viewers only
 // watch unless `--control` is given. The page's link carries a token: GBOT_VIEW_TOKEN, or a new random one.
+//
+// `export` writes the agent's turns as NeMo Gym rollout JSONL: from the running server's API when it is up (it owns the
+// storage), else from the storage itself. See "Exporting rollouts" in docs/PROGRAMMERS_MANUAL.md.
 import { randomUUID } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import type { Models } from "@earendil-works/pi-ai/models";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createModels, type Models } from "@earendil-works/pi-ai/models";
+import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import type { AgentDefinition } from "@gbot/sdk";
 import { AgentHost, type AskResult } from "./agent-host.ts";
 import { Approvals, approvalAnswer, requestText } from "./approvals.ts";
@@ -40,6 +47,7 @@ import {
 } from "./config.ts";
 import { Delivery } from "./delivery.ts";
 import { address } from "./email.ts";
+import { exportRollouts, rolloutLines } from "./rollouts.ts";
 import { Outbox } from "./router.ts";
 import { Routines } from "./routines.ts";
 import { SendEmail } from "./send-email.ts";
@@ -49,6 +57,7 @@ import { type HostPort, startViewServer, viewUrl } from "./view.ts";
 const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
        gbot chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]
        gbot view [--listen <host:port>] [--vnc <host:port>] [--control]
+       gbot export [--config <file>] [--agent <name>] [--since <date>] [--until <date>] [--no-email-bodies] [--out <file>]
 
   serve                run the gbot server for the config file until Ctrl-C: its agents and the HTTP and WebSocket API
   --config <file>      the config file (default ./${CONFIG_FILE}); it exports defineConfig({ agent, ... }) or
@@ -65,6 +74,12 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
   --vnc <host:port>    the desktop's VNC server (default 172.16.0.2:5900, the desktop VM)
   --control            let viewers use the mouse and keyboard; by default they only watch
                        the link's token is GBOT_VIEW_TOKEN if set, else new each time
+
+  export               write the agent's turns as NeMo Gym rollout JSONL (stdout unless --out); asks the running
+                       server (token: http.token, else GBOT_TOKEN), else reads the storage while the server is stopped
+  --since, --until     only turns whose input arrived in [since, until): a date or an ISO time
+  --no-email-bodies    replace the bodies of emails the agent received or sent with send_email
+  --out <file>         write to a file instead of stdout
 
   -h, --help           show this text`;
 
@@ -86,6 +101,7 @@ async function main(argv: string[]): Promise<number> {
 		if (command === "view" && positionals.length === 1) return await view(values);
 		if (command === "serve" && positionals.length === 1) return await serve(values);
 		if (command === "chat" && positionals.length <= 2) return await chat(modulePath, values);
+		if (command === "export" && positionals.length === 1) return await exportCommand(values);
 	} catch (error) {
 		console.error(`gbot: ${(error as Error).message}`);
 		return 1;
@@ -262,6 +278,91 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 	return 0;
 }
 
+async function exportCommand(values: Values): Promise<number> {
+	let config = await loadConfig(values.config ?? CONFIG_FILE);
+	if (values.data !== undefined) config = { ...config, storage: resolve(values.data) };
+	const entries = agentConfigs(config);
+	const entry = values.agent === undefined ? entries[0] : entries.find((e) => e.agent.name === values.agent);
+	if (entry === undefined) {
+		console.error(`gbot: the config has no agent ${values.agent ?? ""}`);
+		return 2;
+	}
+	const name = entry.agent.name;
+	const time = (value: string | undefined, flag: string) => {
+		if (value === undefined) return undefined;
+		const date = new Date(value);
+		if (Number.isNaN(date.getTime())) throw new Error(`${flag} must be a date or an ISO time, not ${value}`);
+		return date;
+	};
+	const since = time(values.since, "--since");
+	const until = time(values.until, "--until");
+	const dropEmailBodies = values["no-email-bodies"];
+
+	let text: string;
+	let skipped: number;
+	let source: string;
+	// The server owns the storage while it runs, so ask it first.
+	const listen = hostPort(config.http?.listen ?? "127.0.0.1:8080", "http.listen");
+	const host = listen.host === "0.0.0.0" ? "127.0.0.1" : listen.host;
+	const query = new URLSearchParams({
+		...(since === undefined ? {} : { since: since.toISOString() }),
+		...(until === undefined ? {} : { until: until.toISOString() }),
+		...(dropEmailBodies ? { email_bodies: "drop" } : {}),
+	});
+	const path = config.agents === undefined ? "/v1/rollouts" : `/v1/agents/${encodeURIComponent(name)}/rollouts`;
+	const token = config.http?.token ?? process.env.GBOT_TOKEN;
+	const response = await fetch(`http://${host}:${listen.port}${path}?${query}`, {
+		headers: token === undefined ? {} : { authorization: `Bearer ${token}` },
+	}).catch(() => undefined);
+	if (response !== undefined) {
+		if (!response.ok) {
+			console.error(
+				`gbot: the server at ${host}:${listen.port} answered ${response.status}: ${await response.text()}`,
+			);
+			return 1;
+		}
+		text = await response.text();
+		skipped = Number(response.headers.get("x-gbot-skipped") ?? 0);
+		source = `the server at ${host}:${listen.port}`;
+	} else {
+		const storagePath = join(config.storage, `${name}.sqlite`);
+		if (!existsSync(storagePath)) {
+			console.error(`gbot: no server at ${host}:${listen.port} and no storage at ${storagePath}`);
+			return 1;
+		}
+		// Opened without scheduling: nothing runs, the history is only read.
+		const harness = await Harness.open(
+			await openSqlite(storagePath),
+			{
+				models: createModels(),
+				registry: createRegistry(),
+			},
+			BACKGROUND_CONTEXT,
+		);
+		try {
+			const result = await exportRollouts(await harness.root(BACKGROUND_CONTEXT), {
+				agent: name,
+				since,
+				until,
+				dropEmailBodies,
+			});
+			text = rolloutLines(result.rollouts);
+			skipped = result.skipped;
+		} finally {
+			await harness.close(BACKGROUND_CONTEXT);
+		}
+		source = storagePath;
+	}
+	const count = text === "" ? 0 : text.trimEnd().split("\n").length;
+	if (values.out !== undefined) await writeFile(values.out, text, { mode: 0o600 });
+	else process.stdout.write(text);
+	console.error(
+		`gbot: ${count} rollouts of ${name} from ${source}${skipped > 0 ? `, ${skipped} turns without a request left out` : ""}` +
+			(values.out === undefined ? "" : `, written to ${values.out}`),
+	);
+	return 0;
+}
+
 function parseCli(argv: string[]) {
 	return parseArgs({
 		args: argv,
@@ -274,6 +375,10 @@ function parseCli(argv: string[]) {
 			listen: { type: "string", default: "127.0.0.1:6080" },
 			vnc: { type: "string", default: "172.16.0.2:5900" },
 			control: { type: "boolean", default: false },
+			since: { type: "string" },
+			until: { type: "string" },
+			out: { type: "string" },
+			"no-email-bodies": { type: "boolean", default: false },
 			help: { type: "boolean", short: "h", default: false },
 		},
 	});

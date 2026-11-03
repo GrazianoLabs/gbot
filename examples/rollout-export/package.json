@@ -1,0 +1,16 @@
+{
+	"name": "@gbot/example-rollout-export",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"start": "node src/main.ts",
+		"serve": "node ../../packages/server/src/cli.ts serve",
+		"export": "node ../../packages/server/src/cli.ts export"
+	},
+	"dependencies": {
+		"@earendil-works/pi-ai": "1.4.0",
+		"@gbot/sdk": "workspace:*",
+		"@gbot/server": "workspace:*"
+	}
+}

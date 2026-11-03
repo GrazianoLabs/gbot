@@ -417,6 +417,7 @@ WebSocket at `/v1/agents/researcher/events`.
 | `GET /v1/memory/search?q=` | `{ hits: [{ kind, id, title, snippet }] }`: full-text search over notes and logs |
 | `GET /v1/memory/notes/:id` | One note `{ id, title, text, createdAt, updatedAt }`, or `404` |
 | `POST /v1/compact` | Body `{ instructions? }` (optional). `202 { taskId }`: summarize the older context now; see [Context and compaction](#context-and-compaction) |
+| `GET /v1/rollouts` | NeMo Gym rollout JSONL (`application/x-ndjson`), one line per turn; `?since=`, `?until=` (dates or ISO times), `?email_bodies=drop`. The header `x-gbot-skipped` counts turns without a model request; see [Exporting rollouts](#exporting-rollouts) |
 | `GET /v1/approvals` | `{ approvals: [request] }`: pending requests, oldest first, then the last 200 decided ones; see [Approvals](#approvals) |
 | `GET /v1/approvals/:code` | One request, or `404` |
 | `POST /v1/approvals/:code` | Body `{ decision: "approve" \| "deny" }`. `200` with the request, `404` for an unknown code, `409` for a request already decided or expired |
@@ -679,6 +680,64 @@ Setting up a bot:
 
 Example: [telegram-agent](../examples/telegram-agent/src/main.ts) plays the Bot API and the owner offline; its
 [gbot.config.ts](../examples/telegram-agent/gbot.config.ts) runs the agent for real.
+
+### Exporting rollouts
+
+`gbot export` writes the agent's history as [NeMo Gym](https://github.com/NVIDIA-NeMo/Gym) rollout JSONL, one line per
+turn: an input (an owner's message, a batch of them, or a routine) and everything the agent did until the next input.
+
+```bash
+gbot export --since 2026-11-01 --out rollouts.jsonl          # the config's first agent
+gbot export --agent researcher --no-email-bodies > rollouts.jsonl
+```
+
+While `gbot serve` runs it owns the storage, so `gbot export` asks it (`GET /v1/rollouts`, with `http.token` or
+`GBOT_TOKEN`); when the server is stopped it reads `<storage>/<agent>.sqlite` itself, without running anything. Both
+give the same lines.
+
+Each line has the fields NeMo Gym reads, in OpenAI Responses API shape, plus gbot's own:
+
+```json
+{
+  "schema": "gbot-rollout/1",
+  "responses_create_params": {
+    "input": [
+      { "type": "message", "role": "developer", "content": [{ "type": "input_text", "text": "<instructions>..." }] },
+      { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "Plan the groceries." }] }
+    ],
+    "tools": [{ "type": "function", "name": "memory_log", "description": "...", "parameters": { "type": "object" }, "strict": false }],
+    "model": "claude-haiku-5-5",
+    "parallel_tool_calls": true
+  },
+  "response": {
+    "output": [
+      { "type": "function_call", "call_id": "...", "name": "memory_log", "arguments": "{\"text\":\"...\"}" },
+      { "type": "function_call_output", "call_id": "...", "output": "Logged for 2026-11-03." },
+      { "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": "Done." }] }
+    ],
+    "status": "completed",
+    "usage": { "input_tokens": 2700, "output_tokens": 40, "total_tokens": 2740, "input_tokens_details": { "cached_tokens": 1300 } }
+  },
+  "reward": null,
+  "agent_ref": { "type": "responses_api_agents", "name": "rollout-assistant" },
+  "gbot": { "turn_index": 0, "trigger": "message", "channels": ["http"], "compacted": false, "requests": [], "signals": {} }
+}
+```
+
+- `input` is what the model saw at the turn's first request: the system prompt with its sections (instructions,
+  memory, skills) as one `developer` message, then the context. After a compaction that context starts with the
+  summary, as it did for the model.
+- `tools` are the tools offered at that request.
+- `output` holds tool calls and results, the agent's text, and its thinking as `reasoning` items.
+- `reward` is `null`: rewards, from the owner's feedback or from graders, come with the evaluation work.
+- `gbot.signals` counts tool calls and tool errors, and flags a turn that ended without an answer or with an error.
+- `--no-email-bodies` (or `?email_bodies=drop`) replaces the bodies of emails the agent received, and of emails it
+  sent with `send_email`, with `[email body removed]`; subjects stay.
+- Images become `[image]`. Turns where no request was made (the input was withdrawn) are left out and counted.
+
+Rollouts hold whatever the owner and the agent said. Keep them on the host unless you have checked them.
+
+Example: [rollout-export](../examples/rollout-export/src/main.ts) exports two turns, with and without email bodies.
 
 ### Running gbot on a server
 
@@ -1934,6 +1993,8 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `Mcp` | `await Mcp.open({ servers, cache, connectTimeoutMs?, onLog? })` | An agent's MCP servers: `extension` (their tools and the `mcp` section), `gated` (tools that need approval), `tools` (names by server), `close()`; `gbot.mcp` is the server's. See [MCP servers](#mcp-servers) |
 | `configuredMcp` | `(config, agentConfig, onLog?) => Promise<Mcp \| undefined>` | The MCP servers a config gives an agent, connected |
 | `refreshingToken` | `({ clientId, clientSecret?, refreshToken, tokenUrl?, marginMs? }) => () => Promise<string>` | `Bearer <token>`, renewed before it expires; a header value |
+| `exportRollouts` | `(conversation, { agent, since?, until?, dropEmailBodies? }, context?) => Promise<{ rollouts, skipped }>` | The rollouts of a conversation, such as `gbot.host.root`; see [Exporting rollouts](#exporting-rollouts) |
+| `rolloutLines`, `ROLLOUT_SCHEMA`, `redactEmail` | | JSONL text; `gbot-rollout/1`; the email redaction |
 | `mcpToolName`, `mcpToolResult` | | How a tool is named, and how its result reaches the model; exported for tests |
 | `configuredCompaction` | `(config, agentConfig, onLog?) => Compaction \| undefined` | The context management a config gives an agent |
 | `carriedTurns`, `transcriptText`, `outputId`, `DEFAULT_SUMMARY_MODEL` | | The summary's helpers, exported for tests |
@@ -1960,6 +2021,7 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `RoutineTask`, `routineInput`, `nextRun`, `missedRuns`, `chooseRuns` | | The task and its scheduling rules, exported for tests |
 | CLI | `node packages/server/src/cli.ts serve [--config <file>] [--data <dir>] [--faux]` | Section 6 |
 | CLI | `node packages/server/src/cli.ts chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]` | Section 6; `pnpm gbot` from the repo root |
+| CLI | `node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--data <dir>] [--since <date>] [--until <date>] [--no-email-bodies] [--out <file>]` | [Exporting rollouts](#exporting-rollouts) |
 | CLI | `node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]` | Section 6; token from `GBOT_VIEW_TOKEN` or random |
 
 ### `@gbot/computer`
@@ -1999,7 +2061,6 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 
 | Feature | Milestone |
 | --- | --- |
-| NeMo Gym rollout export | 5 (approval gates, `send_email`, layered memory, compaction and MCP have landed) |
 | MCP servers inside the microVM, OAuth sign-in for MCP servers | Later |
 | Postgres storage, helpers, shell-command auto-review, telemetry | 6 |
 | Eval runner, graders, simulated world | 7 |
