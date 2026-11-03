@@ -214,6 +214,9 @@ describe("examples", () => {
 		);
 		expect(out).toContain("email: dropped: eve@evil.example is not an owner");
 		expect(out).toContain("email: dropped: mail from owner@example.com passed neither DKIM nor SPF for its domain");
+		expect(out).toContain(
+			"email: sending failed (attempt 1), retrying in 200 ms: SendGrid answered 503: try again later",
+		);
 		expect(out).toContain("replies sent: 1");
 	});
 

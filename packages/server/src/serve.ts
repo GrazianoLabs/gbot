@@ -8,6 +8,7 @@ import type { HarnessOptions, Storage } from "@earendil-works/pi-durable";
 import { AgentHost } from "./agent-host.ts";
 import { type ApiServer, startApiServer, type Webhook } from "./api.ts";
 import { type AgentConfig, agentConfigs, configuredAgent, configuredComputer, type ResolvedConfig } from "./config.ts";
+import { Delivery } from "./delivery.ts";
 import { EmailChannel, emailWebhook } from "./email.ts";
 import { Outbox, Router } from "./router.ts";
 import { Routines } from "./routines.ts";
@@ -28,6 +29,8 @@ export interface StartGbotOptions {
 	readonly setTimer?: HarnessOptions["setTimer"];
 	/** Where the email channel sends mail; tests point it at a fake SendGrid. */
 	readonly sendgrid?: { readonly apiBase?: string; readonly fetch?: typeof fetch };
+	/** Waits between attempts of a failed email or Telegram send, in ms. Default `RETRY_DELAYS_MS` (about 22 h). */
+	readonly retryDelaysMs?: readonly number[];
 	/** Where the Telegram channel calls the Bot API; tests point it at a fake. */
 	readonly telegram?: { readonly apiBase?: string; readonly fetch?: typeof fetch };
 	/** Lines worth logging, such as viewers of the live view. */
@@ -157,9 +160,16 @@ async function openAgent(
 	options: StartGbotOptions,
 ): Promise<Opened> {
 	const agent = configuredAgent(entry);
-	const several = config.agents !== undefined;
 	const outbox = new Outbox();
 	const routines = new Routines();
+	const several = config.agents !== undefined;
+	const onLog =
+		options.onLog === undefined
+			? undefined
+			: several
+				? (line: string) => options.onLog?.(`${agent.name}: ${line}`)
+				: options.onLog;
+	const delivery = new Delivery({ retryDelaysMs: options.retryDelaysMs, onLog });
 	const env = configuredComputer(config, entry);
 	const storage =
 		typeof options.storage === "function"
@@ -173,24 +183,20 @@ async function openAgent(
 		onReport: options.onReport,
 		now: options.now,
 		setTimer: options.setTimer,
-		extensions: [outbox.extension, routines.extension],
+		extensions: [outbox.extension, routines.extension, delivery.extension],
 	});
 	routines.attach(host.harness, host.root);
+	delivery.attach(host);
 	const router = new Router(host, { ...entry.router, outbox });
 	let email: EmailChannel | undefined;
 	let telegram: TelegramChannel | undefined;
-	const onLog =
-		options.onLog === undefined
-			? undefined
-			: several
-				? (line: string) => options.onLog?.(`${agent.name}: ${line}`)
-				: options.onLog;
 	try {
 		if (entry.email !== undefined) {
 			email = new EmailChannel({
 				...entry.email,
 				router,
 				outbox,
+				delivery,
 				agentName: agent.name,
 				...options.sendgrid,
 				onLog,
@@ -201,6 +207,7 @@ async function openAgent(
 				...entry.telegram,
 				router,
 				outbox,
+				delivery,
 				...(several ? { path: `/v1/telegram/${agent.name}/webhook` } : {}),
 				...options.telegram,
 				onLog,

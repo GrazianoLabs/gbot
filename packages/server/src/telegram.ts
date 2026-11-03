@@ -2,8 +2,9 @@
 // See "Telegram" in docs/PROGRAMMERS_MANUAL.md.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Webhook } from "./api.ts";
+import type { Delivery } from "./delivery.ts";
 import { sameSecret } from "./email.ts";
-import type { Outbox, Router, RouterEvent } from "./router.ts";
+import type { MessageStatus, Outbox, Router, RouterEvent } from "./router.ts";
 
 export interface TelegramSettings {
 	/** The bot's token from @BotFather. Default: `TELEGRAM_BOT_TOKEN`. */
@@ -39,6 +40,8 @@ export interface TelegramUpdate {
 export interface TelegramChannelOptions extends TelegramSettings {
 	readonly router: Router;
 	readonly outbox?: Outbox;
+	/** Send answers and notifications as durable deliveries: retried after a failure, and sent after a restart. */
+	readonly delivery?: Delivery;
 	/** The webhook's path. Default `/v1/telegram/webhook`; a server with several agents uses `/v1/telegram/<agent>/webhook`. */
 	readonly path?: string;
 	/** The Bot API. Default `https://api.telegram.org`; tests point it at a fake. */
@@ -73,7 +76,9 @@ export class TelegramChannel {
 	private readonly secret: string | undefined;
 	private readonly chats = new Map<string, Chat>();
 	private readonly replied = new Set<string>();
-	private readonly sends = new Set<Promise<void>>();
+	private readonly sends = new Set<Promise<unknown>>();
+	/** Messages whose answer is a durable delivery, so the answer event is not sent again. */
+	private readonly durable = new Set<string>();
 	private readonly unsubscribe: (() => void)[] = [];
 
 	constructor(options: TelegramChannelOptions) {
@@ -113,9 +118,20 @@ export class TelegramChannel {
 						},
 					};
 		this.unsubscribe.push(options.router.subscribe((event) => this.onEvent(event)));
+		options.delivery?.register("telegram", (target, text) =>
+			this.send(Number(target.chatId), text, typeof target.replyTo === "number" ? target.replyTo : undefined),
+		);
 		if (options.outbox !== undefined && (options.notify ?? true)) {
 			const first = options.owners[0] as number;
-			this.unsubscribe.push(options.outbox.subscribe((text) => this.track(this.send(first, text))));
+			this.unsubscribe.push(
+				options.outbox.subscribe((text) => {
+					if (options.delivery === undefined) this.track(this.send(first, text));
+					else {
+						const target = { chatId: first, replyTo: null };
+						this.track(options.delivery.deliver({ channel: "telegram", target, text }).then(() => undefined));
+					}
+				}),
+			);
 		}
 	}
 
@@ -163,6 +179,38 @@ export class TelegramChannel {
 		}
 	}
 
+	/**
+	 * Resolves once the message `receive()` took is stored, and with a delivery, once its answer is stored as one too;
+	 * or with why it could not be. The webhook answers Telegram only then.
+	 */
+	async stored(id: string): Promise<MessageStatus | undefined> {
+		const status = await this.options.router.stored(id);
+		const delivery = this.options.delivery;
+		const chat = this.chats.get(id);
+		const submissionId = this.options.router.submission(id);
+		if (
+			delivery === undefined ||
+			status?.status === "unanswered" ||
+			chat === undefined ||
+			submissionId === undefined
+		) {
+			return status;
+		}
+		this.durable.add(id);
+		try {
+			await delivery.deliver({
+				channel: "telegram",
+				target: { chatId: chat.chatId, replyTo: chat.messageId },
+				key: `chat:${chat.chatId}`,
+				submissionId,
+			});
+		} catch (error) {
+			this.durable.delete(id);
+			return { id, status: "unanswered", reason: `could not store the answer: ${(error as Error).message}` };
+		}
+		return status;
+	}
+
 	/** Wait for the messages being sent, and stop listening. */
 	async close(): Promise<void> {
 		for (const stop of this.unsubscribe) stop();
@@ -185,7 +233,7 @@ export class TelegramChannel {
 		if (event.type !== "answer") return;
 		for (const id of event.ids) {
 			const chat = this.chats.get(id);
-			if (chat === undefined) continue;
+			if (chat === undefined || this.durable.has(id)) continue;
 			// A steer shares its answer with the input it joined; send it to each chat once.
 			const key = `${event.answerId ?? id}:${chat.chatId}`;
 			if (this.replied.has(key)) continue;
@@ -196,7 +244,7 @@ export class TelegramChannel {
 		}
 	}
 
-	private track(send: Promise<void>): void {
+	private track(send: Promise<unknown>): void {
 		const tracked = send.catch((error: unknown) =>
 			this.options.onLog?.(`telegram: sending failed: ${error instanceof Error ? error.message : String(error)}`),
 		);
@@ -221,7 +269,7 @@ export class TelegramChannel {
 		}
 		// Answer only once the message is stored: until then a failure gets Telegram to deliver the update again, and
 		// a delivery of a stored update is dropped as a repeat.
-		const stored = await this.options.router.stored(result.id);
+		const stored = await this.stored(result.id);
 		if (stored?.status === "unanswered") return reply(response, 503, stored.reason);
 		reply(response, 200, "ok");
 	}

@@ -269,6 +269,29 @@ export default defineConfig({
 
 Keep secrets out of the file. Read them from the environment, as `token: process.env.GBOT_TOKEN` does.
 
+### Delivery
+
+What the email and Telegram channels send is a durable delivery: a pi-durable task (`gbot.delivery`) in the agent's
+storage. So a reply survives what used to lose it:
+
+- **A restart before the answer.** When an email or Telegram message is stored, its reply is stored with it, before
+  the webhook answers. The delivery waits for the input's answer, even across a restart, and then sends it.
+- **A failed send.** SendGrid or Telegram down, or out of credits: the delivery retries after 10 s, 1 min, 5 min,
+  15 min, 1 h, 3 h, 6 h and 12 h, then gives up and logs `gave up after 9 attempts: <reason>`. Each wait is a durable
+  sleep, so a restart does not reset it.
+- **Repeats.** A retried webhook stores no second delivery. A steer and the input it joined share one answer, and a
+  Telegram batch gets one answer per chat, so nobody gets the same text twice.
+- **`send_to_user`.** Notifications are deliveries too, sent at once and retried the same way.
+
+Answers over HTTP and the WebSocket are not deliveries: the client asking waits for them, and can fetch them again
+with `GET /v1/messages/:id`. A delivery whose channel is removed from the config waits until the channel is back.
+
+From a program: `startGbot(config, { retryDelaysMs })` changes the waits (the examples use 200 ms), and `onLog` gets
+each failed attempt. `Delivery` is the class behind it, with `deliver()`, `register(channel, send)` and `wait()`.
+
+Example: [email-agent](../examples/email-agent/src/main.ts) plays a SendGrid that is down for the first reply, which
+goes out on the retry.
+
 ### Several agents on one server
 
 List the agents under `agents`. Each entry takes the same per-agent fields a single-agent config has at its top level;
@@ -523,7 +546,8 @@ How a message flows:
 - `send_to_user` messages (such as a routine's report) arrive as new emails titled `From <agent>`, unless
   `notify: false`.
 
-An email being sent when the process dies is lost: replies are not yet durable.
+Replies and notifications are [durable deliveries](#delivery): a failed send is retried, and a reply still owed when
+the process stops is sent by the next one.
 
 Setting up SendGrid for a domain (`agent.example.com` here; a subdomain keeps your normal mail untouched):
 
@@ -578,7 +602,8 @@ How a message flows:
   messages of at most 4096 characters.
 - `send_to_user` messages arrive in the first owner's chat, unless `notify: false`.
 
-As with email, a message being sent when the process dies is lost.
+As with email, answers and notifications are [durable deliveries](#delivery). Two messages that arrive in one batch
+get one answer, as a reply to the first.
 
 Setting up a bot:
 
@@ -725,7 +750,7 @@ whatever the previous process accepted but did not answer.
 | The log says `email: sending failed: SendGrid answered 401: ... Maximum credits exceeded` | The account has no plan or no sending credits left; a trial that ended still accepts keys and Inbound Parse |
 | The log says `email: sending failed: SendGrid answered 401` or `403`, another message | A wrong `SENDGRID_API_KEY` (it starts with `SG.`), a key without Mail Send, or a `from` address off the authenticated domain |
 | Nothing in the log when you email | Check the MX record (`dig MX agent.<your domain>`) and that the Inbound Parse URL ends in `GBOT_EMAIL_SECRET` (gbot answers a wrong secret with `404` and logs nothing; test the URL with `curl -X POST`, which should get `400`) |
-| An answer was lost when the process stopped | Outbound replies are not durable yet: one being sent when gbot stops is not retried |
+| The log says `email: sending failed (attempt N), retrying in ...` | A send failed; gbot retries it with backoff for about 22 hours, across restarts. `gave up after 9 attempts` means it stopped |
 
 ## 7. Tools
 
@@ -1609,9 +1634,11 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `loadConfig`, `resolveConfig` | `(path?) => Promise<ResolvedConfig>`; `(config, base?, file?) => ResolvedConfig` | Import a config file; make a config's paths absolute |
 | `agentConfigs` | `(config) => AgentConfig[]` | The config's agents: `agents`, or the one at its top level |
 | `configuredAgent`, `configuredComputer` | `(agentConfig) => AgentDefinition`; `(config, agentConfig?) => env` | The agent with `model` applied; the computer the config names for it |
-| `startGbot` | `(config, { models?, storage?, onReport?, onLog?, now?, setTimer?, sendgrid?, telegram? }?) => Promise<Gbot>` | What `gbot serve` runs; `Gbot` is `{ agents, agent(name), host, router, routines, email?, telegram?, api, view?, close() }`. With several agents, `storage` is a function of the agent's name |
+| `startGbot` | `(config, { models?, storage?, onReport?, onLog?, now?, setTimer?, retryDelaysMs?, sendgrid?, telegram? }?) => Promise<Gbot>` | What `gbot serve` runs; `Gbot` is `{ agents, agent(name), host, router, routines, email?, telegram?, api, view?, close() }`. With several agents, `storage` is a function of the agent's name |
 | `Router` | `new Router(host, { batchMs?, maxBatch?, outbox? })` | `accept(message)`, `status(id)`, `wait(id)`, `subscribe(listener)`, `close()`; see [The router](#the-router) |
 | `EmailChannel` | `new EmailChannel({ ...settings, router, agentName, outbox?, apiBase?, fetch?, onLog? })` | `webhook`, `receive(email)`, `send(email)`, `close()`; `gbot.email` is the server's. See [Email](#email) |
+| `Delivery` | `new Delivery({ retryDelaysMs?, onLog? })` | Durable sends for an agent's channels: `extension`, `attach(host)`, `register(channel, send)`, `deliver({ channel, target, key?, submissionId? \| text })`, `wait(id)`. See [Delivery](#delivery) |
+| `RETRY_DELAYS_MS` | | The default waits between attempts |
 | `emailWebhook` | `(secret, channels, onLog?) => Webhook` | One Inbound Parse webhook for several agents' email channels, routing by recipient |
 | `address`, `authenticated`, `header`, `recipients`, `stripQuoted` | | The email helpers, exported for tests |
 | `TelegramChannel` | `new TelegramChannel({ ...settings, router, outbox?, apiBase?, fetch?, onLog? })` | `webhook`, `register()`, `receive(update)`, `send(chatId, text, replyTo?)`, `close()`; `gbot.telegram` is the server's. See [Telegram](#telegram) |
@@ -1668,7 +1695,6 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 
 | Feature | Milestone |
 | --- | --- |
-| Durable outbound replies (email and Telegram retried after a failed send or a restart) | 4 follow-up |
 | Layered memory, compaction while the cache is warm, approval gates, MCP, a `send_email` tool for third parties (allowlist plus owner approval), NeMo Gym rollout export | 5 |
 | Postgres storage, helpers, shell-command auto-review, telemetry | 6 |
 | Eval runner, graders, simulated world | 7 |

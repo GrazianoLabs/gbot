@@ -156,7 +156,8 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
    the `X-Telegram-Bot-Api-Secret-Token` header, owners by user ID in private chats, `setWebhook` at start, answers as
    plain-text replies split at 4096 characters) *(#20)*; several agents per server (Marco, 2026-11-02): `agents: [...]`,
    each with its own storage, API routes under `/v1/agents/<name>/`, email routed by recipient over one Inbound Parse
-   URL, and a Telegram bot per agent.
+   URL, and a Telegram bot per agent; durable deliveries for email and Telegram (a `gbot.delivery` task per reply,
+   stored before the webhook answers, retried with backoff for about 22 hours).
 5. **Memory and context:** layered memory, compaction while warm, file offload, approval gates, NeMo Gym rollout
    export. With the approval gates: a `send_email` tool for third parties (config allowlist; anyone else needs the
    owner's approval), decided 2026-11-02.

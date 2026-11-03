@@ -3,7 +3,8 @@
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Webhook } from "./api.ts";
-import type { Outbox, Router, RouterEvent } from "./router.ts";
+import type { Delivery } from "./delivery.ts";
+import type { MessageStatus, Outbox, Router, RouterEvent } from "./router.ts";
 
 export interface EmailSettings {
 	/** The agent's address, such as `bot@agent.example.com`; its domain must be authenticated in SendGrid. */
@@ -60,6 +61,8 @@ export interface EmailChannelOptions extends EmailSettings {
 	readonly outbox?: Outbox;
 	/** Used for `fromName` when that is not set. */
 	readonly agentName: string;
+	/** Send replies and notifications as durable deliveries: retried after a failure, and sent after a restart. */
+	readonly delivery?: Delivery;
 	/** SendGrid's API. Default `https://api.sendgrid.com`; tests point it at a fake. */
 	readonly apiBase?: string;
 	readonly fetch?: typeof fetch;
@@ -93,7 +96,9 @@ export class EmailChannel {
 	private readonly apiKey: string;
 	private readonly threads = new Map<string, Thread>();
 	private readonly replied = new Set<string>();
-	private readonly sends = new Set<Promise<void>>();
+	/** Messages whose reply is a durable delivery, so the answer event is not sent again. */
+	private readonly durable = new Set<string>();
+	private readonly sends = new Set<Promise<unknown>>();
 	private readonly unsubscribe: (() => void)[] = [];
 
 	constructor(options: EmailChannelOptions) {
@@ -112,11 +117,22 @@ export class EmailChannel {
 		this.inboundSecret = secret;
 		this.webhook = secret === undefined ? undefined : emailWebhook(secret, [this], options.onLog);
 		this.unsubscribe.push(options.router.subscribe((event) => this.onEvent(event)));
+		const delivery = options.delivery;
+		delivery?.register("email", (target, text) =>
+			this.send({
+				to: String(target.to),
+				subject: String(target.subject),
+				text,
+				...(typeof target.inReplyTo === "string" ? { inReplyTo: target.inReplyTo } : {}),
+			}),
+		);
 		if (options.outbox !== undefined && (options.notify ?? true)) {
 			this.unsubscribe.push(
-				options.outbox.subscribe((text) =>
-					this.track(this.send({ to: options.owners[0] ?? "", subject: `From ${this.fromName()}`, text })),
-				),
+				options.outbox.subscribe((text) => {
+					const target = { to: options.owners[0] ?? "", subject: `From ${this.fromName()}` };
+					if (delivery === undefined) this.track(this.send({ ...target, text }));
+					else this.track(delivery.deliver({ channel: "email", target, text }).then(() => undefined));
+				}),
 			);
 		}
 	}
@@ -175,19 +191,19 @@ export class EmailChannel {
 		if (event.type !== "answer") return;
 		for (const id of event.ids) {
 			const thread = this.threads.get(id);
-			if (thread === undefined) continue;
+			if (thread === undefined || this.durable.has(id)) continue;
 			// A steer shares its answer with the input it joined; reply to each thread once.
 			const key = `${event.answerId ?? id}:${thread.to}:${thread.messageId ?? ""}`;
 			if (this.replied.has(key)) continue;
 			this.replied.add(key);
 			if (this.replied.size > THREADS_KEPT) this.replied.delete(this.replied.values().next().value as string);
 			const text = event.status === "done" ? event.text : `I could not answer this: ${event.text}`;
-			const subject = /^re:/i.test(thread.subject) ? thread.subject : `Re: ${thread.subject || "your message"}`;
-			this.track(this.send({ to: thread.to, subject, text, inReplyTo: thread.messageId }));
+			const target = replyTarget(thread);
+			this.track(this.send({ to: thread.to, subject: String(target.subject), text, inReplyTo: thread.messageId }));
 		}
 	}
 
-	private track(send: Promise<void>): void {
+	private track(send: Promise<unknown>): void {
 		const tracked = send.catch((error: unknown) =>
 			this.options.onLog?.(`email: sending failed: ${error instanceof Error ? error.message : String(error)}`),
 		);
@@ -199,9 +215,31 @@ export class EmailChannel {
 		return this.options.fromName ?? this.options.agentName;
 	}
 
-	/** Resolves once the message `receive()` took is stored, or with why it could not be. */
-	stored(id: string): ReturnType<Router["stored"]> {
-		return this.options.router.stored(id);
+	/**
+	 * Resolves once the message `receive()` took is stored, and with a delivery, once its reply is stored as one too; or
+	 * with why it could not be. The webhook answers SendGrid only then.
+	 */
+	async stored(id: string): Promise<MessageStatus | undefined> {
+		const status = await this.options.router.stored(id);
+		const delivery = this.options.delivery;
+		const thread = this.threads.get(id);
+		const submissionId = this.options.router.submission(id);
+		if (
+			delivery === undefined ||
+			status?.status === "unanswered" ||
+			thread === undefined ||
+			submissionId === undefined
+		) {
+			return status;
+		}
+		this.durable.add(id);
+		try {
+			await delivery.deliver({ channel: "email", target: replyTarget(thread), submissionId });
+		} catch (error) {
+			this.durable.delete(id);
+			return { id, status: "unanswered", reason: `could not store the reply: ${(error as Error).message}` };
+		}
+		return status;
 	}
 }
 
@@ -286,6 +324,12 @@ export function recipients(email: Pick<InboundEmail, "envelope" | "to" | "cc">):
 		.map((to) => to.trim())
 		.filter((to) => to !== "")
 		.map((to) => address(to));
+}
+
+/** Where the reply to a thread goes: `Re: <subject>`, threaded to its Message-ID. */
+function replyTarget(thread: Thread): { to: string; subject: string; inReplyTo: string | null } {
+	const subject = /^re:/i.test(thread.subject) ? thread.subject : `Re: ${thread.subject || "your message"}`;
+	return { to: thread.to, subject, inReplyTo: thread.messageId ?? null };
 }
 
 /** The bare, lowercased address in `Name <a@b.c>` or `a@b.c`. */
