@@ -749,7 +749,9 @@ Each line has the fields NeMo Gym reads, in OpenAI Responses API shape, plus gbo
 - `reward` comes from the owner's feedback and the online judge (see
   [Feedback and online evaluation](#feedback-and-online-evaluation)), else it is `null`; the rollouts an eval run
   writes carry the sample's reward (see [Evaluating agents](#evaluating-agents)).
-- `--sft --min-reward 0.8` writes the well-rated turns as SFT JSONL instead.
+- `--sft --min-reward 0.8` writes the well-rated turns as SFT JSONL instead, and `--dpo` writes preference pairs
+  (see [Training an open-weights model](#training-an-open-weights-model)).
+- `--from <file>` reads rollouts from a JSONL file, such as an eval run's `rollouts.jsonl`, instead of an agent.
 - `gbot.requests` gives each model request's model, finish reason, tokens and `cost_usd` (at the model's catalog price).
 - `gbot.signals` counts tool calls and tool errors, and flags a turn that ended without an answer or with an error.
 - `--no-email-bodies` (or `?email_bodies=drop`) replaces the bodies of emails the agent received, and of emails it
@@ -1665,6 +1667,35 @@ take their own `model` (any provider the run's models have) and default to Claud
 | Context size for compaction | The provider's token counts | The same, and an estimate from the text where a server reports none |
 | Thinking and effort | Claude's options | Passed on where the provider has them, ignored where not |
 | Cost | Catalog prices | Catalog prices; your own server costs `costPerMTok`, default $0 |
+
+### Training an open-weights model
+
+gbot does not train models, but it writes what trainers read. Rollouts with rewards come from evals (k samples per
+case) and from the owner's feedback; two exports turn them into training data:
+
+```bash
+gbot eval run src/suite.ts --model local/qwen3.5-9b --k 8          # samples of your own model (`providers` from gbot.config.ts)
+gbot export --from .eval/<run>/rollouts.jsonl --sft --out sft.jsonl  # turns rewarded >= 0.8, as chat messages
+gbot export --from .eval/<run>/rollouts.jsonl --dpo --out dpo.jsonl  # a good and a bad answer to the same request
+gbot export --since 2026-11-01 --sft --out live.jsonl               # the agent's own rated turns
+```
+
+- **SFT** lines hold `messages` (`system`, `user`, `assistant` with `tool_calls`, `tool`) and `tools`, the chat
+  format TRL, Axolotl and NeMo read.
+- **DPO** lines hold `prompt`, `chosen` and `rejected` in TRL's conversational preference format, plus `tools`.
+  Turns pair up when they answer the same request: the same agent and the same user messages, such as the samples of
+  one eval case. Each group gives its best turn (reward at least 0.8) against its worst (at most 0.5).
+- **Claude's turns are left out** of both, by default. Anthropic's terms limit using Claude's outputs to train
+  competing models, and every rollout names the models that wrote it. `--include-model claude-haiku-5-5` keeps turns
+  by that model, at your own judgment of the terms. Rollouts from open-weights models carry no such limit.
+
+In code, `trainingRollouts(rollouts)`, `sftExamples(kept, 0.8)` and `preferencePairs(kept)` do the same. Serve the
+trained model behind an OpenAI-compatible server, add it under `providers`, and compare it with the model it learned
+from using `gbot eval compare` (see [Evaluating agents](#evaluating-agents)). For online RL, NeMo Gym drives
+gbot through the [NeMo Gym endpoint](#nemo-gym-endpoint).
+
+The [training-export](../examples/training-export/src/main.ts) example runs a suite on an open model and on Claude,
+then makes SFT examples and a DPO pair from the open model's turns only.
 
 The [providers-agent](../examples/providers-agent/src/main.ts) example runs one agent on a stand-in OpenAI-compatible
 server offline, and also on Claude, GPT and Gemini when their keys are set.
@@ -2849,6 +2880,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `Outbox` | class | The `send_to_user` tool as `outbox.extension`; `subscribe(listener)` |
 | `startApiServer` | `({ agents \| host, router, routines?, webhooks?, listen?, token? }) => Promise<ApiServer>` | The HTTP and WebSocket API on its own; `ApiServer` is `{ url, host, port, token, close() }` |
 | `transcript` | `(host) => Promise<TranscriptItem[]>` | What `GET /v1/transcript` returns |
+| `trainingRollouts`, `sftExamples`, `preferencePairs`, `writtenByClaude`, `chatMessages` | | Training exports ([Training an open-weights model](#training-an-open-weights-model)) |
 | `resolveJobModels`, `JOBS`, `DEFAULT_JOB_MODELS` | `(models, agentModel, configured?) => Promise<Record<Job, ModelRef>>` | The model each side job runs on ([A model per job](#a-model-per-job)) |
 | `gbotModels`, `checkModels`, `configuredModels` | `({ providers?, refs?, onLog? }) => Promise<Models>`; `(models, uses) => Promise<void>`; `(config) => Promise<Models>` | The models a config runs on, and the start-up check of each agent's model and key ([Model providers](#model-providers)) |
 | `compatibleProvider`, `parseModelRef`, `TESTED_PROVIDERS` | | A pi-ai provider for one OpenAI-compatible server; `provider/id` to a model reference; the tested providers and their key variables |
@@ -2902,7 +2934,6 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 
 | Feature | Milestone |
 | --- | --- |
-| Training exports for open-weights models | 8 |
 | Several users per agent, with roles | 8 |
 | MCP servers inside the microVM, OAuth sign-in for MCP servers | 8 |
 | Stub MCP servers in a simulated world | 7 |

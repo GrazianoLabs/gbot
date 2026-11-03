@@ -439,25 +439,23 @@ export interface SftExample {
 		readonly turn_index: number;
 		readonly reward: number;
 		readonly reward_source: string;
+		/** The models that wrote the turn. */
+		readonly models: readonly string[];
 	};
 }
 
-/**
- * The turns whose reward is at least `minReward`, as supervised fine-tuning examples in the chat format (`messages`
- * with `system`, `user`, `assistant` with `tool_calls`, and `tool` roles, plus `tools`): rejection sampling, the
- * usual first step before RL. Turns without a reward are left out.
- */
-export function sftExamples(rollouts: readonly Rollout[], minReward = 0.8): SftExample[] {
-	const examples: SftExample[] = [];
-	for (const rollout of rollouts) {
-		if (rollout.reward === null || rollout.reward < minReward) continue;
+/** A turn as chat-format messages: what the model was given (`prompt`) and what it did (`completion`). */
+export function chatMessages(rollout: Rollout): {
+	prompt: Record<string, unknown>[];
+	completion: Record<string, unknown>[];
+} {
+	const convert = (items: readonly Record<string, unknown>[]) => {
 		const messages: Record<string, unknown>[] = [];
 		let assistant: { role: "assistant"; content: string; tool_calls?: Record<string, unknown>[] } | undefined;
 		const flush = () => {
 			if (assistant !== undefined) messages.push(assistant);
 			assistant = undefined;
 		};
-		const items = [...rollout.responses_create_params.input, ...rollout.response.output];
 		for (const item of items) {
 			if (item.type === "message") {
 				const text = (item.content as { text?: string }[]).map((part) => part.text ?? "").join("");
@@ -480,20 +478,131 @@ export function sftExamples(rollouts: readonly Rollout[], minReward = 0.8): SftE
 			}
 		}
 		flush();
+		return messages;
+	};
+	const items = (list: readonly unknown[]) => list as readonly Record<string, unknown>[];
+	return {
+		prompt: convert(items(rollout.responses_create_params.input)),
+		completion: convert(items(rollout.response.output)),
+	};
+}
+
+function chatTools(rollout: Rollout): Record<string, unknown>[] {
+	return rollout.responses_create_params.tools.map((tool) => ({
+		type: "function",
+		function: { name: tool.name, description: tool.description, parameters: tool.parameters },
+	}));
+}
+
+/** The models whose requests wrote a turn. */
+export function rolloutModels(rollout: Rollout): string[] {
+	const models = rollout.gbot.requests.map((request) => request.model);
+	return [...new Set(models.length > 0 ? models : [rollout.responses_create_params.model])];
+}
+
+/** Whether a Claude model wrote any of the turn. */
+export function writtenByClaude(rollout: Rollout): boolean {
+	return rolloutModels(rollout).some((model) => /claude/i.test(model));
+}
+
+/**
+ * The turns that may go into a training export: by default every turn no Claude model wrote, since Anthropic's terms
+ * limit using Claude's outputs to train other models. `includeModels` lets turns by those models in anyway, at your
+ * own judgment of the terms.
+ */
+export function trainingRollouts(
+	rollouts: readonly Rollout[],
+	options: { readonly includeModels?: readonly string[] } = {},
+): { kept: Rollout[]; leftOut: number } {
+	const included = new Set(options.includeModels ?? []);
+	const kept = rollouts.filter(
+		(rollout) => !rolloutModels(rollout).some((model) => /claude/i.test(model) && !included.has(model)),
+	);
+	return { kept, leftOut: rollouts.length - kept.length };
+}
+
+/**
+ * The turns whose reward is at least `minReward`, as supervised fine-tuning examples in the chat format (`messages`
+ * with `system`, `user`, `assistant` with `tool_calls`, and `tool` roles, plus `tools`): rejection sampling, the
+ * usual first step before RL. Turns without a reward are left out. Pass the rollouts through `trainingRollouts()`
+ * first, as `gbot export --sft` does.
+ */
+export function sftExamples(rollouts: readonly Rollout[], minReward = 0.8): SftExample[] {
+	const examples: SftExample[] = [];
+	for (const rollout of rollouts) {
+		if (rollout.reward === null || rollout.reward < minReward) continue;
+		const { prompt, completion } = chatMessages(rollout);
 		examples.push({
-			messages,
-			tools: rollout.responses_create_params.tools.map((tool) => ({
-				type: "function",
-				function: { name: tool.name, description: tool.description, parameters: tool.parameters },
-			})),
+			messages: [...prompt, ...completion],
+			tools: chatTools(rollout),
 			metadata: {
 				agent: rollout.gbot.agent,
 				conversation_id: rollout.gbot.conversation_id,
 				turn_index: rollout.gbot.turn_index,
 				reward: rollout.reward,
 				reward_source: rollout.gbot.reward?.source ?? "eval",
+				models: rolloutModels(rollout),
 			},
 		});
 	}
 	return examples;
+}
+
+/** One line of a DPO export, in the conversational preference format TRL reads. */
+export interface PreferencePair {
+	readonly prompt: Record<string, unknown>[];
+	readonly chosen: Record<string, unknown>[];
+	readonly rejected: Record<string, unknown>[];
+	readonly tools: Record<string, unknown>[];
+	readonly metadata: {
+		readonly agent: string;
+		readonly chosen_reward: number;
+		readonly rejected_reward: number;
+		readonly models: readonly string[];
+	};
+}
+
+export interface PreferenceOptions {
+	/** The better answer's reward must be at least this. Default 0.8. */
+	readonly minChosen?: number;
+	/** The worse answer's reward must be at most this. Default 0.5. */
+	readonly maxRejected?: number;
+}
+
+/**
+ * Preference pairs for DPO: turns that answer the same request (the same agent and the same user messages, such as
+ * the k samples of an eval case, or an owner asking the same thing twice) with a well-rated and a badly rated answer.
+ * Each group gives one pair, its best turn against its worst.
+ */
+export function preferencePairs(rollouts: readonly Rollout[], options: PreferenceOptions = {}): PreferencePair[] {
+	const minChosen = options.minChosen ?? 0.8;
+	const maxRejected = options.maxRejected ?? 0.5;
+	const groups = new Map<string, { rollout: Rollout; reward: number }[]>();
+	for (const rollout of rollouts) {
+		if (rollout.reward === null) continue;
+		const users = chatMessages(rollout).prompt.filter((message) => message.role === "user");
+		const key = JSON.stringify([rollout.gbot.agent, users.map((message) => message.content)]);
+		groups.set(key, [...(groups.get(key) ?? []), { rollout, reward: rollout.reward }]);
+	}
+	const pairs: PreferencePair[] = [];
+	for (const group of groups.values()) {
+		const sorted = [...group].sort((a, b) => b.reward - a.reward);
+		const best = sorted[0];
+		const worst = sorted.at(-1);
+		if (best === undefined || worst === undefined || best.reward < minChosen || worst.reward > maxRejected) continue;
+		const chosen = chatMessages(best.rollout);
+		pairs.push({
+			prompt: chosen.prompt,
+			chosen: chosen.completion,
+			rejected: chatMessages(worst.rollout).completion,
+			tools: chatTools(best.rollout),
+			metadata: {
+				agent: best.rollout.gbot.agent,
+				chosen_reward: best.reward,
+				rejected_reward: worst.reward,
+				models: [...new Set([...rolloutModels(best.rollout), ...rolloutModels(worst.rollout)])],
+			},
+		});
+	}
+	return pairs;
 }
