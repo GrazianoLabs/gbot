@@ -111,7 +111,9 @@ try {
 		const result = await agent.host.ask("What is 2 + 3?");
 		const model = agents.find((entry) => entry.agent.name === agent.name)?.model;
 		console.log(
-			`${agent.name} (${model?.provider}/${model?.modelId}): ${result.status === "done" ? result.text : result.reason}`,
+			`${agent.name} (${model?.provider}/${model?.modelId}): ${
+				result.status === "done" ? result.text : `${result.reason}${result.detail ? ` (${result.detail})` : ""}`
+			}`,
 		);
 	}
 	for (const line of requests) console.log(`server got ${line}`);
