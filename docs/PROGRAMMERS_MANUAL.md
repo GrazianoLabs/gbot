@@ -279,6 +279,8 @@ export default defineConfig({
 | `review` | on | `{ tools?, model?, timeoutMs?, allow?, deny? }`, or `false` to turn auto-review off; see [Auto-review](#auto-review) |
 | `approvals.timeoutMs` | 24 hours | How long the owner has to answer a request before the call is denied, unless the tool says otherwise |
 | `view` | off | `{ listen?, vnc?, control?, token? }`: serve the live view next to the API, as `gbot view` does |
+| `budget` | none | `{ dailyUsd }`: the agent's daily spending limit; see [Telemetry, cost and budgets](#telemetry-cost-and-budgets) |
+| `telemetry` | off | `{ otlp?, serviceName? }` for the whole server: send spans and metrics to an OpenTelemetry collector, such as `otlp: honeycomb()`; see [Telemetry, cost and budgets](#telemetry-cost-and-budgets) |
 
 Keep secrets out of the file. Read them from the environment, as `token: process.env.GBOT_TOKEN` does.
 
@@ -423,6 +425,8 @@ WebSocket at `/v1/agents/researcher/events`.
 | `GET /v1/approvals` | `{ approvals: [request] }`: pending requests, oldest first, then the last 200 decided ones; see [Approvals](#approvals) |
 | `GET /v1/approvals/:code` | One request, or `404` |
 | `POST /v1/approvals/:code` | Body `{ decision: "approve" \| "deny" }`. `200` with the request, `404` for an unknown code, `409` for a request already decided or expired |
+| `GET /v1/usage` | `{ budget: { dailyUsd, over } \| null, days: [{ day, usd, requests, tokens, models }] }`: the agent's spending, newest day first; `?days=1..92`, default 7. See [Telemetry, cost and budgets](#telemetry-cost-and-budgets) |
+| `GET /metrics` | Every agent's metrics in Prometheus's text format, with the token; not under `/v1/agents/<name>/` |
 | `GET /v1/events` (WebSocket) | Pushes events as JSON; takes the token as `?token=` too, since browsers cannot set its headers |
 
 A WebSocket client sends `{ "type": "message", "text": "...", "id": "..." }` and receives:
@@ -742,6 +746,68 @@ Each line has the fields NeMo Gym reads, in OpenAI Responses API shape, plus gbo
 Rollouts hold whatever the owner and the agent said. Keep them on the host unless you have checked them.
 
 Example: [rollout-export](../examples/rollout-export/src/main.ts) exports two turns, with and without email bodies.
+
+### Telemetry, cost and budgets
+
+gbot records what its agents do as OpenTelemetry spans and metrics, keeps what each agent spends in its storage, and
+can stop an agent's background work for the rest of the day once it has spent its budget.
+
+```typescript
+import { defineConfig, honeycomb } from "@gbot/server";
+
+export default defineConfig({
+	agent,
+	budget: { dailyUsd: 2 },                    // background work stops for the day at $2
+	telemetry: { otlp: honeycomb() },           // optional: needs HONEYCOMB_API_KEY
+});
+```
+
+**Spans.** pi-durable and pi-ai record each turn's phases (`pi.durable.submit`, `pi.durable.phase`) and model requests
+(`pi.ai.request`); gbot adds `gbot.http` for each API request and the computer's `gbot.computer.start` (boot or
+restore), `gbot.computer.suspend` and `gbot.computer.stop`, and marks the phases of routine runs (`gbot.routine`) and of
+email and Telegram sends (`gbot.channel`, `gbot.delivery.attempt`, `gbot.delivery.outcome`). Every span and
+measurement of an agent carries `gbot.agent`. A failed span records its error's name, not its message, so text from the
+conversation does not reach the collector.
+
+**Metrics.** pi-ai's `pi.ai.cost` (dollars at the model's list price), `pi.ai.tokens` (by `kind`: input, output,
+cache_read, cache_write) and `pi.ai.request.duration`; pi-durable's task metrics; and gbot's `gbot.http.requests`
+(by `route` and `status`), `gbot.routine.runs` (`outcome`: run or skipped_budget), `gbot.deliveries` (`channel`,
+`outcome`: sent, retry or gave_up), `gbot.computer.start.duration` and `gbot.computer.suspend.duration`.
+`GET /metrics` serves them all in Prometheus's text format, behind the bearer token, whether or not a collector is set:
+
+```bash
+curl -s localhost:8080/metrics -H "Authorization: Bearer $GBOT_TOKEN" | grep pi_ai_cost
+```
+
+**Sending them to Honeycomb.** gbot speaks OTLP/HTTP (JSON) itself, so any OpenTelemetry collector works:
+`otlp: { endpoint, headers? }` sends spans to `<endpoint>/v1/traces` and metrics to `<endpoint>/v1/metrics` every 5 s
+and 60 s. `honeycomb()` fills that in for [Honeycomb](https://www.honeycomb.io)'s free plan:
+
+1. Sign up at [honeycomb.io](https://ui.honeycomb.io/signup) and create an environment.
+2. In the environment's settings, create an **ingest** API key.
+3. Add it to the server's environment file, such as `~/.env`: `export HONEYCOMB_API_KEY=...`.
+4. Add `telemetry: { otlp: honeycomb() }` to the config and restart `gbot serve`.
+
+Traces land in a dataset named after `serviceName` (default `gbot`), metrics in `gbot-metrics`
+(`honeycomb({ dataset })` names another). When the collector is unreachable gbot logs it once, keeps up to 10,000 spans,
+retries with backoff, and logs again when it gets through; the agents carry on either way.
+
+**Spending.** Each agent adds up its `pi.ai.cost` and `pi.ai.tokens` per day (in the server's time zone) and per model,
+and commits the totals to its storage about once a second, so they survive restarts. `GET /v1/usage` shows them, with
+the budget. Days older than 92 are dropped.
+
+**The budget.** `budget.dailyUsd` caps one agent's spending a day. Once the day's total reaches it, until midnight:
+
+- routines are skipped (counted as `gbot.routine.runs{outcome="skipped_budget"}`), and background messages are
+  answered `unanswered` with the reason, so nothing runs up more cost on its own;
+- the owner's own messages are still answered, so the owner can always reach the agent;
+- the owner is told once, on each channel that has `owners` (email and Telegram).
+
+A turn already running finishes, so the day can end a little over the budget. The budget counts list prices, so it is
+an upper bound on what the Anthropic bill shows for prompt-cached work.
+
+Example: [telemetry](../examples/telemetry/src/main.ts) sends spans to a collector the program plays, uses up a budget,
+and shows a background message refused while the owner is still answered.
 
 ### Running gbot on a server
 
@@ -2083,7 +2149,12 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `loadConfig`, `resolveConfig` | `(path?) => Promise<ResolvedConfig>`; `(config, base?, file?) => ResolvedConfig` | Import a config file; make a config's paths absolute |
 | `agentConfigs` | `(config) => AgentConfig[]` | The config's agents: `agents`, or the one at its top level |
 | `configuredAgent`, `configuredComputer` | `(agentConfig) => AgentDefinition`; `(config, agentConfig?) => env` | The agent with `model` applied; the computer the config names for it |
-| `startGbot` | `(config, { models?, storage?, onReport?, onLog?, now?, setTimer?, retryDelaysMs?, sendgrid?, telegram? }?) => Promise<Gbot>` | What `gbot serve` runs; `Gbot` is `{ agents, agent(name), host, router, routines, approvals, sendEmail?, memory?, compaction?, mcp?, email?, telegram?, api, view?, close() }`. With several agents, `storage` is a function of the agent's name |
+| `startGbot` | `(config, { models?, storage?, onReport?, onLog?, now?, setTimer?, retryDelaysMs?, sendgrid?, telegram?, telemetry? }?) => Promise<Gbot>` | What `gbot serve` runs; `Gbot` is `{ agents, agent(name), host, router, routines, approvals, sendEmail?, memory?, compaction?, mcp?, email?, telegram?, usage, telemetry, api, view?, close() }`. With several agents, `storage` is a function of the agent's name. `telemetry` replaces the one `config.telemetry` makes; the caller closes it |
+| `GbotTelemetry` | `new GbotTelemetry({ otlp?, serviceName?, spanIntervalMs?, metricIntervalMs?, maxQueuedSpans?, onLog? })` | gbot's OpenTelemetry adapter: `root`, `forAgent(name)` (the context for `AgentHostOptions.telemetry`), `onMeasure(listener)`, `prometheus()`, `flush()`, `close()`, `droppedSpans`. See [Telemetry, cost and budgets](#telemetry-cost-and-budgets) |
+| `honeycomb` | `({ apiKey?, dataset?, endpoint? }?) => OtlpOptions` | OTLP settings for Honeycomb, the key from `HONEYCOMB_API_KEY` |
+| `Usage` | `new Usage({ budget?, delivery?, onLog? })` | One agent's spending: `attach(host, telemetry)`, `notifyOn(channel, target)`, `over`, `days(n)`, `report(n)`, `flush()`, `close()`; `gbot.usage` and each `GbotAgent.usage` |
+| `UsageDoc`, `dayOf`, `overBudget` | | The session doc that holds the totals; a local `YYYY-MM-DD`; the budget check routines run |
+| `AgentHostOptions.telemetry` | pi-telemetry `TelemetryContext` | Where the Harness records spans and metrics, such as `telemetry.forAgent(name)` |
 | `Router` | `new Router(host, { batchMs?, maxBatch?, outbox? })` | `accept(message)`, `status(id)`, `wait(id)`, `subscribe(listener)`, `close()`; see [The router](#the-router) |
 | `EmailChannel` | `new EmailChannel({ ...settings, router, agentName, outbox?, apiBase?, fetch?, onLog? })` | `webhook`, `receive(email)`, `send(email)`, `close()`; `gbot.email` is the server's. See [Email](#email) |
 | `Delivery` | `new Delivery({ retryDelaysMs?, onLog? })` | Durable sends for an agent's channels: `extension`, `attach(host)`, `register(channel, send)`, `deliver({ channel, target, key?, submissionId? \| text })`, `wait(id)`. See [Delivery](#delivery) |
@@ -2167,5 +2238,5 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 | Feature | Milestone |
 | --- | --- |
 | MCP servers inside the microVM, OAuth sign-in for MCP servers | Later |
-| Postgres storage, helpers, telemetry, secrets out of context | 6 |
+| Postgres storage, helpers, secrets out of context | 6 |
 | Eval runner, graders, simulated world | 7 |

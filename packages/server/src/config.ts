@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { HarnessOptions, ModelRef } from "@earendil-works/pi-durable";
+import { NOOP_TELEMETRY_CONTEXT } from "@earendil-works/pi-telemetry";
 import { localComputer } from "@gbot/computer";
 import type { AgentDefinition } from "@gbot/sdk";
 import { Compaction, type CompactionSettings } from "./compaction.ts";
@@ -11,14 +12,21 @@ import { Memory, type MemoryOptions, type MemorySettings } from "./memory.ts";
 import type { ReviewSettings } from "./review.ts";
 import { type RoutineSpec, routineInput } from "./routines.ts";
 import type { TelegramSettings } from "./telegram.ts";
+import type { OtlpOptions, TelemetryContext } from "./telemetry.ts";
+import type { BudgetOptions } from "./usage.ts";
 
 /**
  * Where the agent's computer comes from: `"local"`, or a function that builds one, such as `firecrackerComputer()`.
- * The function gets the storage directory and the agent's name.
+ * The function gets the storage directory, the agent's name, and the agent's telemetry, which
+ * `firecrackerComputer({ telemetry })` records its boots and saves in.
  */
 export type ComputerSetting =
 	| "local"
-	| ((paths: { readonly storage: string; readonly agent: string }) => NonNullable<HarnessOptions["env"]>);
+	| ((paths: {
+			readonly storage: string;
+			readonly agent: string;
+			readonly telemetry: TelemetryContext;
+	  }) => NonNullable<HarnessOptions["env"]>);
 
 /** One agent a server hosts, and what belongs to it alone. An entry of `agents`, or the top level of a config. */
 export interface AgentConfig {
@@ -68,6 +76,19 @@ export interface AgentConfig {
 	 * denies or asks the owner. On unless `false`.
 	 */
 	readonly review?: ReviewSettings | false;
+	/**
+	 * A daily spending limit. Once the agent's model requests reach it, the agent skips routines and background
+	 * messages until the next day (in the server's time zone), keeps answering the owner, and tells the owner once.
+	 */
+	readonly budget?: BudgetOptions;
+}
+
+/** Where `gbot serve` sends spans and metrics. Metrics are also served at `/metrics` either way. */
+export interface TelemetrySettings {
+	/** An OTLP/HTTP collector, such as `honeycomb()`. Off unless set. */
+	readonly otlp?: OtlpOptions;
+	/** `service.name`; default `gbot`. */
+	readonly serviceName?: string;
 }
 
 export interface ApprovalConfig {
@@ -83,7 +104,7 @@ export interface GbotConfig extends Partial<AgentConfig> {
 	/**
 	 * The agents this server hosts, each with its own storage, router, routines and channels. Give either `agents` or
 	 * the fields of one agent (`agent`, `model`, `computer`, `router`, `routines`, `email`, `telegram`, `approvals`, `memory`,
-	 * `compaction`, `mcp`) at the top level, not both.
+	 * `compaction`, `mcp`, `budget`) at the top level, not both.
 	 */
 	readonly agents?: readonly AgentConfig[];
 	/** Storage directory, shared by the agents: each lives in `<storage>/<agent name>.sqlite`. Default `.data`. */
@@ -95,6 +116,8 @@ export interface GbotConfig extends Partial<AgentConfig> {
 		/** Bearer token clients must send. Default: `GBOT_TOKEN`, else a new random one each start. */
 		readonly token?: string;
 	};
+	/** Telemetry for every agent on the server: where spans and metrics go. */
+	readonly telemetry?: TelemetrySettings;
 	/** Serve the live view of the agent's screen next to the API (see `gbot view`). Off unless set. */
 	readonly view?: {
 		readonly listen?: string;
@@ -147,9 +170,24 @@ export function resolveConfig(config: GbotConfig, base = process.cwd(), file?: s
 export function agentConfigs(config: GbotConfig): readonly AgentConfig[] {
 	if (config.agents !== undefined) return config.agents;
 	if (config.agent === undefined) return [];
-	const { agent, model, computer, router, routines, email, telegram, approvals, memory, compaction, mcp, review } =
-		config;
-	return [{ agent, model, computer, router, routines, email, telegram, approvals, memory, compaction, mcp, review }];
+	const {
+		agent,
+		model,
+		computer,
+		router,
+		routines,
+		email,
+		telegram,
+		approvals,
+		memory,
+		compaction,
+		mcp,
+		review,
+		budget,
+	} = config;
+	return [
+		{ agent, model, computer, router, routines, email, telegram, approvals, memory, compaction, mcp, review, budget },
+	];
 }
 
 /**
@@ -224,6 +262,7 @@ export function configuredAgent(config: AgentConfig): AgentDefinition {
 export function configuredComputer(
 	config: ResolvedConfig,
 	agentConfig: AgentConfig = agentConfigs(config)[0] as AgentConfig,
+	telemetry: TelemetryContext = NOOP_TELEMETRY_CONTEXT,
 ): NonNullable<HarnessOptions["env"]> {
 	const computer = agentConfig.computer ?? "local";
 	const name = agentConfig.agent.name;
@@ -232,7 +271,7 @@ export function configuredComputer(
 			config.agents === undefined ? join(config.storage, "computer") : join(config.storage, "computer", name);
 		return localComputer({ root });
 	}
-	return computer({ storage: config.storage, agent: name });
+	return computer({ storage: config.storage, agent: name, telemetry });
 }
 
 function validate(config: GbotConfig, where: string): void {
@@ -252,6 +291,7 @@ function validate(config: GbotConfig, where: string): void {
 				"compaction",
 				"mcp",
 				"review",
+				"budget",
 			] as const
 		).filter((field) => config[field] !== undefined);
 		if (single.length > 0) {

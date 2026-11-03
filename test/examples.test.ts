@@ -380,6 +380,28 @@ describe("examples", () => {
 		expect(out).toContain("workspace now: .env, notes.txt");
 	});
 
+	it("telemetry sends spans, serves metrics and usage, and enforces the daily budget", async () => {
+		const out = await example("telemetry");
+		expect(out).toContain('owner: "echo: What is telemetry?"');
+		expect(out).toContain("background: done");
+		expect(out).toContain("budget: the daily budget of $0.05 is used up");
+		expect(out).toContain("budget: $0.05 a day, over: true");
+		expect(out).toContain('today: $0.06 over 5 requests, {"faux-1":0,"claude-haiku-5-5":0.06}');
+		expect(out).toContain(
+			"background: unanswered (the agent's daily budget is used up; it takes background work tomorrow)",
+		);
+		expect(out).toContain('owner: "echo: Are you still there?"');
+		expect(out).toContain("GET /metrics: 200");
+		expect(out).toContain('gbot_http_requests_total{route="/v1/messages",status="200"} 2');
+		expect(out).toContain(
+			'pi_ai_cost_total{provider="anthropic",model="claude-haiku-5-5",gbot_agent="assistant"} 0.06',
+		);
+		expect(out).toMatch(
+			/collector: \d+ spans \(gbot\.http, pi\.ai\.request, pi\.durable\.phase, pi\.durable\.submit\)/,
+		);
+		expect(out).toContain("collector: metrics include pi.ai.cost: true");
+	});
+
 	it("gbot export reads rollouts from the running server, then from the storage once it stops", async () => {
 		const data = await mkdtemp(join(tmpdir(), "gbot-export-"));
 		const token = "test-token-0123456789";

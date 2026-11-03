@@ -124,10 +124,19 @@ export class Router {
 	private readonly records = new Map<string, Record>();
 	private readonly pending: { owner?: Pending; background?: Pending } = {};
 	private readonly running = new Set<Promise<unknown>>();
+	private readonly refuseBackground: (() => string | undefined) | undefined;
 	private closed = false;
 
-	constructor(host: AgentHost, settings: RouterSettings & { readonly outbox?: Outbox } = {}) {
+	constructor(
+		host: AgentHost,
+		settings: RouterSettings & {
+			readonly outbox?: Outbox;
+			/** Why background messages are refused now, such as a used-up budget; `undefined` admits them. */
+			readonly refuseBackground?: () => string | undefined;
+		} = {},
+	) {
 		this.host = host;
+		this.refuseBackground = settings.refuseBackground;
 		this.batchMs = settings.batchMs ?? 800;
 		this.maxBatch = settings.maxBatch ?? 4;
 		settings.outbox?.subscribe((text) => this.emit({ type: "message", text }));
@@ -149,6 +158,11 @@ export class Router {
 		if (this.records.has(id)) return id;
 		this.remember(id);
 		const priority = message.priority ?? "owner";
+		const refused = priority === "background" ? this.refuseBackground?.() : undefined;
+		if (refused !== undefined) {
+			this.settle(id, { id, status: "unanswered", reason: refused });
+			return id;
+		}
 		if (priority === "owner") this.emit({ type: "accepted", id });
 		let batch = this.pending[priority];
 		if (batch === undefined) {
