@@ -50,6 +50,8 @@ export interface HelperSettings {
 export interface HelpersOptions extends HelperSettings {
 	/** The agent's name, which helpers are told. */
 	readonly agent: string;
+	/** The built-in `general` helper's model. Default Claude Haiku 5.5. */
+	readonly generalModel?: ModelRef;
 	/** Extensions helpers do not get, such as the outbox (`send_to_user`) and routines (`schedule`). */
 	readonly exclude?: readonly Extension[];
 	readonly onLog?: (line: string) => void;
@@ -151,7 +153,10 @@ export class Helpers {
 
 	constructor(options: HelpersOptions) {
 		this.options = options;
-		this.profiles = { general: GENERAL, ...options.profiles };
+		this.profiles = {
+			general: options.generalModel === undefined ? GENERAL : { ...GENERAL, model: options.generalModel },
+			...options.profiles,
+		};
 		for (const name of Object.keys(this.profiles)) {
 			if (!NAME.test(name))
 				throw new TypeError(`helpers.profiles.${name}: use lowercase letters, digits and dashes`);

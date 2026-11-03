@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { createModels, type Models, type Provider } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import type { HarnessOptions, Storage } from "@earendil-works/pi-durable";
+import type { HarnessOptions, ModelRef, Storage } from "@earendil-works/pi-durable";
 import { AgentHost } from "./agent-host.ts";
 import { type ApiServer, startApiServer, type Webhook } from "./api.ts";
 import { Approvals } from "./approvals.ts";
@@ -25,10 +25,11 @@ import { address, EmailChannel, emailWebhook } from "./email.ts";
 import { Feedback } from "./feedback.ts";
 import { GymEndpoint } from "./gym.ts";
 import { Helpers } from "./helpers.ts";
+import { resolveJobModels } from "./jobs.ts";
 import type { Mcp } from "./mcp.ts";
 import type { Memory } from "./memory.ts";
 import { agentSchema, openPostgres } from "./postgres.ts";
-import { checkModels, gbotModels } from "./providers.ts";
+import { checkModels, gbotModels, type ModelUse } from "./providers.ts";
 import { Reviewer } from "./review.ts";
 import { Outbox, Router } from "./router.ts";
 import { Routines } from "./routines.ts";
@@ -303,19 +304,24 @@ async function openAgent(
 		now: options.now,
 		setTimer: options.setTimer,
 	});
-	const reviewer = entry.review === false ? undefined : new Reviewer({ ...entry.review, agent, approvals, onLog });
+	const jobs = await resolveJobModels(models, agent.model, entry.models);
+	const reviewer =
+		entry.review === false
+			? undefined
+			: new Reviewer({ model: jobs.reviewer, ...entry.review, agent, approvals, onLog });
 	const helpers =
 		entry.helpers === false
 			? undefined
 			: new Helpers({
 					...entry.helpers,
 					agent: agent.name,
+					generalModel: jobs.helpers,
 					// Only the agent talks to its owner and keeps its schedule.
 					exclude: [outbox.extension, routines.extension],
 					onLog,
 				});
 	const memory = configuredMemory(config, entry, approvals);
-	const compaction = configuredCompaction(config, entry, onLog);
+	const compaction = configuredCompaction(config, entry, onLog, jobs.compaction);
 	const owner = entry.email?.owners[0]?.trim().toLowerCase();
 	const sendEmail =
 		entry.email?.send === undefined || owner === undefined
@@ -372,7 +378,17 @@ async function openAgent(
 	const feedback =
 		entry.feedback === false
 			? undefined
-			: new Feedback({ ...entry.feedback, agent: agent.name, models, budget: usage, onLog, now: options.now });
+			: new Feedback({
+					...entry.feedback,
+					...(entry.feedback?.judge === undefined
+						? {}
+						: { judge: { model: jobs.feedbackJudge, ...entry.feedback.judge } }),
+					agent: agent.name,
+					models,
+					budget: usage,
+					onLog,
+					now: options.now,
+				});
 	feedback?.attach(host);
 	feedback?.watch({ router, approvals });
 	let gym: GymEndpoint | undefined;
@@ -451,13 +467,45 @@ async function openAgent(
  * any agent opens, when an agent's model does not exist or its provider has no key.
  */
 export async function configuredModels(config: GbotConfig, onLog?: (line: string) => void): Promise<Models> {
-	const uses = agentConfigs(config).map((entry) => ({
-		where: `agent ${entry.agent.name}`,
-		ref: configuredAgent(entry).model,
-	}));
+	const uses = agentConfigs(config).flatMap(modelUses);
 	const models = await gbotModels({ providers: config.providers, refs: uses.map((use) => use.ref), onLog });
 	await checkModels(models, uses);
+	for (const entry of agentConfigs(config)) checkComputerUse(models, entry);
 	return models;
+}
+
+/** Every model an agent's config names: its own and the ones it sets for its jobs. */
+function modelUses(entry: AgentConfig): ModelUse[] {
+	const name = entry.agent.name;
+	const uses: ModelUse[] = [{ where: `agent ${name}`, ref: configuredAgent(entry).model }];
+	for (const [job, ref] of Object.entries(entry.models ?? {}))
+		uses.push({ where: `agent ${name} models.${job}`, ref });
+	const add = (where: string, ref: ModelRef | null | undefined) => {
+		if (ref !== undefined && ref !== null) uses.push({ where: `agent ${name} ${where}`, ref });
+	};
+	if (entry.review !== false) add("review.model", entry.review?.model);
+	if (entry.compaction !== false) add("compaction.model", entry.compaction?.model);
+	if (entry.feedback !== false) add("feedback.judge.model", entry.feedback?.judge?.model);
+	if (entry.helpers !== false) {
+		for (const [profile, settings] of Object.entries(entry.helpers?.profiles ?? {})) {
+			add(`helpers.profiles.${profile}.model`, settings.model);
+		}
+	}
+	return uses;
+}
+
+/** Computer use sends screenshots: refuse an agent that has it on a model that cannot read images. */
+function checkComputerUse(models: Models, entry: AgentConfig): void {
+	const agent = configuredAgent(entry);
+	const tools = (agent.extensions ?? []).flatMap((extension) => extension.tools ?? []);
+	if (!tools.some((tool) => tool.name === "left_click")) return;
+	const model = models.getModel(agent.model.provider, agent.model.modelId);
+	if (model !== undefined && !model.input.includes("image")) {
+		throw new Error(
+			`agent ${agent.name}: computer use needs a model that reads images, and ${agent.model.provider}/` +
+				`${agent.model.modelId} does not (for your own server, set images: true on the model if it does)`,
+		);
+	}
 }
 
 /** Claude, with the key from `ANTHROPIC_API_KEY`. */

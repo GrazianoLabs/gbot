@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { defineAgent } from "@gbot/sdk";
 import { describe, expect, it } from "vitest";
 import { checkModels, gbotModels, parseModelRef, resolveConfig } from "../src/index.ts";
+import { suggestions } from "../src/providers.ts";
 
 const agent = defineAgent({
 	name: "a",
@@ -11,6 +12,12 @@ const agent = defineAgent({
 });
 
 describe("providers", () => {
+	it("suggests the newest models that share the longest start with an unknown ID", () => {
+		const ids = ["gpt-4o", "gpt-5.5", "gpt-6-sol", "gpt-6.1-sol", "o3", "gpt-5.6-luna"];
+		expect(suggestions(ids, "gpt-9-mega", 3)).toEqual(["gpt-6.1-sol", "gpt-6-sol", "gpt-5.6-luna"]);
+		expect(suggestions(ids, "zzz", 2)).toHaveLength(2);
+	});
+
 	it("registers the tested providers and the config's OpenAI-compatible servers", async () => {
 		const models = await gbotModels({
 			providers: { local: { baseUrl: "http://127.0.0.1:1/v1/", models: [{ id: "qwen3:14b", images: true }] } },

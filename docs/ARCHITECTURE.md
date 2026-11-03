@@ -219,7 +219,9 @@ log probabilities are not available from Anthropic's API and are left out.
    providers; (b) a model per job and portable Claude-only features; (c) open weights and training exports; (d) users
    and roles; (e) a conversation per user; (f) a computer account per user; (g) MCP servers in the VM; (h) OAuth sign-in
    for MCP servers. *(M8 (a): Anthropic, OpenAI, Google and OpenRouter registered by default, OpenAI-compatible servers
-   under `providers`, other pi-ai providers on request, and a start-up check of every agent's model and key.)*
+   under `providers`, other pi-ai providers on request, and a start-up check of every agent's model and key. M8 (b):
+   a `models` map for helpers, compaction, auto-review and the feedback judge, each falling back to the agent's model
+   when Claude has no key; computer use refused at start on a model that cannot read images.)*
 
 Every milestone updates the Programmer's Manual and the examples.
 

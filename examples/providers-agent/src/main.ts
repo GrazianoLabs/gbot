@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineTool } from "@earendil-works/pi-durable";
 import { defineAgent } from "@gbot/sdk";
-import { type AgentConfig, resolveConfig, startGbot } from "@gbot/server";
+import { type AgentConfig, gbotModels, resolveConfig, resolveJobModels, startGbot } from "@gbot/server";
 import { Type } from "typebox";
 
 const add = defineTool({
@@ -111,10 +111,25 @@ try {
 		const result = await agent.host.ask("What is 2 + 3?");
 		const model = agents.find((entry) => entry.agent.name === agent.name)?.model;
 		console.log(
-			`${agent.name} (${model?.provider}/${model?.modelId}): ${result.status === "done" ? result.text : result.reason}`,
+			`${agent.name} (${model?.provider}/${model?.modelId}): ${
+				result.status === "done" ? result.text : `${result.reason}${result.detail ? ` (${result.detail})` : ""}`
+			}`,
 		);
 	}
 	for (const line of requests) console.log(`server got ${line}`);
+
+	// Side jobs (helpers, compaction, auto-review, the feedback judge) run on Claude Haiku when it has a key, else on
+	// the agent's own model; the config's `models` map picks others.
+	const local = { provider: "local", modelId: localModel };
+	const jobs = await resolveJobModels(
+		await gbotModels({ providers: { local: { baseUrl, models: [{ id: localModel }] } } }),
+		local,
+	);
+	console.log(
+		`local jobs: ${Object.entries(jobs)
+			.map(([job, ref]) => `${job} on ${ref.provider}/${ref.modelId}`)
+			.join(", ")}`,
+	);
 	const [today] = (await gbot.agents[0]?.usage.days(1)) ?? [];
 	if (today !== undefined)
 		console.log(`local usage today: ${today.requests} requests, ${today.tokens.input} input tokens`);

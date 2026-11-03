@@ -188,6 +188,7 @@ export {
 	HelpersDoc,
 	type HelpersOptions,
 } from "./helpers.ts";
+export { DEFAULT_JOB_MODELS, JOBS, type Job, type JobModels, resolveJobModels } from "./jobs.ts";
 export {
 	type Criterion,
 	DEFAULT_JUDGE_MODEL,
