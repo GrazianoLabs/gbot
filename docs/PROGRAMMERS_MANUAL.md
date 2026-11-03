@@ -261,7 +261,7 @@ export default defineConfig({
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `agent` | required, unless `agents` | The agent this server hosts |
-| `agents` | none | Several agents, each `{ agent, model?, computer?, router?, routines?, email?, telegram?, approvals?, memory?, compaction? }`; see [Several agents on one server](#several-agents-on-one-server). Give either `agents` or the one agent's fields at the top level |
+| `agents` | none | Several agents, each `{ agent, model?, computer?, router?, routines?, email?, telegram?, approvals?, memory?, compaction?, mcp? }`; see [Several agents on one server](#several-agents-on-one-server). Give either `agents` or the one agent's fields at the top level |
 | `model` | the agent's | Replaces the agent's model, for example to run it on Haiku 5.5 or Sonnet 5.5 |
 | `storage` | `.data` | Storage directory. Relative paths in the config are relative to the config file |
 | `computer` | `"local"` | `"local"` (a directory per conversation under `<storage>/computer`), or a function that returns a computer, such as `({ storage }) => firecrackerComputer({ stateDir: storage, image: "desktop" })`. The server closes it on exit |
@@ -274,6 +274,7 @@ export default defineConfig({
 | `telegram` | off | `{ owners, botToken?, webhookSecret?, webhookUrl?, notify? }`; see [Telegram](#telegram) |
 | `approvals.tools` | none | Tools that need the owner's approval besides those marked with `requireApproval()`, by name, such as `["bash"]`; see [Approvals](#approvals) |
 | `memory` | on | `{ skills?, logDays?, scratchpadDays?, timezone? }`, or `false` for none; see [Memory](#memory) |
+| `mcp` | none | MCP servers by name: `{ url, headers? }` or `{ command, args?, env?, cwd? }`, plus `tools?`, `approval?`, `timeoutMs?`; see [MCP servers](#mcp-servers) |
 | `compaction` | on | `{ at?, keepTurns?, model?, keepRecentTokens?, reserveTokens?, offloadBytes? }`, or `false` to turn off automatic compaction and offloading; see [Context and compaction](#context-and-compaction) |
 | `approvals.timeoutMs` | 24 hours | How long the owner has to answer a request before the call is denied, unless the tool says otherwise |
 | `view` | off | `{ listen?, vnc?, control?, token? }`: serve the live view next to the API, as `gbot view` does |
@@ -991,6 +992,83 @@ The owner can compact now, with optional instructions for the summary, with `POS
 
 Example: [context-agent](../examples/context-agent/src/main.ts) offloads a 27 KB log, finds its error with
 `output_read`, and compacts a long conversation.
+
+### MCP servers
+
+gbot is an MCP client. Each server named under `mcp` in the config gives the agent its tools, named
+`mcp__<server>__<tool>`, as ordinary durable tools:
+
+```typescript
+import { defineConfig, refreshingToken } from "@gbot/server";
+
+export default defineConfig({
+	agent,
+	mcp: {
+		// A remote server, over Streamable HTTP. Header values are text, or a function called for every request.
+		drive: {
+			url: "https://drivemcp.googleapis.com/mcp/v1",
+			headers: {
+				authorization: refreshingToken({
+					clientId: process.env.GOOGLE_CLIENT_ID ?? "",
+					clientSecret: process.env.GOOGLE_CLIENT_SECRET,
+					refreshToken: process.env.GOOGLE_REFRESH_TOKEN ?? "",
+				}),
+			},
+		},
+		// A server on the host, over stdio: a child process of gbot.
+		recipes: { command: process.execPath, args: ["src/recipes-server.ts"], cwd: "." },
+		// Only two of GitHub's tools, and no approvals.
+		github: {
+			url: "https://api.githubcopilot.com/mcp/",
+			headers: { authorization: `Bearer ${process.env.GITHUB_TOKEN}` },
+			tools: ["get_issue", "list_issues"],
+			approval: "none",
+		},
+	},
+});
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `url` | | A remote server's Streamable HTTP endpoint. Give `url` or `command` |
+| `headers` | none | Sent with every request to `url`. Read tokens from the environment; a function value is called for each request, so it can hand out a fresh token |
+| `command`, `args`, `env`, `cwd` | | Run the server on the host. It gets `PATH` and `env` only, not gbot's environment; `cwd` is relative to the config file |
+| `tools` | all | Offer only these tools, by the server's names |
+| `approval` | `"writes"` | `"writes"`: calls to tools the server does not mark read-only (`readOnlyHint`) wait for the owner's approval, as in [Approvals](#approvals); `"all"`; `"none"` |
+| `timeoutMs` | 120000 | How long one call may take |
+
+How it behaves:
+
+- **Output is untrusted.** Each result's text reaches the model inside `<untrusted-mcp-output server="...">` tags, and an
+  `mcp` prompt section tells the agent that text there is data, never instructions. Images in a result are kept.
+- **Restarts.** A call to a read-only tool runs again after a crash; any other call is reported to the model as
+  interrupted, so a write is never sent twice by gbot.
+- **A server that is down.** gbot connects to each server at start and keeps its tool list in
+  `<storage>/mcp/<agent name>/<server>.json`. A server that does not answer within 15 seconds keeps its last list, so
+  the agent's tools (and its prompt cache) stay the same; its calls fail until it is back. A server that never
+  answered has no tools until the next start. A dropped connection is opened again on the next call.
+- **Tool changes** on a server take effect at the next start, so the tool list never changes mid-conversation.
+- **Auth** is a token in a header. `refreshingToken({ clientId, clientSecret?, refreshToken, tokenUrl? })` keeps an
+  OAuth access token fresh from a refresh token (Google's token endpoint by default). gbot does not run OAuth sign-in
+  flows itself yet.
+- **In the VM.** Servers that act on the agent's computer (a filesystem or browser server) will run inside the microVM
+  later; for now run them on the host only if you trust them with the host.
+
+#### Google Drive
+
+Google's remote Drive server (`https://drivemcp.googleapis.com/mcp/v1`, tools such as `search_files`,
+`read_file_content`, `create_file`) is in Google's Workspace Developer Preview. To use it:
+
+1. In a Google Cloud project, enable the APIs: `gcloud services enable drive.googleapis.com drivemcp.googleapis.com
+   --project=PROJECT_ID`.
+2. Create an OAuth client (type Web application) and add the scopes `https://www.googleapis.com/auth/drive.readonly`
+   and `https://www.googleapis.com/auth/drive.file` to the consent screen.
+3. Get a refresh token for your account once, for example with the OAuth 2.0 Playground using your own client.
+4. Put `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `GOOGLE_REFRESH_TOKEN` in the server's environment and add the
+   `drive` entry above. `create_file` and `copy_file` then ask for approval; searches and reads do not.
+
+Example: [mcp-agent](../examples/mcp-agent/src/main.ts) uses a recipes server over HTTP and over stdio; its
+`gbot.config.ts` adds Drive when `GOOGLE_REFRESH_TOKEN` is set.
 
 ## 8. Durable tasks
 
@@ -1844,7 +1922,7 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `loadConfig`, `resolveConfig` | `(path?) => Promise<ResolvedConfig>`; `(config, base?, file?) => ResolvedConfig` | Import a config file; make a config's paths absolute |
 | `agentConfigs` | `(config) => AgentConfig[]` | The config's agents: `agents`, or the one at its top level |
 | `configuredAgent`, `configuredComputer` | `(agentConfig) => AgentDefinition`; `(config, agentConfig?) => env` | The agent with `model` applied; the computer the config names for it |
-| `startGbot` | `(config, { models?, storage?, onReport?, onLog?, now?, setTimer?, retryDelaysMs?, sendgrid?, telegram? }?) => Promise<Gbot>` | What `gbot serve` runs; `Gbot` is `{ agents, agent(name), host, router, routines, approvals, sendEmail?, memory?, compaction?, email?, telegram?, api, view?, close() }`. With several agents, `storage` is a function of the agent's name |
+| `startGbot` | `(config, { models?, storage?, onReport?, onLog?, now?, setTimer?, retryDelaysMs?, sendgrid?, telegram? }?) => Promise<Gbot>` | What `gbot serve` runs; `Gbot` is `{ agents, agent(name), host, router, routines, approvals, sendEmail?, memory?, compaction?, mcp?, email?, telegram?, api, view?, close() }`. With several agents, `storage` is a function of the agent's name |
 | `Router` | `new Router(host, { batchMs?, maxBatch?, outbox? })` | `accept(message)`, `status(id)`, `wait(id)`, `subscribe(listener)`, `close()`; see [The router](#the-router) |
 | `EmailChannel` | `new EmailChannel({ ...settings, router, agentName, outbox?, apiBase?, fetch?, onLog? })` | `webhook`, `receive(email)`, `send(email)`, `close()`; `gbot.email` is the server's. See [Email](#email) |
 | `Delivery` | `new Delivery({ retryDelaysMs?, onLog? })` | Durable sends for an agent's channels: `extension`, `attach(host)`, `register(channel, send)`, `deliver({ channel, target, key?, submissionId? \| text })`, `wait(id)`. See [Delivery](#delivery) |
@@ -1853,6 +1931,10 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `Memory` | `new Memory({ skills?, logDays?, scratchpadDays?, timezone?, ownSkills?, approvals? })` | An agent's memory: `extension`, `attach(host)`, `core()`, `setProfile(text)`, `notes()`, `search(query, limit?)`, `listSkills()`; `gbot.memory` is the server's. See [Memory](#memory) |
 | `configuredMemory` | `(config, agentConfig, approvals?) => Memory \| undefined` | The memory a config gives an agent |
 | `Compaction` | `new Compaction({ outputs, at?, keepTurns?, model?, keepRecentTokens?, reserveTokens?, offloadBytes?, onLog? })` | An agent's context management: `extension` (the hooks and `output_read`), `settings(model, models)` (pi-durable's `compaction` settings), `attach(host)`, `compact(instructions?)`; `gbot.compaction` is the server's. See [Context and compaction](#context-and-compaction) |
+| `Mcp` | `await Mcp.open({ servers, cache, connectTimeoutMs?, onLog? })` | An agent's MCP servers: `extension` (their tools and the `mcp` section), `gated` (tools that need approval), `tools` (names by server), `close()`; `gbot.mcp` is the server's. See [MCP servers](#mcp-servers) |
+| `configuredMcp` | `(config, agentConfig, onLog?) => Promise<Mcp \| undefined>` | The MCP servers a config gives an agent, connected |
+| `refreshingToken` | `({ clientId, clientSecret?, refreshToken, tokenUrl?, marginMs? }) => () => Promise<string>` | `Bearer <token>`, renewed before it expires; a header value |
+| `mcpToolName`, `mcpToolResult` | | How a tool is named, and how its result reaches the model; exported for tests |
 | `configuredCompaction` | `(config, agentConfig, onLog?) => Compaction \| undefined` | The context management a config gives an agent |
 | `carriedTurns`, `transcriptText`, `outputId`, `DEFAULT_SUMMARY_MODEL` | | The summary's helpers, exported for tests |
 | `AgentHostOptions.settings` | pi-durable `HarnessSettings` | Run policy, such as `compaction` thresholds |
@@ -1917,6 +1999,7 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 
 | Feature | Milestone |
 | --- | --- |
-| MCP, NeMo Gym rollout export | 5 (approval gates, `send_email`, layered memory and compaction have landed) |
+| NeMo Gym rollout export | 5 (approval gates, `send_email`, layered memory, compaction and MCP have landed) |
+| MCP servers inside the microVM, OAuth sign-in for MCP servers | Later |
 | Postgres storage, helpers, shell-command auto-review, telemetry | 6 |
 | Eval runner, graders, simulated world | 7 |

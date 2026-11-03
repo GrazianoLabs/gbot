@@ -32,6 +32,7 @@ import {
 	configuredAgent,
 	configuredCompaction,
 	configuredComputer,
+	configuredMcp,
 	configuredMemory,
 	loadConfig,
 	type ResolvedConfig,
@@ -166,7 +167,12 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 	// The server's extensions too, so routines the server keeps in this storage stay runnable while chat has it.
 	const routines = new Routines();
 	// Approval requests are printed here, and answered by typing `approve <code>` or `deny <code>`.
-	const approvals = new Approvals({ agent, ...entry.approvals });
+	const mcp = await configuredMcp(config, entry, (line) => console.error(`gbot: ${line}`));
+	const approvals = new Approvals({
+		agent,
+		...entry.approvals,
+		tools: [...(entry.approvals?.tools ?? []), ...(mcp?.gated ?? [])],
+	});
 	// With email.send, the agent keeps its send_email tool here; what it sends goes out when the server runs again.
 	const delivery = new Delivery();
 	const memory = configuredMemory(config, entry, approvals);
@@ -187,6 +193,8 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 			new Outbox().extension,
 			routines.extension,
 			delivery.extension,
+			// Before the approval gates, which wrap the tools installed ahead of them.
+			...(mcp === undefined ? [] : [mcp.extension]),
 			approvals.extension,
 			...(sendEmail === undefined ? [] : [sendEmail.extension]),
 			...(memory === undefined ? [] : [memory.extension]),
@@ -247,6 +255,7 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 	} finally {
 		approvals.close();
 		await host.close();
+		await mcp?.close();
 		const closable = env as { close?: () => Promise<void> };
 		if (typeof closable.close === "function") await closable.close();
 	}

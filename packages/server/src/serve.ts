@@ -15,11 +15,13 @@ import {
 	configuredAgent,
 	configuredCompaction,
 	configuredComputer,
+	configuredMcp,
 	configuredMemory,
 	type ResolvedConfig,
 } from "./config.ts";
 import { Delivery } from "./delivery.ts";
 import { address, EmailChannel, emailWebhook } from "./email.ts";
+import type { Mcp } from "./mcp.ts";
 import type { Memory } from "./memory.ts";
 import { Outbox, Router } from "./router.ts";
 import { Routines } from "./routines.ts";
@@ -63,6 +65,8 @@ export interface GbotAgent {
 	readonly memory?: Memory;
 	/** Context management, unless `compaction: false`. */
 	readonly compaction?: Compaction;
+	/** The agent's MCP servers, when `mcp` is set. */
+	readonly mcp?: Mcp;
 	readonly email?: EmailChannel;
 	readonly telegram?: TelegramChannel;
 }
@@ -79,6 +83,8 @@ export interface Gbot {
 	readonly memory?: Memory;
 	/** Context management, unless `compaction: false`. */
 	readonly compaction?: Compaction;
+	/** The agent's MCP servers, when `mcp` is set. */
+	readonly mcp?: Mcp;
 	readonly email?: EmailChannel;
 	readonly telegram?: TelegramChannel;
 	readonly api: ApiServer;
@@ -115,6 +121,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 			await agent.email?.close();
 			await agent.telegram?.close();
 			await agent.host.close();
+			await agent.mcp?.close();
 			const closable = agent.env as { close?: () => Promise<void> };
 			if (typeof closable.close === "function") await closable.close();
 		}
@@ -169,6 +176,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 		sendEmail: first.sendEmail,
 		memory: first.memory,
 		compaction: first.compaction,
+		mcp: first.mcp,
 		email: first.email,
 		telegram: first.telegram,
 		api: started,
@@ -200,7 +208,14 @@ async function openAgent(
 				? (line: string) => options.onLog?.(`${agent.name}: ${line}`)
 				: options.onLog;
 	const delivery = new Delivery({ retryDelaysMs: options.retryDelaysMs, onLog });
-	const approvals = new Approvals({ agent, ...entry.approvals, delivery, onLog });
+	const mcp = await configuredMcp(config, entry, onLog);
+	const approvals = new Approvals({
+		agent,
+		...entry.approvals,
+		tools: [...(entry.approvals?.tools ?? []), ...(mcp?.gated ?? [])],
+		delivery,
+		onLog,
+	});
 	const memory = configuredMemory(config, entry, approvals);
 	const compaction = configuredCompaction(config, entry, onLog);
 	const owner = entry.email?.owners[0]?.trim().toLowerCase();
@@ -226,6 +241,8 @@ async function openAgent(
 			outbox.extension,
 			routines.extension,
 			delivery.extension,
+			// Before the approval gates, which wrap the tools installed ahead of them.
+			...(mcp === undefined ? [] : [mcp.extension]),
 			approvals.extension,
 			...(sendEmail === undefined ? [] : [sendEmail.extension]),
 			...(memory === undefined ? [] : [memory.extension]),
@@ -273,9 +290,23 @@ async function openAgent(
 		await email?.close();
 		await telegram?.close();
 		await host.close();
+		await mcp?.close();
 		throw error;
 	}
-	return { name: agent.name, host, router, routines, approvals, sendEmail, memory, compaction, email, telegram, env };
+	return {
+		name: agent.name,
+		host,
+		router,
+		routines,
+		approvals,
+		sendEmail,
+		memory,
+		compaction,
+		mcp,
+		email,
+		telegram,
+		env,
+	};
 }
 
 /** Claude, with the key from `ANTHROPIC_API_KEY`. */

@@ -37,6 +37,7 @@ export {
 	configuredAgent,
 	configuredCompaction,
 	configuredComputer,
+	configuredMcp,
 	configuredMemory,
 	defineConfig,
 	type GbotConfig,
@@ -68,6 +69,15 @@ export {
 	stripQuoted,
 } from "./email.ts";
 export {
+	type HeaderValue,
+	Mcp,
+	type McpOptions,
+	type McpServerSettings,
+	type McpTool,
+	toolName as mcpToolName,
+	toolResult as mcpToolResult,
+} from "./mcp.ts";
+export {
 	dateIn,
 	Memory,
 	type MemoryHit,
@@ -78,6 +88,7 @@ export {
 	renderMemory,
 	type Skill,
 } from "./memory.ts";
+export { type RefreshingTokenOptions, refreshingToken } from "./oauth.ts";
 export { type InboundMessage, type MessageStatus, Outbox, Router, type RouterEvent } from "./router.ts";
 export {
 	type CatchUp,
