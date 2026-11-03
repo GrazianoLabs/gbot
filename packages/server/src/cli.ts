@@ -51,6 +51,7 @@ import { Reviewer } from "./review.ts";
 import { exportRollouts, rolloutLines } from "./rollouts.ts";
 import { Outbox } from "./router.ts";
 import { Routines } from "./routines.ts";
+import { Secrets } from "./secrets.ts";
 import { SendEmail } from "./send-email.ts";
 import { agentStorageName, anthropicModels, echoModels, hostPort, openAgentStorage, startGbot } from "./serve.ts";
 import { type HostPort, startViewServer, viewUrl } from "./view.ts";
@@ -190,6 +191,7 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 		...entry.approvals,
 		tools: [...(entry.approvals?.tools ?? []), ...(mcp?.gated ?? [])],
 	});
+	const secrets = entry.secrets === undefined ? undefined : new Secrets({ secrets: entry.secrets });
 	const reviewer =
 		entry.review === false
 			? undefined
@@ -216,6 +218,7 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 			delivery.extension,
 			// Before the approval gates, which wrap the tools installed ahead of them.
 			...(mcp === undefined ? [] : [mcp.extension]),
+			...(secrets === undefined ? [] : [secrets.extension]),
 			approvals.extension,
 			...(reviewer === undefined ? [] : [reviewer.extension]),
 			...(sendEmail === undefined ? [] : [sendEmail.extension]),

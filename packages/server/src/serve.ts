@@ -27,6 +27,7 @@ import { agentSchema, openPostgres } from "./postgres.ts";
 import { Reviewer } from "./review.ts";
 import { Outbox, Router } from "./router.ts";
 import { Routines } from "./routines.ts";
+import { Secrets } from "./secrets.ts";
 import { SendEmail } from "./send-email.ts";
 import { TelegramChannel } from "./telegram.ts";
 import { GbotTelemetry } from "./telemetry.ts";
@@ -73,6 +74,8 @@ export interface GbotAgent {
 	readonly compaction?: Compaction;
 	/** The auto-review of `bash` and marked tools, unless `review: false`. */
 	readonly reviewer?: Reviewer;
+	/** The agent's secrets, when `secrets` is set. */
+	readonly secrets?: Secrets;
 	/** The agent's MCP servers, when `mcp` is set. */
 	readonly mcp?: Mcp;
 	readonly email?: EmailChannel;
@@ -95,6 +98,8 @@ export interface Gbot {
 	readonly compaction?: Compaction;
 	/** The auto-review of `bash` and marked tools, unless `review: false`. */
 	readonly reviewer?: Reviewer;
+	/** The agent's secrets, when `secrets` is set. */
+	readonly secrets?: Secrets;
 	/** The agent's MCP servers, when `mcp` is set. */
 	readonly mcp?: Mcp;
 	readonly email?: EmailChannel;
@@ -217,6 +222,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 		memory: first.memory,
 		compaction: first.compaction,
 		reviewer: first.reviewer,
+		secrets: first.secrets,
 		mcp: first.mcp,
 		email: first.email,
 		telegram: first.telegram,
@@ -252,6 +258,7 @@ async function openAgent(
 			: several
 				? (line: string) => options.onLog?.(`${agent.name}: ${line}`)
 				: options.onLog;
+	const secrets = entry.secrets === undefined ? undefined : new Secrets({ secrets: entry.secrets });
 	const delivery = new Delivery({ retryDelaysMs: options.retryDelaysMs, onLog });
 	const mcp = await configuredMcp(config, entry, onLog);
 	const approvals = new Approvals({
@@ -292,6 +299,8 @@ async function openAgent(
 			delivery.extension,
 			// Before the approval gates, which wrap the tools installed ahead of them.
 			...(mcp === undefined ? [] : [mcp.extension]),
+			// Closest to the tools, so the gates around them see placeholders, never values.
+			...(secrets === undefined ? [] : [secrets.extension]),
 			approvals.extension,
 			...(reviewer === undefined ? [] : [reviewer.extension]),
 			...(sendEmail === undefined ? [] : [sendEmail.extension]),
@@ -366,6 +375,7 @@ async function openAgent(
 		memory,
 		compaction,
 		reviewer,
+		secrets,
 		mcp,
 		email,
 		telegram,

@@ -124,6 +124,7 @@ export {
 	RoutineTask,
 	routineInput,
 } from "./routines.ts";
+export { type SecretSettings, Secrets, type SecretsOptions, variableOf } from "./secrets.ts";
 export { baseSubject, SendEmail, type SendEmailOptions, type SendEmailSettings, type SentEmail } from "./send-email.ts";
 export {
 	agentStorageName,
