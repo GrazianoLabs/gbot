@@ -90,6 +90,7 @@ export {
 	type Skill,
 } from "./memory.ts";
 export { type RefreshingTokenOptions, refreshingToken } from "./oauth.ts";
+export { agentSchema, openPostgres, PostgresDatabase, type PostgresStorageOptions, translate } from "./postgres.ts";
 export {
 	DEFAULT_REVIEW_MODEL,
 	DEFAULT_REVIEW_TIMEOUT_MS,
@@ -125,10 +126,12 @@ export {
 } from "./routines.ts";
 export { baseSubject, SendEmail, type SendEmailOptions, type SendEmailSettings, type SentEmail } from "./send-email.ts";
 export {
+	agentStorageName,
 	anthropicModels,
 	echoModels,
 	type Gbot,
 	type GbotAgent,
+	openAgentStorage,
 	type StartGbotOptions,
 	startGbot,
 } from "./serve.ts";

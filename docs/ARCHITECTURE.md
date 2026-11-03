@@ -56,7 +56,7 @@ From the lecture transcript, details the server must get right:
 | Subsystem | What it does | Built on | Status |
 | --- | --- | --- | --- |
 | Durable runtime | Commits, entries, documents, phased tasks, durable sleep, child tasks, restart limits, recovery on open | pi-durable `Harness`, `defineTask`, `defineDoc` | Built (M2) |
-| Store | One Harness and one SQLite file per agent; Postgres later | pi-durable SQLite storage | SQLite built (M2); Postgres M6 |
+| Store | One Harness and one SQLite file or Postgres schema per agent | pi-durable SQLite storage | SQLite built (M2); Postgres built (M6) |
 | Agent loop | Generation and tool tasks; submissions with `requestId` dedup; inbox queue while busy | pi-durable built-in tasks, pi-ai models | Built (M2) |
 | Router | Dedups inbound events, batches rapid messages into one turn, lets the owner steer, queues background events behind | gbot `Router` feeding `submit()` | Built (M4) |
 | Messaging | Channel adapters in and out; the agent's only user-facing tool is `send_to_user`; replies are durable deliveries, retried across restarts | HTTP and WebSocket, SendGrid email, Telegram webhooks | Built (M4) |
