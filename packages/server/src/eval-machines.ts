@@ -1,7 +1,7 @@
 // Clean computers for eval suites: a machine is prepared once per run, and each sample gets a copy of it, so no
 // sample sees another's files. See "Clean computers" in docs/PROGRAMMERS_MANUAL.md.
 import { execFile } from "node:child_process";
-import { cp, mkdir, stat } from "node:fs/promises";
+import { cp, mkdir, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -81,6 +81,7 @@ export function firecrackerMachine(
 		async prepare(dir) {
 			if (setup === undefined) return;
 			const stateDir = join(dir, "vm");
+			const disk = join(dir, "disk");
 			const computer = firecrackerComputer({ ...vm, stateDir, idle: "stop", idleTimeoutMs: 0 });
 			try {
 				await runSetup(computer, computer.vm.workspace, setup);
@@ -88,7 +89,14 @@ export function firecrackerMachine(
 				// Shutting down flushes the guest's writes to the disk.
 				await computer.stop();
 			}
-			base = stateDir;
+			// Keep only the disk, and delete the base machine's state directory: that frees its tap device for the
+			// samples, so a host with a single tap still runs them, one at a time.
+			await mkdir(disk, { recursive: true });
+			for (const file of ["disk.ext4", "disk.image"]) {
+				if (await exists(join(stateDir, file))) await rename(join(stateDir, file), join(disk, file));
+			}
+			await rm(stateDir, { recursive: true, force: true });
+			base = disk;
 		},
 		async copy(dir) {
 			await mkdir(dir, { recursive: true });
