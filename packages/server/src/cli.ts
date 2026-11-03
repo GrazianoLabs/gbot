@@ -7,6 +7,7 @@
 //   node packages/server/src/cli.ts eval run <suite-module> [--k <n>] [--model <id>] [--concurrency <n>] [--only <ids>] [--out <dir>] [--keep] [--faux]
 //   node packages/server/src/cli.ts eval report <run-dir>
 //   node packages/server/src/cli.ts eval compare <baseline> <run> [--max-drop <share>]
+//   node packages/server/src/cli.ts eval chaos <suite-module> [--kills <n>] [--events <n>] [--seed <n>] [--faux] ...
 //   node packages/server/src/cli.ts eval gym <suite-module> [--out <file>]
 //
 // `serve` runs the gbot server for a config file (default ./gbot.config.ts): its agents, their routers and channels,
@@ -56,6 +57,7 @@ import {
 import { Delivery } from "./delivery.ts";
 import { address } from "./email.ts";
 import { gymLines, runSuite, type Suite, type SuiteSummary } from "./eval.ts";
+import { runChaos } from "./eval-chaos.ts";
 import { compareSummaries, loadSummary, runVariants } from "./eval-compare.ts";
 import { Helpers } from "./helpers.ts";
 import { Reviewer } from "./review.ts";
@@ -75,6 +77,7 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
                      [--out <dir>] [--keep] [--faux] [--baseline <file>] [--save-baseline <file>] [--max-drop <share>]
        gbot eval report <run-dir>
        gbot eval compare <baseline> <run> [--max-drop <share>]
+       gbot eval chaos <suite-module> [--kills <n>] [--events <n>] [--seed <n>] [--k <n>] [--only <ids>] [--out <dir>] [--faux]
        gbot eval gym <suite-module> [--out <file>]
 
   serve                run the gbot server for the config file until Ctrl-C: its agents and the HTTP and WebSocket API
@@ -114,6 +117,9 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
   --faux               the suite module's \`fauxModels()\` if it exports one, else the offline echo model
   eval report <dir>    print a run's report
   eval compare         compare a run (directory or summary.json) with a baseline; exit 1 on a drop
+  eval chaos           a durability eval: run each sample in a process killed --kills times (default 3) at random
+                       events (commits and recorded effects, from 1 to --events, default 30), restarted until it
+                       finishes, then graded; --seed repeats the kill points
   eval gym             write the suite's cases as NeMo Gym input JSONL (stdout unless --out)
 
   -h, --help           show this text`;
@@ -456,6 +462,9 @@ function parseCli(argv: string[]) {
 			baseline: { type: "string" },
 			"save-baseline": { type: "string" },
 			"max-drop": { type: "string" },
+			kills: { type: "string" },
+			events: { type: "string" },
+			seed: { type: "string" },
 			help: { type: "boolean", short: "h", default: false },
 		},
 	});
@@ -530,6 +539,7 @@ async function evalCommand(sub: string | undefined, target: string | undefined, 
 		console.log((await readFile(join(resolve(target), "report.md"), "utf8")).trimEnd());
 		return 0;
 	}
+	if (sub === "chaos") return await chaosCommand(target, values);
 	if (sub !== "run" && sub !== "gym") return 2;
 	const module = (await import(pathToFileURL(resolve(target)).href)) as {
 		default?: Suite;
@@ -602,6 +612,41 @@ async function evalCommand(sub: string | undefined, target: string | undefined, 
 		console.log(`\n${comparison.report.trimEnd()}`);
 		return comparison.ok ? 0 : 1;
 	}
+	return 0;
+}
+
+async function chaosCommand(target: string, values: Values): Promise<number> {
+	const whole = (value: string | undefined, flag: string, least: number) => {
+		if (value === undefined) return undefined;
+		const n = Number(value);
+		if (!Number.isInteger(n) || n < least)
+			throw new Error(`${flag} wants a whole number, ${least} or more, not ${value}`);
+		return n;
+	};
+	if (!values.faux && !process.env.ANTHROPIC_API_KEY) {
+		console.error("ANTHROPIC_API_KEY is not set. Set it, or pass --faux for an offline model.");
+		return 2;
+	}
+	const run = await runChaos(target, {
+		faux: values.faux,
+		kills: whole(values.kills, "--kills", 0),
+		events: whole(values.events, "--events", 1),
+		seed: whole(values.seed, "--seed", 0),
+		k: whole(values.k, "--k", 1),
+		concurrency: whole(values.concurrency, "--concurrency", 1),
+		...(values.model === undefined ? {} : { model: { provider: "anthropic", modelId: values.model } }),
+		...(values.only === undefined ? {} : { only: values.only.split(",").map((id) => id.trim()) }),
+		outDir: values.out ?? ".eval",
+		keep: values.keep,
+		onResult: (result) => {
+			const kills = result.kills === undefined ? "" : `, ${result.kills} kills`;
+			console.error(
+				`${result.status.padEnd(5)} ${result.case} #${result.sample}${kills}${result.error ? ` (${result.error})` : ""}`,
+			);
+		},
+	});
+	console.log((await readFile(join(run.dir as string, "report.md"), "utf8")).trimEnd());
+	console.log(`\nresults: ${run.dir}\nseed: ${run.seed}`);
 	return 0;
 }
 

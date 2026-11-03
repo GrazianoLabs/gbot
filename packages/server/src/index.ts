@@ -85,6 +85,7 @@ export {
 	type RunSuiteOptions,
 	report,
 	runSuite,
+	type SampleDrive,
 	type SampleMetrics,
 	type SampleResult,
 	type Suite,
@@ -94,6 +95,7 @@ export {
 	type ToolCallRecord,
 	toolCallsOf,
 } from "./eval.ts";
+export { type ChaosOptions, type ChaosRun, runChaos } from "./eval-chaos.ts";
 export {
 	applyVariant,
 	type Comparison,
@@ -105,6 +107,7 @@ export {
 	runVariants,
 	type Variant,
 } from "./eval-compare.ts";
+export { effectRecorded, LEDGER_ENV, readEffects, recordEffect } from "./eval-effects.ts";
 export {
 	type EvalMachine,
 	type EvalMachineOptions,
@@ -136,6 +139,7 @@ export {
 	budget,
 	command,
 	computerCheck,
+	effectsOnce,
 	emailSent,
 	type GradeResult,
 	type Grader,

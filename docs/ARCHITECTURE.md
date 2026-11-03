@@ -112,7 +112,9 @@ log probabilities are not available from Anthropic's API and are left out.
    reward or pass rate beyond `--max-drop`; suite `variants` (model, instructions, tools) run side by side with
    `--variants`, other providers allowed for comparison. A/B on live traffic is later.)*
 7. **Durability evals:** kill the process at random commits and check the outcome is unchanged and no side effect ran
-   twice.
+   twice. *(M7 (f): `runChaos()` and `gbot eval chaos` run each sample in a child process that SIGKILLs itself after a
+   seeded random storage commit or `recordEffect()`, restart it until it finishes, and grade it; `effectsOnce()` checks
+   the side-effect ledger. Not yet for suites with a world or a machine.)*
 8. **Trajectory metrics:** turns, tool calls, errors, tokens, cost, cache hit rate, compactions, latency, restarts.
 
 ## Milestones

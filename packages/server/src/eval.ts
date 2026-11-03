@@ -13,6 +13,7 @@ import type { MicrovmComputer } from "@gbot/computer";
 import type { AgentDefinition } from "@gbot/sdk";
 import { AgentHost } from "./agent-host.ts";
 import type { Variant } from "./eval-compare.ts";
+import { readEffects } from "./eval-effects.ts";
 import { type EvalMachine, execIn } from "./eval-machines.ts";
 import {
 	type OpenWorld,
@@ -194,6 +195,10 @@ export interface CaseRun {
 	readonly world?: WorldRecord;
 	/** The run's models, for graders that ask a model, such as `judge()`. */
 	readonly models: Models;
+	/** The keys tools recorded with `recordEffect()` during a durability eval, in order; empty otherwise. */
+	readonly effects: readonly string[];
+	/** How many times a durability eval killed the agent's process during this sample. */
+	readonly kills: number;
 }
 
 export interface Grade {
@@ -220,6 +225,8 @@ export interface SampleResult {
 	readonly answer: string;
 	readonly metrics: SampleMetrics;
 	readonly tags: readonly string[];
+	/** In a durability eval: how many times the agent's process was killed during the sample. */
+	readonly kills?: number;
 }
 
 export interface CaseSummary {
@@ -236,6 +243,8 @@ export interface SuiteSummary {
 	readonly model: string;
 	/** The variant's name, when the run had one. */
 	readonly variant?: string;
+	/** In a durability eval: the seed of the kill points, and the kills over all samples. */
+	readonly chaos?: { readonly seed: number; readonly kills: number };
 	readonly k: number;
 	readonly startedAt: string;
 	readonly endedAt: string;
@@ -288,6 +297,22 @@ export interface RunSuiteOptions {
 	readonly keep?: boolean;
 	/** Called after each sample, for progress output. */
 	readonly onResult?: (result: SampleResult) => void;
+	/**
+	 * Runs a sample's messages before the runner does, in the sample's directory (`agent.sqlite`, `work/`); the
+	 * runner then reads the answers back by request ID. `runChaos()` uses it to run them in processes it kills.
+	 */
+	readonly drive?: (sample: SampleDrive) => Promise<{ readonly kills: number }>;
+	/** With `drive`: the seed of the kill points, kept in the summary. */
+	readonly chaosSeed?: number;
+}
+
+/** What a `drive` hook gets. */
+export interface SampleDrive {
+	readonly case: EvalCase;
+	readonly sample: number;
+	/** Holds `agent.sqlite`, the working directory `work/`, and the effect ledger `effects.log`. */
+	readonly dir: string;
+	readonly timeoutMs: number;
 }
 
 const DEFAULT_TIMEOUT_MS = 10 * 60_000;
@@ -337,6 +362,7 @@ export async function runSuite(suite: Suite, options: RunSuiteOptions): Promise<
 				options.models,
 				scratch,
 				options.keep === true,
+				options.drive,
 			);
 			results[index] = done.result;
 			rollouts[index] = done.rollouts;
@@ -351,6 +377,14 @@ export async function runSuite(suite: Suite, options: RunSuiteOptions): Promise<
 	const summary = {
 		...summarize(suite.name, `${agent.model.provider}/${agent.model.modelId}`, k, startedAt, results),
 		...(variantName === undefined ? {} : { variant: variantName }),
+		...(options.drive === undefined
+			? {}
+			: {
+					chaos: {
+						seed: options.chaosSeed ?? 0,
+						kills: results.reduce((sum, result) => sum + (result.kills ?? 0), 0),
+					},
+				}),
 	};
 	if (options.outDir === undefined) return { summary, results };
 	const stamp = startedAt.toISOString().replace(/[:.]/g, "-");
@@ -384,6 +418,7 @@ async function runSample(
 	models: Models,
 	scratch: string,
 	keep: boolean,
+	drive?: RunSuiteOptions["drive"],
 ): Promise<{ result: SampleResult; rollouts: Rollout[] }> {
 	const base = join(scratch, `${safe(item.id)}-${sample}`);
 	const localDir = join(base, "work");
@@ -401,9 +436,17 @@ async function runSample(
 	let workdir = localDir;
 	const grades: Grade[] = [];
 	let run: CaseRun | undefined;
+	let kills = 0;
 	try {
 		try {
 			await mkdir(localDir, { recursive: true });
+			if (drive !== undefined) {
+				// The case's setup first, then the messages in the driver's processes.
+				const local = new NodeExecutionEnv({ cwd: localDir });
+				await item.setup?.({ workdir: localDir, case: item, sample, env: local, exec: (c) => execIn(local, c) });
+				kills = (await drive({ case: item, sample, dir: base, timeoutMs: item.timeoutMs ?? DEFAULT_TIMEOUT_MS }))
+					.kills;
+			}
 			let computer: HarnessOptions["env"];
 			if (suite.machine !== undefined) {
 				machine = await suite.machine.copy(join(base, "machine"));
@@ -443,10 +486,14 @@ async function runSample(
 				if (shell === undefined) throw new Error("this suite's computer cannot run commands for graders");
 				return execIn(shell, command);
 			};
-			await item.setup?.({ workdir, case: item, sample, ...(shell === undefined ? {} : { env: shell }), exec });
+			if (drive === undefined) {
+				await item.setup?.({ workdir, case: item, sample, ...(shell === undefined ? {} : { env: shell }), exec });
+			}
 			const sent: string[] = [];
 			const ask = async (input: string) => {
-				const result = world === undefined ? await opened.ask(input) : await world.ask(input);
+				// Request IDs make a message the driver sent already return its answer instead of running again.
+				const requestId = `eval-input-${sent.length}`;
+				const result = world === undefined ? await opened.ask(input, { requestId }) : await world.ask(input);
 				sent.push(input);
 				if (result.status === "done") answers.push(result.text);
 				else {
@@ -492,6 +539,8 @@ async function runSample(
 				exec,
 				...(seen === undefined ? {} : { world: seen }),
 				models,
+				effects: readEffects(join(base, "effects.log")),
+				kills,
 			};
 		} catch (error) {
 			failure = `run failed: ${(error as Error).message}`;
@@ -535,6 +584,7 @@ async function runSample(
 		answer: answers.at(-1) ?? "",
 		metrics,
 		tags,
+		...(drive === undefined ? {} : { kills }),
 	} as const;
 	if (failure !== undefined) {
 		return { result: { ...common, status: "error", reward: null, grades, error: failure }, rollouts };
@@ -686,6 +736,9 @@ export function report(summary: SuiteSummary, results: readonly SampleResult[]):
 		`| pass^${summary.k} | ${pct(summary.passHatK)} |`,
 		`| Errors | ${summary.errors} of ${summary.samples} samples |`,
 		`| Cost | $${summary.costUsd.toFixed(4)} |`,
+		...(summary.chaos === undefined
+			? []
+			: [`| Kills (durability eval) | ${summary.chaos.kills}, seed ${summary.chaos.seed} |`]),
 		...(summary.graderCostUsd > 0 ? [`| Grader cost (judges) | $${summary.graderCostUsd.toFixed(4)} |`] : []),
 		`| Tokens in / out | ${summary.inputTokens} / ${summary.outputTokens} |`,
 		`| Cache hit rate | ${pct(summary.cacheHitRate)} |`,
