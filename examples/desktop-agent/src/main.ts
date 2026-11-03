@@ -122,7 +122,9 @@ try {
 
 	const agent = defineAgent({
 		name: "desktop",
-		model: live ? { provider: "anthropic", modelId: "claude-opus-5-5" } : { provider: "faux", modelId: "faux-1" },
+		model: live
+			? { provider: "anthropic", modelId: process.env.GBOT_MODEL ?? "claude-haiku-5-5" }
+			: { provider: "faux", modelId: "faux-1" },
 		instructions:
 			"You have a Linux computer with a desktop and Chrome. Prefer the browser tools for web pages, the shell and " +
 			"file tools for files, and the computer tools only for what neither can do. Be brief.",

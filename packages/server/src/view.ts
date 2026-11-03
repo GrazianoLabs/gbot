@@ -16,10 +16,11 @@ export interface HostPort {
 
 export interface ViewServerOptions {
 	/**
-	 * The VNC server that shows the screen. Default `172.16.0.2:5900`: x11vnc in the desktop image, on the default
-	 * Firecracker network.
+	 * The VNC server that shows the screen, or a function that names it for each new viewer. Default
+	 * `172.16.0.2:5900`: x11vnc in the desktop image, on the first tap device. `gbot serve` without `view.vnc` follows
+	 * the first agent's microVM to whichever tap device it took.
 	 */
-	readonly vnc?: HostPort;
+	readonly vnc?: HostPort | (() => HostPort);
 	/**
 	 * Where the page listens. Default `127.0.0.1:6080`, this machine only; use host `0.0.0.0` to open it from other
 	 * machines. Port 0 picks a free port.
@@ -56,7 +57,8 @@ const NOVNC = dirname(dirname(fileURLToPath(import.meta.resolve("@novnc/novnc"))
  * keyboard, mouse, clipboard and resize messages, whatever the viewer's software does.
  */
 export async function startViewServer(options: ViewServerOptions = {}): Promise<ViewServer> {
-	const vnc = options.vnc ?? DEFAULT_VNC;
+	const option = options.vnc ?? DEFAULT_VNC;
+	const vnc = typeof option === "function" ? option : () => option;
 	const control = options.control ?? false;
 	const token = options.token ?? randomBytes(16).toString("base64url");
 	if (!/^[\w-]{16,}$/.test(token)) throw new Error("the view token must be at least 16 letters, digits, - or _");
@@ -81,7 +83,7 @@ export async function startViewServer(options: ViewServerOptions = {}): Promise<
 			sockets.add(ws);
 			ws.once("close", () => sockets.delete(ws));
 			// Log only viewers that reach the screen: a page waiting for the VM retries every few seconds.
-			bridge(ws, vnc, control, () => {
+			bridge(ws, vnc(), control, () => {
 				log(`viewer ${who} connected (${control ? "control" : "view only"})`);
 				ws.once("close", () => log(`viewer ${who} left`));
 			});
@@ -124,7 +126,7 @@ async function serveHttp(
 	response: ServerResponse,
 	token: string,
 	control: boolean,
-	vnc: HostPort,
+	where: () => HostPort,
 ): Promise<void> {
 	const url = new URL(request.url ?? "/", "http://view");
 	const headers = {
@@ -146,6 +148,7 @@ async function serveHttp(
 		// The page asks this first, so that a wrong token gets a clear message instead of a failed WebSocket.
 		const bearer = /^Bearer (.+)$/.exec(request.headers.authorization ?? "")?.[1];
 		if (!sameToken(bearer, token)) return send(403, "application/json", JSON.stringify({ error: "wrong token" }));
+		const vnc = where();
 		return send(200, "application/json", JSON.stringify({ control, vnc: `${vnc.host}:${vnc.port}` }));
 	}
 	if (url.pathname.startsWith("/novnc/")) {

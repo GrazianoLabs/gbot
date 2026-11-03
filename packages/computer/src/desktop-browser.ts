@@ -6,7 +6,10 @@ import { devtoolsEndpoint } from "./cdp.ts";
 import { type CdpBrowser, type CdpBrowserOptions, cdpBrowser } from "./cdp-browser.ts";
 
 export interface DesktopBrowserOptions extends Omit<CdpBrowserOptions, "endpoint"> {
-	/** The VM's address; default `172.16.0.2`, `firecrackerComputer()`'s default `guestIp`. */
+	/**
+	 * The VM's address. Default: the address the guest reports (`hostname -I`), asked once per boot, so it follows the
+	 * tap device `firecrackerComputer()` picked.
+	 */
 	readonly address?: string;
 	/** Where the desktop image passes DevTools connections to Chrome; default 9223. */
 	readonly port?: number;
@@ -24,12 +27,35 @@ export interface DesktopBrowserOptions extends Omit<CdpBrowserOptions, "endpoint
  * old connection. Use one per agent: it holds the tab IDs and references it handed out.
  */
 export function desktopBrowser(options: DesktopBrowserOptions = {}): BrowserUseOptions["browser"] {
-	const { address = "172.16.0.2", port = 9223, startTimeoutMs = 30_000, ...rest } = options;
-	const base = `http://${address}:${port}`;
+	const { address, port = 9223, startTimeoutMs = 30_000, ...rest } = options;
 	let env: ExecutionEnv | undefined;
 	let bootId: string | undefined;
+	let base = address === undefined ? undefined : `http://${address}:${port}`;
+
+	/** Where Chrome's DevTools are, asking the guest for its address when none was given. */
+	async function devtoolsBase(context: Context): Promise<string> {
+		if (base !== undefined) return base;
+		if (env === undefined) throw new Error("browser use on the desktop needs the agent's computer");
+		let output = "";
+		const result = await env.exec(
+			["hostname", "-I"],
+			{
+				onOutput: (chunk: string) => {
+					output += chunk;
+				},
+			},
+			context,
+		);
+		const found = output.trim().split(/\s+/)[0];
+		if (!result.ok || result.value.exitCode !== 0 || !found) {
+			throw new Error(`could not read the VM's address with hostname -I: ${output.trim().slice(-200)}`);
+		}
+		base = `http://${found}:${port}`;
+		return base;
+	}
 
 	async function endpoint(context: Context): Promise<string> {
+		const base = await devtoolsBase(context);
 		try {
 			return await devtoolsEndpoint(base, 3_000);
 		} catch {
@@ -77,7 +103,10 @@ export function desktopBrowser(options: DesktopBrowserOptions = {}): BrowserUseO
 				if (boot.ok) {
 					const id = boot.value.trim();
 					// The guest booted cold, so Chrome is new and the old connection leads nowhere.
-					if (bootId !== undefined && id !== bootId) chrome.close();
+					if (bootId !== undefined && id !== bootId) {
+						chrome.close();
+						if (address === undefined) base = undefined;
+					}
 					bootId = id;
 				} else {
 					const live = await env.fileInfo("/", context);

@@ -42,6 +42,7 @@ export {
 export { type KeyDefinition, keyDefinition, type Modifier, parseChord } from "./keys.ts";
 export { type LocalComputerOptions, localComputer } from "./local.ts";
 export { type MicroVm, type MicrovmComputer, type MicrovmComputerOptions, microvmComputer } from "./microvm.ts";
+export { claimTap, DEFAULT_TAP, type TapLink, type TapPoolOptions, tapPool } from "./tap-pool.ts";
 export { type TestVm, type TestVmOptions, testVm } from "./test-vm.ts";
 export {
 	BROWSER_MEMBERS,

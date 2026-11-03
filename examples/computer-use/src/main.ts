@@ -92,7 +92,9 @@ if (live) {
 
 const agent = defineAgent({
 	name: "browser",
-	model: live ? { provider: "anthropic", modelId: "claude-opus-5-5" } : { provider: "faux", modelId: "faux-1" },
+	model: live
+		? { provider: "anthropic", modelId: process.env.GBOT_MODEL ?? "claude-haiku-5-5" }
+		: { provider: "faux", modelId: "faux-1" },
 	instructions:
 		"You have a Linux desktop. Use the computer tools to see the screen and work it with the mouse and keyboard. " +
 		"Chrome's launcher is in the panel at the bottom left. Finish each batch of actions with a screenshot.",

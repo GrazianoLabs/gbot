@@ -30,6 +30,7 @@ import {
 	sshArguments,
 } from "@earendil-works/pi-env";
 import { type MicroVm, type MicrovmComputer, type MicrovmComputerOptions, microvmComputer } from "./microvm.ts";
+import { claimTap, DEFAULT_TAP, type TapLink, tapPool } from "./tap-pool.ts";
 
 const run = promisify(execFile);
 
@@ -53,9 +54,12 @@ export interface FirecrackerVmOptions {
 	readonly image?: string;
 	/** Default `gbot-vm`. */
 	readonly name?: string;
-	/** Tap device made by `setup.sh network`; default `gbot-tap0`. */
+	/**
+	 * Tap device made by `setup.sh network`. Default: the machine takes a free one from the devices that `setup.sh
+	 * network` listed in `<home>/taps` and keeps it, and so its guest address, until its `stateDir` is deleted.
+	 */
 	readonly tap?: string;
-	/** Host and guest ends of the tap's /30; default `172.16.0.1` and `172.16.0.2`. */
+	/** With `tap`: the host and guest ends of its /30; default `172.16.0.1` and `172.16.0.2`. */
 	readonly hostIp?: string;
 	readonly guestIp?: string;
 	/** Default 2. */
@@ -67,7 +71,7 @@ export interface FirecrackerVmOptions {
 	/**
 	 * Run Firecracker under its jailer, through the `gbot-jail` helper that `infra/firecracker/setup.sh jailer`
 	 * installs. Firecracker then runs as this user in a chroot that holds only `stateDir/jail`, in new mount and PID
-	 * namespaces, with its memory capped at `memMib` plus 256 MiB. Default false. A snapshot made one way is not
+	 * namespaces, with its memory capped at `memMib` plus 512 MiB. Default false. A snapshot made one way is not
 	 * restored the other way.
 	 */
 	readonly jailer?: boolean;
@@ -94,7 +98,8 @@ export function firecrackerHome(): string {
 
 /**
  * Why this host cannot boot the microVM right now, or `undefined` when it can: Firecracker installed, the image built,
- * `/dev/kvm` usable, and the tap device present and owned by this user. With `jailer`, also that sudo runs `gbot-jail`
+ * `/dev/kvm` usable, and the tap device (with no `tap`, at least one of `setup.sh network`'s) present and owned by
+ * this user. With `jailer`, also that sudo runs `gbot-jail`
  * without a password and that it jails the same Firecracker as `home`. Each reason names the `setup.sh` step that
  * fixes it.
  */
@@ -134,10 +139,15 @@ export async function firecrackerHostProblem(
 			return "this user cannot open /dev/kvm read-write; run infra/firecracker/setup.sh check";
 		}
 	}
-	const tap = options.tap ?? "gbot-tap0";
-	const owner = await readFile(`/sys/class/net/${tap}/owner`, "utf8").catch(() => "");
+	if (options.tap === undefined) {
+		if ((await tapPool(home)).length === 0) {
+			return "no tap device is owned by this user; run infra/firecracker/setup.sh network";
+		}
+		return undefined;
+	}
+	const owner = await readFile(`/sys/class/net/${options.tap}/owner`, "utf8").catch(() => "");
 	if (owner.trim() !== String(process.getuid?.())) {
-		return `tap device ${tap} is missing or not owned by this user; run infra/firecracker/setup.sh network`;
+		return `tap device ${options.tap} is missing or not owned by this user; run infra/firecracker/setup.sh network`;
 	}
 	return undefined;
 }
@@ -248,6 +258,8 @@ class FirecrackerVm implements MicroVm {
 	readonly #vmDir: string;
 	readonly #socket: string;
 	#remote: RemotePlatform | undefined;
+	/** This machine's tap device and addresses, once `start()` has picked them. */
+	#link: TapLink | undefined;
 
 	constructor(options: FirecrackerVmOptions) {
 		this.#options = options;
@@ -269,10 +281,29 @@ class FirecrackerVm implements MicroVm {
 		return this.#jailed ? join(JAIL.vm, relative(this.#vmDir, path)) : path;
 	}
 
+	/** The guest's address, which the host reaches it at; known once the machine has started. */
+	get address(): string | undefined {
+		return this.#link?.guestIp;
+	}
+
+	/**
+	 * This machine's tap device: `tap` when given, else the one it holds from the pool, else a free one, `prefer` first.
+	 */
+	async #network(prefer?: string): Promise<TapLink> {
+		if (this.#link !== undefined) return this.#link;
+		const { tap, hostIp, guestIp } = this.#options;
+		this.#link =
+			tap !== undefined
+				? { tap, hostIp: hostIp ?? DEFAULT_TAP.hostIp, guestIp: guestIp ?? DEFAULT_TAP.guestIp }
+				: await claimTap(this.#home, this.#stateDir, await tapPool(this.#home), prefer);
+		return this.#link;
+	}
+
 	get #target(): SshTarget {
 		const files = layout(this.#home);
+		if (this.#link === undefined) throw new Error(`${this.name} has no network yet`);
 		return {
-			host: this.#options.guestIp ?? "172.16.0.2",
+			host: this.#link.guestIp,
 			user: "root",
 			identityFile: files.key,
 			knownHostsFile: files.knownHosts,
@@ -282,8 +313,10 @@ class FirecrackerVm implements MicroVm {
 
 	async start(): Promise<readonly string[]> {
 		let restored = false;
-		if ((await this.#pid()) !== undefined) await this.#adopt();
-		else {
+		if ((await this.#pid()) !== undefined) {
+			await this.#network();
+			await this.#adopt();
+		} else {
 			restored = await this.#restore();
 			if (!restored) await this.#boot();
 		}
@@ -326,6 +359,7 @@ class FirecrackerVm implements MicroVm {
 		}
 		await rm(join(this.#stateDir, "firecracker.pid"), { force: true });
 		await this.#removeSocket();
+		await this.#cleanupJail();
 		await rm(this.#snapshotDir, { recursive: true, force: true });
 		await rm(this.#otherSnapshotDir, { recursive: true, force: true });
 	}
@@ -434,6 +468,14 @@ class FirecrackerVm implements MicroVm {
 			}
 			return false;
 		}
+		let savedTap: string | undefined;
+		try {
+			savedTap = (JSON.parse(text) as { tap?: string }).tap;
+		} catch {
+			// #mismatch says so.
+		}
+		// A restored guest keeps the address it was saved with, so it needs the same device.
+		await this.#network(savedTap);
 		const mismatch = await this.#mismatch(text);
 		if (mismatch !== undefined) {
 			this.#log(`${this.name}: its snapshot ${mismatch}; deleting it and booting from its disk\n`);
@@ -502,9 +544,7 @@ class FirecrackerVm implements MicroVm {
 			kernel,
 			image: this.#options.image ?? "rootfs",
 			disk: join(this.#stateDir, "disk.ext4"),
-			tap: this.#options.tap ?? "gbot-tap0",
-			hostIp: this.#options.hostIp ?? "172.16.0.1",
-			guestIp: this.#options.guestIp ?? "172.16.0.2",
+			...(await this.#network()),
 			vcpus: this.#options.vcpus ?? 2,
 			memMib: this.#options.memMib ?? 1024,
 		};
@@ -611,6 +651,21 @@ class FirecrackerVm implements MicroVm {
 		}
 		await rm(join(this.#stateDir, "firecracker.pid"), { force: true });
 		await this.#removeSocket();
+		await this.#cleanupJail();
+	}
+
+	/**
+	 * Remove the jail and the cgroup of a jailed machine whose Firecracker has exited. A `gbot-jail` from before
+	 * `cleanup` existed refuses; `setup.sh jailer` installs the current one.
+	 */
+	async #cleanupJail(): Promise<void> {
+		if (!this.#jailed) return;
+		try {
+			await run("sudo", ["-n", JAIL.helper, "cleanup", this.#jailId], { timeout: 30_000 });
+		} catch (error) {
+			const stderr = (error as { stderr?: string }).stderr?.trim();
+			this.#log(`${this.name}: could not remove its jail: ${stderr || message(error)}\n`);
+		}
 	}
 
 	async #ssh(command: string, timeoutMs: number): Promise<void> {
@@ -651,19 +706,19 @@ class FirecrackerVm implements MicroVm {
 			await writeFile(source, `${image}\n`);
 		}
 		if (this.#jailed) await this.#prepareJail();
+		const link = await this.#network();
 		const config = microvmConfig({
 			kernel: this.#jailed ? this.#fcPath(join(this.#vmDir, "vmlinux")) : await realpath(files.kernel),
 			disk: this.#fcPath(join(this.#vmDir, "disk.ext4")),
-			tap: this.#options.tap ?? "gbot-tap0",
-			hostIp: this.#options.hostIp ?? "172.16.0.1",
-			guestIp: this.#options.guestIp ?? "172.16.0.2",
+			...link,
 			vcpus: this.#options.vcpus ?? 2,
 			memMib: this.#options.memMib ?? 1024,
 		});
 		await writeFile(join(this.#vmDir, "vm.json"), `${JSON.stringify(config, null, 2)}\n`);
 		const jailed = this.#jailed ? ", jailed" : "";
 		this.#log(
-			`${this.name}: booting (${config["machine-config"].vcpu_count} vCPUs, ${config["machine-config"].mem_size_mib} MiB${jailed})\n`,
+			`${this.name}: booting (${config["machine-config"].vcpu_count} vCPUs, ${config["machine-config"].mem_size_mib} MiB${jailed}, ` +
+				`${link.tap}, guest ${link.guestIp})\n`,
 		);
 		await this.#spawn("boot");
 	}

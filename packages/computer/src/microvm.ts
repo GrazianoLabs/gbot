@@ -11,6 +11,8 @@ export interface MicroVm {
 	readonly name: string;
 	/** Directory inside the machine that holds one working directory per conversation. */
 	readonly workspace: string;
+	/** The address the host reaches the machine at, once it has started; optional. */
+	readonly address?: string;
 	/**
 	 * Boot the machine unless it is already running, then return the command that starts the pi-env daemon in it,
 	 * before the daemon's `serve` arguments.

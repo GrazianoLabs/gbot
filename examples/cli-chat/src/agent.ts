@@ -3,6 +3,6 @@ import { defineAgent } from "@gbot/sdk";
 
 export default defineAgent({
 	name: "chat",
-	model: { provider: "anthropic", modelId: "claude-opus-5-5" },
+	model: { provider: "anthropic", modelId: process.env.GBOT_MODEL ?? "claude-haiku-5-5" },
 	instructions: "You are a concise assistant running inside gbot. Answer in one or two sentences.",
 });

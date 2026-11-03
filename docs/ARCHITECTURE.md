@@ -143,7 +143,7 @@ log probabilities are not available from Anthropic's API and are left out.
    - Jailer: `firecrackerComputer({ jailer: true })` starts Firecracker through `gbot-jail`, a root-owned helper that
      `setup.sh jailer` lets gbot's user run with `sudo -n` and nothing else. It runs the jailer with fixed options:
      Firecracker as that user, in a fresh chroot under `/srv/gbot` that holds only `stateDir/jail` (bind-mounted in a
-     private mount namespace), in a new PID namespace, and in a cgroup v2 that caps memory at `memMib` plus 256 MiB.
+     private mount namespace), in a new PID namespace, and in a cgroup v2 that caps memory at `memMib` plus 256 MiB (512 MiB since milestone 6).
      *(#14)*
 4. **Server and channels:** *(done; examples in `http-api`, `routines`, `email-agent`, `telegram-agent` and
    `multi-agent`)* Router feeding submissions, HTTP and WebSocket, then email and Telegram; cron routines
@@ -174,7 +174,17 @@ log probabilities are not available from Anthropic's API and are left out.
    tokens from the environment or `refreshingToken()`, tools `mcp__<server>__<tool>`, writes need approval by default,
    output marked untrusted, tool lists cached for a server that is down) *(PR (e))*; NeMo Gym rollout export (`gbot export`,
    `GET /v1/rollouts`, one Responses-shaped line per turn, no rewards yet, `--no-email-bodies`) *(PR (f))*.
-6. **Hardening:** Postgres storage, helpers as child conversations, shell-command auto-review, telemetry.
+6. **Hardening:** Postgres storage, helpers as child conversations, shell-command auto-review, telemetry. Marco
+   settled the details on 2026-11-03 in the
+   [milestone 6 decisions](https://claude.ai/artifact/QJ2bj7P81tb4BDxD7t5FXN). PRs in order: (a) host follow-ups: jailed
+   VMs get 512 MiB above guest memory, `gbot-jail cleanup` and `sweep` remove jails and cgroups of stopped machines, a
+   pool of four tap devices that computers take and keep, examples default to Haiku 5.5; (b) telemetry: an
+   OpenTelemetry adapter for pi-durable's spans plus gbot's own, sent to Honeycomb, a `/metrics` endpoint, cost per
+   agent and a daily budget; (c) shell-command auto-review: allow and deny rules, then Haiku, which allows, denies or
+   asks the owner; (d) secrets out of context: declared in the config, written to a file in the guest, redacted from
+   everything stored; (e) helpers: one `helper` tool over named profiles, in the background, one level deep, sharing
+   the agent's computer; (f) Postgres: pi-durable's `Storage` on `pg`, a schema per agent, an advisory lock, no
+   migration command.
 7. **Evaluation:** eval runner, graders, simulated world; then the Gym agent endpoint and online evaluation.
 
 Every milestone updates the Programmer's Manual and the examples.
@@ -189,9 +199,4 @@ agents' email domain is `agent.dialogika.ai` (MX to SendGrid). Bring-up steps: t
 
 - **Remote computer host.** Today gbot and the microVMs share one machine. A daemon on the KVM host that gbot drives
   over the network would let gbot run elsewhere, such as on macOS; not decided.
-- **One TAP device.** `setup.sh` makes one tap device, so only one microVM runs per host unless you add devices and
-  pass `tap` and `guestIp`. Several agents with Firecracker computers need this automated.
-- **Jailer cgroups.** A jailed VM's cgroup caps memory at `memMib` plus 256 MiB, and a snapshot's I/O reaches that cap
-  (the kernel reclaims; nothing is killed). More headroom or `memory.high` may be better. Empty cgroups under
-  `/sys/fs/cgroup/gbot/` and jails under `/srv/gbot` are left behind per machine ID.
 - **Snapshot size.** A snapshot holds all of the guest's memory; a balloon device could shrink it.

@@ -95,6 +95,15 @@ export interface Gbot {
 	close(): Promise<void>;
 }
 
+/** The address of the first agent's microVM that has started, for the live view. */
+function microvmAddress(opened: readonly Opened[]): string | undefined {
+	for (const agent of opened) {
+		const address = (agent.env as { vm?: { address?: string } }).vm?.address;
+		if (address !== undefined) return address;
+	}
+	return undefined;
+}
+
 interface Opened extends GbotAgent {
 	readonly env: NonNullable<ReturnType<typeof configuredComputer>>;
 }
@@ -153,7 +162,10 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 		if (config.view !== undefined) {
 			view = await startViewServer({
 				listen: hostPort(config.view.listen ?? "127.0.0.1:6080", "view.listen"),
-				vnc: hostPort(config.view.vnc ?? "172.16.0.2:5900", "view.vnc"),
+				vnc:
+					config.view.vnc !== undefined
+						? hostPort(config.view.vnc, "view.vnc")
+						: () => ({ host: microvmAddress(opened) ?? "172.16.0.2", port: 5900 }),
 				control: config.view.control ?? false,
 				token: config.view.token ?? (process.env.GBOT_VIEW_TOKEN || undefined),
 				onLog: options.onLog,
