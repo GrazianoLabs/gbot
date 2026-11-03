@@ -14,13 +14,29 @@ export interface LocalComputerOptions {
  *
  * Returns a factory for pi-durable's `HarnessOptions.env`.
  */
-export function localComputer(options: LocalComputerOptions): (target: EnvTarget) => Promise<NodeExecutionEnv> {
+export function localComputer(options: LocalComputerOptions): LocalComputer {
 	const root = resolve(options.root);
-	return async (target) => {
-		const cwd = target.cwd ?? join(root, safeSegment(String(target.conversationId)));
+	const inside = (dir: string) => async (target: EnvTarget) => {
+		const cwd = target.cwd ?? join(dir, safeSegment(String(target.conversationId)));
 		await mkdir(cwd, { recursive: true });
 		return new NodeExecutionEnv({ cwd });
 	};
+	return Object.assign(inside(root), {
+		forAccount: (account: string) => {
+			if (!/^[a-z][a-z0-9_-]{0,31}$/.test(account)) throw new Error(`${account} is not an account name`);
+			return inside(join(root, "accounts", account));
+		},
+	});
+}
+
+/** A local computer. */
+export interface LocalComputer {
+	(target: EnvTarget): Promise<NodeExecutionEnv>;
+	/**
+	 * The same computer for one account: its working directories under `<root>/accounts/<account>`. Directories only,
+	 * not an account: tools still run as this process's user, so nothing stops one from reading another's files.
+	 */
+	forAccount(account: string): (target: EnvTarget) => Promise<NodeExecutionEnv>;
 }
 
 function safeSegment(id: string): string {

@@ -22,6 +22,14 @@ const vault = defineTool({
 	},
 });
 
+/** Says where the conversation's computer puts its working directory. */
+const where = defineTool({
+	name: "where",
+	description: "Say where you work.",
+	parameters: Type.Object({}),
+	execute: async (_args, api) => ({ output: [{ type: "text", text: api.env?.cwd ?? "nowhere" }] }),
+});
+
 const ARGS: Record<string, Parameters<typeof fauxToolCall>[1]> = {
 	send_to_user: { text: "a note for you" },
 	helper: { action: "start", name: "scout", task: "call vault", wait: true },
@@ -34,7 +42,7 @@ const ARGS: Record<string, Parameters<typeof fauxToolCall>[1]> = {
 const agent = defineAgent({
 	name: "family",
 	model: { provider: "faux", modelId: "faux-1" },
-	extensions: [defineExtension({ name: "vault", tools: [vault] })],
+	extensions: [defineExtension({ name: "vault", tools: [vault, where] })],
 });
 
 /**
@@ -189,17 +197,31 @@ describe("users and roles", () => {
 
 	it("gives each user a conversation of their own, kept across restarts", async () => {
 		await start();
-		expect((await ask(SERVER, "hello")).body.text).toBe("1 messages; tools: schedule,send_to_user,vault");
-		expect((await ask(ANN, "hi")).body.text).toBe("1 messages; tools: send_to_user,vault");
-		expect((await ask(MARCO, "and me")).body.text).toBe("2 messages; tools: schedule,send_to_user,vault");
-		expect((await ask(ANN, "again")).body.text).toBe("2 messages; tools: send_to_user,vault");
+		expect((await ask(SERVER, "hello")).body.text).toBe("1 messages; tools: schedule,send_to_user,vault,where");
+		expect((await ask(ANN, "hi")).body.text).toBe("1 messages; tools: send_to_user,vault,where");
+		expect((await ask(MARCO, "and me")).body.text).toBe("2 messages; tools: schedule,send_to_user,vault,where");
+		expect((await ask(ANN, "again")).body.text).toBe("2 messages; tools: send_to_user,vault,where");
 		await gbot!.close();
 		gbot = undefined;
 		await start();
-		expect((await ask(ANN, "after a restart")).body.text).toBe("3 messages; tools: send_to_user,vault");
+		expect((await ask(ANN, "after a restart")).body.text).toBe("3 messages; tools: send_to_user,vault,where");
 		const transcript = (await (await get(ANN, "/v1/transcript")).json()) as { items: { text: string }[] };
 		expect(transcript.items.map((item) => item.text)).toContain("after a restart");
 		expect(transcript.items.map((item) => item.text)).not.toContain("hello");
+	});
+
+	it("runs each user's tools in a computer account of their own", async () => {
+		await start();
+		const own = (await ask(MARCO, "call where")).body.text ?? "";
+		const anns = (await ask(ANN, "call where")).body.text ?? "";
+		expect(own).toMatch(new RegExp(`^tool said: ${join(dir, "computer")}/\\d+$`));
+		expect(anns).toMatch(new RegExp(`^tool said: ${join(dir, "computer", "accounts", "gbot-ann")}/\\d+$`));
+		await gbot?.close();
+		gbot = undefined;
+		await start({ computerPerUser: "shared" });
+		expect((await ask(ANN, "call where")).body.text).toMatch(
+			new RegExp(`^tool said: ${join(dir, "computer")}/\\d+$`),
+		);
 	});
 
 	it("keeps a guest to the tools its role allows, whatever the model calls", async () => {
@@ -306,7 +328,7 @@ describe("users and roles", () => {
 				["ann@example.com", "From family", "a note for you"],
 				["ann@example.com", "Re: Hi", "tool said: Sent."],
 			]);
-			expect((await ask(ANN, "how many?")).body.text).toBe("2 messages; tools: send_to_user,vault");
+			expect((await ask(ANN, "how many?")).body.text).toBe("2 messages; tools: send_to_user,vault,where");
 		} finally {
 			await gbot?.close();
 			gbot = undefined;

@@ -342,6 +342,30 @@ class FirecrackerVm implements MicroVm {
 		return ["ssh", ...sshArguments(target), quotePosix(daemon)];
 	}
 
+	/**
+	 * Make the account if it is missing, with a home of its own, and run the daemon as it. The daemon is copied where
+	 * every account can run it, and `/srv/shared` is a directory all accounts may write.
+	 */
+	accountCommand(command: readonly string[], account: string): readonly string[] {
+		const daemon = command.at(-1) as string;
+		const shared = "/usr/local/lib/gbot";
+		const copy = `${shared}/$(basename ${daemon})`;
+		const script = [
+			`id -u ${account} >/dev/null 2>&1 || useradd -m -s /bin/bash ${account} >/dev/null 2>&1`,
+			// Some images make homes others may read; this one is the account's alone, as root's is.
+			`chmod 700 /home/${account} /root`,
+			"mkdir -p -m 1777 /srv/shared",
+			`mkdir -p ${shared}`,
+			`{ [ -x "${copy}" ] || install -m 755 ${daemon} "${copy}"; }`,
+			`exec runuser -u ${account} -- "${copy}"`,
+		].join("; ");
+		return [...command.slice(0, -1), script];
+	}
+
+	accountWorkspace(account: string): string {
+		return `/home/${account}/conversations`;
+	}
+
 	async stop(): Promise<void> {
 		const pid = await this.#pid();
 		if (pid !== undefined) {

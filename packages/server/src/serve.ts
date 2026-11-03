@@ -38,6 +38,7 @@ import { SendEmail } from "./send-email.ts";
 import { TelegramChannel } from "./telegram.ts";
 import { GbotTelemetry } from "./telemetry.ts";
 import { Usage } from "./usage.ts";
+import { userComputers } from "./user-computers.ts";
 import { UserConversations, UserRouters, Users } from "./users.ts";
 import { type HostPort, startViewServer, type ViewServer } from "./view.ts";
 
@@ -151,6 +152,8 @@ function microvmAddress(opened: readonly Opened[]): string | undefined {
 
 interface Opened extends GbotAgent {
 	readonly env: NonNullable<ReturnType<typeof configuredComputer>>;
+	/** Computers of users' own, with computerPerUser "vm". */
+	readonly userEnvs: readonly NonNullable<ReturnType<typeof configuredComputer>>[];
 }
 
 /**
@@ -186,8 +189,10 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 			await agent.telegram?.close();
 			await agent.host.close();
 			await agent.mcp?.close();
-			const closable = agent.env as { close?: () => Promise<void> };
-			if (typeof closable.close === "function") await closable.close();
+			for (const env of [agent.env, ...agent.userEnvs]) {
+				const closable = env as { close?: () => Promise<void> };
+				if (typeof closable.close === "function") await closable.close();
+			}
 		}
 	};
 	try {
@@ -236,7 +241,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 	}
 	const started = api;
 	const first = opened[0] as Opened;
-	const agents: GbotAgent[] = opened.map(({ env: _env, ...agent }) => agent);
+	const agents: GbotAgent[] = opened.map(({ env: _env, userEnvs: _userEnvs, ...agent }) => agent);
 	return {
 		agents,
 		host: first.host,
@@ -345,6 +350,21 @@ async function openAgent(
 			: new SendEmail({ ...entry.email.send, owner: address(owner), delivery, approvals, onLog });
 	const agentTelemetry = telemetry.forAgent(agent.name);
 	const env = configuredComputer(config, entry, agentTelemetry);
+	// Users' own machines, with computerPerUser "vm": closed with the agent.
+	const userEnvs: NonNullable<ReturnType<typeof configuredComputer>>[] = [];
+	const perUserEnv =
+		users === undefined
+			? env
+			: userComputers({
+					users,
+					computer: env,
+					perUser: entry.computerPerUser ?? "account",
+					build: (user) => {
+						const own = configuredComputer(config, entry, agentTelemetry, `${agent.name}-${user}`);
+						userEnvs.push(own);
+						return own;
+					},
+				});
 	const usage = new Usage({ budget: entry.budget, delivery, onLog });
 	const storage =
 		typeof options.storage === "function"
@@ -354,7 +374,7 @@ async function openAgent(
 		agent,
 		storage,
 		models,
-		env,
+		env: perUserEnv,
 		settings: { compaction: compaction?.settings(agent.model, models) ?? { enabled: false } },
 		onReport: options.onReport,
 		now: options.now,
@@ -501,6 +521,7 @@ async function openAgent(
 		feedback,
 		gym,
 		env,
+		userEnvs,
 	};
 }
 

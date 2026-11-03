@@ -101,6 +101,14 @@ describe("examples", () => {
 		expect(out).toContain("turns per user: marco 1, ann 2, gus 1");
 	});
 
+	it("user-computers runs each user's tools in an account of their own", async () => {
+		const out = await example("user-computers");
+		expect(out).toMatch(/marco: Where do you work\?\n {2}-> I work as \S+ in <data>\/machine\/family\/\d+\n/);
+		expect(out).toMatch(
+			/ann: Where do you work\?\n {2}-> I work as \S+ in <data>\/machine\/family\/home\/gbot-ann\/conversations\/\d+/,
+		);
+	});
+
 	it("the CLI prints usage for --help", async () => {
 		const out = await cli("cli-chat", ["--help"], "");
 		expect(out).toContain("usage: gbot serve [--config <file>]");

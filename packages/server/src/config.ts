@@ -49,6 +49,13 @@ export interface AgentConfig {
 	readonly models?: JobModels;
 	/** The agent's computer. Default `"local"`: a directory per conversation under `<storage>/computer`. */
 	readonly computer?: ComputerSetting;
+	/**
+	 * With `users`, whose computer each user's conversation (and its helpers) works on. `account` (default): the same
+	 * machine, as a Linux account of the user's own, `gbot-<name>`, so one user's shell cannot read another's files;
+	 * the first owner keeps the machine's own account. `vm`: a machine of each user's own, built by `computer` with
+	 * the agent name `<agent>-<user>`. `shared`: everyone on the first owner's computer.
+	 */
+	readonly computerPerUser?: "account" | "vm" | "shared";
 	/** How the router turns inbound messages into agent inputs. */
 	readonly router?: RouterSettings;
 	/**
@@ -238,6 +245,7 @@ export function agentConfigs(config: GbotConfig): readonly AgentConfig[] {
 		model,
 		models,
 		computer,
+		computerPerUser,
 		router,
 		routines,
 		email,
@@ -261,6 +269,7 @@ export function agentConfigs(config: GbotConfig): readonly AgentConfig[] {
 			model,
 			models,
 			computer,
+			computerPerUser,
 			router,
 			routines,
 			email,
@@ -357,9 +366,9 @@ export function configuredComputer(
 	config: ResolvedConfig,
 	agentConfig: AgentConfig = agentConfigs(config)[0] as AgentConfig,
 	telemetry: TelemetryContext = NOOP_TELEMETRY_CONTEXT,
+	name: string = agentConfig.agent.name,
 ): NonNullable<HarnessOptions["env"]> {
 	const computer = agentConfig.computer ?? "local";
-	const name = agentConfig.agent.name;
 	if (computer === "local") {
 		const root =
 			config.agents === undefined ? join(config.storage, "computer") : join(config.storage, "computer", name);
@@ -377,6 +386,7 @@ function validate(config: GbotConfig, where: string): void {
 				"model",
 				"models",
 				"computer",
+				"computerPerUser",
 				"router",
 				"routines",
 				"email",
@@ -449,8 +459,18 @@ function validateAgent(config: AgentConfig, where: string): void {
 				throw new TypeError(`${where}: with \`users\`, leave out ${channel}.owners and give each user's addresses`);
 			}
 		}
+		const perUser = config.computerPerUser;
+		if (perUser !== undefined && perUser !== "account" && perUser !== "vm" && perUser !== "shared") {
+			throw new TypeError(`${where}: \`computerPerUser\` must be "account", "vm" or "shared"`);
+		}
+		if (perUser === "vm" && (config.computer ?? "local") === "local") {
+			throw new TypeError(
+				`${where}: \`computerPerUser: "vm"\` needs a \`computer\` function, such as firecrackerComputer()`,
+			);
+		}
 	} else {
 		if (config.roles !== undefined) throw new TypeError(`${where}: \`roles\` needs \`users\``);
+		if (config.computerPerUser !== undefined) throw new TypeError(`${where}: \`computerPerUser\` needs \`users\``);
 		if (config.email !== undefined && (config.email.owners ?? []).length === 0) {
 			throw new TypeError(`${where}: email.owners: list at least one owner address, or give \`users\``);
 		}

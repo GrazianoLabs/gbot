@@ -78,7 +78,8 @@ export interface User {
 	readonly budget?: { readonly dailyUsd: number };
 }
 
-const NAME = /^[a-z][a-z0-9-]{0,30}$/;
+/** At most 27 characters, so that the Linux account `gbot-<name>` fits in 32. */
+const NAME = /^[a-z][a-z0-9-]{0,26}$/;
 
 /** The name gbot gives the one owner of a config without `users`. */
 export const DEFAULT_OWNER = "owner";
@@ -396,6 +397,15 @@ export class UserConversations {
 			}
 		}
 		return undefined;
+	}
+
+	/**
+	 * Whose conversation this is, a helper's included, once the users are attached: `read` is where to look for the
+	 * helpers each user's conversation started, such as an `EnvTarget`'s. `undefined` for another task's conversation.
+	 */
+	async ownerOf(conversationId: ConversationId, read: Pick<HookApi, "snapshot">): Promise<User | undefined> {
+		await this.attached;
+		return this.byConversation.get(conversationId) ?? (await this.helperUser(conversationId, read));
 	}
 
 	/** A user's conversation, once attached. */

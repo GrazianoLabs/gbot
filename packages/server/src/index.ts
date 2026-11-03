@@ -323,6 +323,7 @@ export {
 	UsageDoc,
 	type UsageOptions,
 } from "./usage.ts";
+export { accountOf, type ComputerPerUser, type UserComputersOptions, userComputers } from "./user-computers.ts";
 export {
 	DEFAULT_OWNER,
 	GUEST_TOOLS,
