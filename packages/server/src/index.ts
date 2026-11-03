@@ -73,6 +73,7 @@ export {
 export {
 	type CaseContext,
 	type CaseRun,
+	type CaseSetupContext,
 	type CaseSummary,
 	casesFromGym,
 	defineSuite,
@@ -93,6 +94,14 @@ export {
 	toolCallsOf,
 } from "./eval.ts";
 export {
+	type EvalMachine,
+	type EvalMachineOptions,
+	execIn,
+	firecrackerMachine,
+	type MachineSetupContext,
+	testMachine,
+} from "./eval-machines.ts";
+export {
 	answerEquals,
 	answered,
 	answerIncludes,
@@ -100,6 +109,7 @@ export {
 	answerMatches,
 	budget,
 	command,
+	computerCheck,
 	type GradeResult,
 	type Grader,
 	type GraderOptions,

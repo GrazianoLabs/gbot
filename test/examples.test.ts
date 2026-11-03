@@ -521,6 +521,14 @@ describe("examples", () => {
 		}
 	});
 
+	it("eval-vm grades samples on clean copies of a prepared machine", async () => {
+		const out = await example("eval-vm");
+		expect(out).toContain("machine: test-vm; model: faux, scripted");
+		expect(out).toContain("mean reward 1.000, pass rate 1, pass@2 1, errors 0");
+		expect(out).toContain("fix-duration: 2/2 passed");
+		expect(out).toContain("hello-script: 2/2 passed");
+	});
+
 	it("durable-reminder fires after a server restart", async () => {
 		const out = await example("durable-reminder");
 		expect(out.indexOf("scheduled; server 1 stopped")).toBeLessThan(out.indexOf("reminder: stand up and stretch"));

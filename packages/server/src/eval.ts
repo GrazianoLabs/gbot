@@ -6,10 +6,13 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai/models";
-import type { Extension, HarnessOptions, ModelRef } from "@earendil-works/pi-durable";
+import type { EnvTarget, Extension, HarnessOptions, ModelRef } from "@earendil-works/pi-durable";
+import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import type { MicrovmComputer } from "@gbot/computer";
 import type { AgentDefinition } from "@gbot/sdk";
 import { AgentHost } from "./agent-host.ts";
+import { type EvalMachine, execIn } from "./eval-machines.ts";
 import { answerIncludes, type Grader } from "./graders.ts";
 import { exportRollouts, type Rollout } from "./rollouts.ts";
 import { openSqlite } from "./serve.ts";
@@ -17,10 +20,20 @@ import { openSqlite } from "./serve.ts";
 export const EVAL_RESULT_SCHEMA = "gbot-eval/1";
 
 export interface CaseContext {
-	/** The sample's working directory: the agent's computer runs its tools here. */
+	/**
+	 * The sample's working directory: the agent's computer runs its tools here. On a `machine`, a path inside it.
+	 */
 	readonly workdir: string;
 	readonly case: EvalCase;
 	readonly sample: number;
+}
+
+/** What a case's `setup` gets: the context, and a shell on the sample's computer in its working directory. */
+export interface CaseSetupContext extends CaseContext {
+	/** The computer's pi-durable environment at the working directory, for `writeFile()` and the like. */
+	readonly env?: ExecutionEnv;
+	/** Run a shell command in the working directory. */
+	exec(command: string): Promise<{ readonly code: number; readonly output: string }>;
 }
 
 export interface EvalCase {
@@ -30,8 +43,8 @@ export interface EvalCase {
 	readonly input: string | readonly string[];
 	/** Graders for this case, after the suite's own. */
 	readonly graders?: readonly Grader[];
-	/** Runs before the agent starts, for example to put files in the working directory. */
-	readonly setup?: (context: CaseContext) => void | Promise<void>;
+	/** Runs before the first input, for example to put files in the working directory. */
+	readonly setup?: (context: CaseSetupContext) => void | Promise<void>;
 	readonly tags?: readonly string[];
 	/** The expected answer, kept when the suite is written as NeMo Gym JSONL. Graders do not read it. */
 	readonly expected?: string;
@@ -56,6 +69,11 @@ export interface Suite {
 	 * with no isolation). Return pi-durable's `HarnessOptions.env`.
 	 */
 	readonly computer?: (context: CaseContext) => HarnessOptions["env"] | Promise<HarnessOptions["env"]>;
+	/**
+	 * A clean machine per sample instead: `firecrackerMachine()` (a microVM booted from a copy of a base disk) or
+	 * `testMachine()`. Prepared once per run, copied for each sample, stopped and deleted after it.
+	 */
+	readonly machine?: EvalMachine;
 }
 
 /** A suite, checked: unique case IDs, at least one case, and at least one grader per case. */
@@ -71,6 +89,9 @@ export function defineSuite(suite: Suite): Suite {
 		}
 		const inputs = typeof item.input === "string" ? [item.input] : item.input;
 		if (inputs.length === 0) throw new TypeError(`suite ${suite.name}: case ${item.id} has no input`);
+	}
+	if (suite.machine !== undefined && suite.computer !== undefined) {
+		throw new TypeError(`suite ${suite.name}: give \`machine\` or \`computer\`, not both`);
 	}
 	if (suite.k !== undefined && !(Number.isInteger(suite.k) && suite.k >= 1)) {
 		throw new TypeError(`suite ${suite.name}: k must be a whole number, 1 or more`);
@@ -116,7 +137,10 @@ export interface CaseRun {
 	readonly toolCalls: readonly ToolCallRecord[];
 	readonly rollouts: readonly Rollout[];
 	readonly metrics: SampleMetrics;
+	/** The sample's working directory; on a `machine`, a path inside it. */
 	readonly workdir: string;
+	/** Run a shell command on the sample's computer, in its working directory, after the agent is done. */
+	exec(command: string): Promise<{ readonly code: number; readonly output: string }>;
 }
 
 export interface Grade {
@@ -210,7 +234,7 @@ const DEFAULT_TIMEOUT_MS = 10 * 60_000;
 /** Run every case `k` times, each sample on a fresh storage and working directory, and grade it. */
 export async function runSuite(suite: Suite, options: RunSuiteOptions): Promise<SuiteRun> {
 	const k = options.k ?? suite.k ?? 1;
-	const concurrency = Math.max(1, options.concurrency ?? suite.concurrency ?? 4);
+	let concurrency = Math.max(1, options.concurrency ?? suite.concurrency ?? 4);
 	const agent = options.model === undefined ? suite.agent : Object.freeze({ ...suite.agent, model: options.model });
 	const cases = suite.cases.filter(
 		(item) =>
@@ -221,6 +245,16 @@ export async function runSuite(suite: Suite, options: RunSuiteOptions): Promise<
 	if (cases.length === 0) throw new Error(`suite ${suite.name}: no case matches ${options.only?.join(", ")}`);
 	const startedAt = new Date();
 	const scratch = await mkdtemp(join(tmpdir(), "gbot-eval-"));
+	if (suite.machine !== undefined) {
+		const slots = (await suite.machine.slots?.()) ?? concurrency;
+		concurrency = Math.min(concurrency, slots);
+		try {
+			await suite.machine.prepare(join(scratch, "base"));
+		} catch (error) {
+			await rm(scratch, { recursive: true, force: true });
+			throw new Error(`suite ${suite.name}: preparing ${suite.machine.name} failed: ${(error as Error).message}`);
+		}
+	}
 	const jobs = cases.flatMap((item) => Array.from({ length: k }, (_, sample) => ({ item, sample })));
 	const results: SampleResult[] = new Array(jobs.length);
 	const rollouts: Rollout[][] = new Array(jobs.length);
@@ -229,7 +263,15 @@ export async function runSuite(suite: Suite, options: RunSuiteOptions): Promise<
 		while (next < jobs.length) {
 			const index = next++;
 			const job = jobs[index] as (typeof jobs)[number];
-			const done = await runSample(suite, agent, job.item, job.sample, options.models, scratch);
+			const done = await runSample(
+				suite,
+				agent,
+				job.item,
+				job.sample,
+				options.models,
+				scratch,
+				options.keep === true,
+			);
 			results[index] = done.result;
 			rollouts[index] = done.rollouts;
 			options.onResult?.(done.result);
@@ -272,11 +314,10 @@ async function runSample(
 	sample: number,
 	models: Models,
 	scratch: string,
+	keep: boolean,
 ): Promise<{ result: SampleResult; rollouts: Rollout[] }> {
 	const base = join(scratch, `${safe(item.id)}-${sample}`);
-	const workdir = join(base, "work");
-	await mkdir(workdir, { recursive: true });
-	const context: CaseContext = { workdir, case: item, sample };
+	const localDir = join(base, "work");
 	const inputs = typeof item.input === "string" ? [item.input] : [...item.input];
 	const started = Date.now();
 	const answers: string[] = [];
@@ -284,82 +325,113 @@ async function runSample(
 	let rollouts: Rollout[] = [];
 	let failure: string | undefined;
 	let host: AgentHost | undefined;
-	let env: HarnessOptions["env"];
-	try {
-		await item.setup?.(context);
-		env =
-			suite.computer === undefined
-				? async () => new NodeExecutionEnv({ cwd: workdir })
-				: await suite.computer(context);
-		host = await AgentHost.open({
-			agent,
-			storage: await openSqlite(join(base, "agent.sqlite")),
-			models,
-			env,
-			extensions: suite.extensions,
-		});
-		const opened = host;
-		await withTimeout(
-			(async () => {
-				for (const input of inputs) {
-					const result = await opened.ask(input);
-					if (result.status === "done") answers.push(result.text);
-					else {
-						answers.push("");
-						unanswered ??= `input ${answers.length} got no answer: ${result.reason}`;
-					}
-				}
-			})(),
-			item.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-		);
-		rollouts = (await exportRollouts(opened.root, { agent: agent.name }, BACKGROUND_CONTEXT)).rollouts;
-	} catch (error) {
-		failure = `run failed: ${(error as Error).message}`;
-	} finally {
-		await host?.close().catch(() => {});
-		const closable = env as { close?: () => Promise<void> } | undefined;
-		if (typeof closable?.close === "function") await closable.close().catch(() => {});
-	}
-	const durationMs = Date.now() - started;
-	const toolCalls = toolCallsOf(rollouts);
-	const metrics = metricsOf(rollouts, toolCalls, durationMs);
-	const run: CaseRun = {
-		suite: suite.name,
-		case: item,
-		sample,
-		inputs,
-		answers,
-		answer: answers.at(-1) ?? "",
-		...(unanswered === undefined ? {} : { unanswered }),
-		toolCalls,
-		rollouts,
-		metrics,
-		workdir,
-	};
+	let machine: MicrovmComputer | undefined;
+	let env: ExecutionEnv | undefined;
+	let workdir = localDir;
 	const grades: Grade[] = [];
-	if (failure === undefined) {
-		for (const grader of [...(suite.graders ?? []), ...(item.graders ?? [])]) {
-			try {
-				const { score, reason } = await grader.grade(run);
-				if (typeof score !== "number" || !(score >= 0 && score <= 1)) {
-					throw new Error(`score ${score} is not from 0 to 1`);
+	let run: CaseRun | undefined;
+	try {
+		try {
+			await mkdir(localDir, { recursive: true });
+			let computer: HarnessOptions["env"];
+			if (suite.machine !== undefined) {
+				machine = await suite.machine.copy(join(base, "machine"));
+				computer = machine;
+			} else if (suite.computer !== undefined) {
+				computer = await suite.computer({ workdir: localDir, case: item, sample });
+			} else {
+				computer = async () => new NodeExecutionEnv({ cwd: localDir });
+			}
+			host = await AgentHost.open({
+				agent,
+				storage: await openSqlite(join(base, "agent.sqlite")),
+				models,
+				env: computer,
+				extensions: suite.extensions,
+			});
+			const opened = host;
+			if (typeof computer === "function") {
+				env = await (computer as (target: EnvTarget) => Promise<ExecutionEnv>)({
+					conversationId: opened.root.id,
+				} as EnvTarget);
+				workdir = env.cwd;
+			}
+			const shell = env;
+			const exec = async (command: string) => {
+				if (shell === undefined) throw new Error("this suite's computer cannot run commands for graders");
+				return execIn(shell, command);
+			};
+			await item.setup?.({ workdir, case: item, sample, ...(shell === undefined ? {} : { env: shell }), exec });
+			await withTimeout(
+				(async () => {
+					for (const input of inputs) {
+						const result = await opened.ask(input);
+						if (result.status === "done") answers.push(result.text);
+						else {
+							answers.push("");
+							unanswered ??= `input ${answers.length} got no answer: ${result.reason}`;
+						}
+					}
+				})(),
+				item.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+			);
+			rollouts = (await exportRollouts(opened.root, { agent: agent.name }, BACKGROUND_CONTEXT)).rollouts;
+			const toolCalls = toolCallsOf(rollouts);
+			run = {
+				suite: suite.name,
+				case: item,
+				sample,
+				inputs,
+				answers,
+				answer: answers.at(-1) ?? "",
+				...(unanswered === undefined ? {} : { unanswered }),
+				toolCalls,
+				rollouts,
+				metrics: metricsOf(rollouts, toolCalls, Date.now() - started),
+				workdir,
+				exec,
+			};
+		} catch (error) {
+			failure = `run failed: ${(error as Error).message}`;
+		}
+		// Graders run while the computer is still up, so they can check its state.
+		if (run !== undefined) {
+			for (const grader of [...(suite.graders ?? []), ...(item.graders ?? [])]) {
+				try {
+					const { score, reason } = await grader.grade(run);
+					if (typeof score !== "number" || !(score >= 0 && score <= 1)) {
+						throw new Error(`score ${score} is not from 0 to 1`);
+					}
+					grades.push({
+						grader: grader.name,
+						score,
+						pass: score >= grader.passAt,
+						weight: grader.weight,
+						required: grader.required,
+						...(reason === undefined ? {} : { reason }),
+					});
+				} catch (error) {
+					failure = `grader ${grader.name} failed: ${(error as Error).message}`;
+					break;
 				}
-				grades.push({
-					grader: grader.name,
-					score,
-					pass: score >= grader.passAt,
-					weight: grader.weight,
-					required: grader.required,
-					...(reason === undefined ? {} : { reason }),
-				});
-			} catch (error) {
-				failure = `grader ${grader.name} failed: ${(error as Error).message}`;
-				break;
 			}
 		}
+	} finally {
+		await host?.close().catch(() => {});
+		await machine?.stop().catch(() => {});
+		if (!keep) await rm(base, { recursive: true, force: true }).catch(() => {});
 	}
+	const toolCalls = run?.toolCalls ?? toolCallsOf(rollouts);
+	const metrics = run?.metrics ?? metricsOf(rollouts, toolCalls, Date.now() - started);
 	const tags = [...(item.tags ?? [])];
-	const common = { schema: EVAL_RESULT_SCHEMA, case: item.id, sample, answer: run.answer, metrics, tags } as const;
+	const common = {
+		schema: EVAL_RESULT_SCHEMA,
+		case: item.id,
+		sample,
+		answer: answers.at(-1) ?? "",
+		metrics,
+		tags,
+	} as const;
 	if (failure !== undefined) {
 		return { result: { ...common, status: "error", reward: null, grades, error: failure }, rollouts };
 	}

@@ -92,10 +92,13 @@ log probabilities are not available from Anthropic's API and are left out.
 
 1. **Eval suites and runner:** run an agent over NeMo Gym input JSONL in fresh conversations and clean computers;
    write rollouts plus aggregate metrics (mean reward, pass@k). *(M7 (a): `defineSuite()` in TypeScript, Gym JSONL in
-   and out, `gbot eval run`, a fresh SQLite storage and working directory per sample, k samples, results directory)*
+   and out, `gbot eval run`, a fresh SQLite storage and working directory per sample, k samples, results directory;
+   M7 (b): a suite `machine` prepared once per run and copied for each sample, a Firecracker VM per sample booted from a
+   copy of the prepared disk)*
 2. **Graders:** exact match, regex, JSON schema, tool-call assertions, state checks on the computer, LLM-as-judge
    rubrics, and NeMo Gym resources servers through `/verify`. *(M7 (a): answer, JSON, tool-call, budget and command
-   graders, the last in any language, such as Python; scores from 0 to 1, weighted, with required graders)*
+   graders, the last in any language, such as Python; scores from 0 to 1, weighted, with required graders; M7 (b):
+   `computerCheck()` state checks on the sample's machine)*
 3. **Simulated world:** fake clock for routines, simulated users, mocked connectors, policy-answered approvals.
 4. **NeMo Gym agent endpoint:** expose `/run` so Gym can drive gbot agents for benchmarks and RL.
 5. **Online evaluation:** score a sample of live runs; turn approvals, rejections and edits into rewards.
