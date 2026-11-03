@@ -74,6 +74,9 @@ describe("examples", () => {
 		expect(out).toContain("local (local/qwen3-14b): 2 + 3 = 5");
 		expect(out).toContain("server got /v1/chat/completions model=qwen3-14b");
 		expect(out).toContain("local usage today: 2 requests, 240 input tokens");
+		expect(out).toContain(
+			"local jobs: helpers on local/qwen3-14b, compaction on local/qwen3-14b, reviewer on local/qwen3-14b",
+		);
 		expect(out).toContain("refused: agent typo: openai has no model gpt-9-mega; try ");
 	});
 

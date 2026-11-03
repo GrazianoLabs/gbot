@@ -1628,8 +1628,43 @@ In your own program, `gbotModels({ providers, refs, onLog })` builds the same ca
 runs the same check. A program that hands `startGbot()` its own `models` skips the check. `gbot eval run --model`
 takes `<provider>/<id>`, such as `--model openai/gpt-5.4-mini`, or a bare Claude ID.
 
-So far the agent's helpers, compaction summaries, auto-review, judges and simulated users still default to Claude
-Haiku or Sonnet, and computer use needs Claude. See [Planned features](#14-planned-features).
+### A model per job
+
+Besides the agent's own turns, four jobs call a model. Each runs on Claude Haiku 5.5 when the server has it and its
+key, and otherwise on the agent's own model, so an agent with only an OpenAI key, or only your own GPU, still runs.
+The config's `models` map picks others:
+
+```typescript
+export default defineConfig({
+	providers: { gpu: { baseUrl: "http://192.168.1.50:11434/v1", models: [{ id: "qwen3:14b" }, { id: "qwen3:4b" }] } },
+	agent,
+	model: { provider: "gpu", modelId: "qwen3:14b" },
+	models: {
+		reviewer: { provider: "gpu", modelId: "qwen3:4b" }, // a small, fast model for auto-review
+		compaction: { provider: "openai", modelId: "gpt-5.4-mini" },
+	},
+});
+```
+
+| Job | What it does | Default | Its own setting, which wins |
+| --- | --- | --- | --- |
+| `helpers` | The built-in `general` helper | Claude Haiku 5.5 | `helpers.profiles.<name>.model` |
+| `compaction` | Summarizes old turns | Claude Haiku 5.5 | `compaction.model` |
+| `reviewer` | Auto-reviews `bash` and marked tools | Claude Haiku 5.5 | `review.model` |
+| `feedbackJudge` | The nightly judge of a sample of turns | Claude Haiku 5.5 | `feedback.judge.model` |
+
+At start, gbot checks every model the config names, for the agent and for its jobs. Eval judges and simulated users
+take their own `model` (any provider the run's models have) and default to Claude Sonnet and Haiku.
+
+### What differs between providers
+
+| Feature | Claude | Other providers |
+| --- | --- | --- |
+| Computer use | Claude's `computer_toolset_20260801`, sent as one toolset entry | The same 17 actions as plain tools, on the same desktop. The model must read images: gbot refuses to start an agent with computer use on a model without image input (`images: true` for your own server) |
+| Prompt caching | Anthropic cache breakpoints | Each provider's own caching, where pi-ai has it. Cache reads show in the usage records per model |
+| Context size for compaction | The provider's token counts | The same, and an estimate from the text where a server reports none |
+| Thinking and effort | Claude's options | Passed on where the provider has them, ignored where not |
+| Cost | Catalog prices | Catalog prices; your own server costs `costPerMTok`, default $0 |
 
 The [providers-agent](../examples/providers-agent/src/main.ts) example runs one agent on a stand-in OpenAI-compatible
 server offline, and also on Claude, GPT and Gemini when their keys are set.
@@ -1876,7 +1911,8 @@ so a 2 GiB VM costs the host only what the guest has used. `setup.sh smoke deskt
 ### Computer use
 
 `ComputerUse` lets Claude see the agent's screen and work it with the mouse and keyboard. It adds Claude's computer use
-tools to the agent and runs each action on the desktop image through xdotool:
+tools to the agent and runs each action on the desktop image through xdotool. Other models that read images get the
+same actions as plain tools ([What differs between providers](#what-differs-between-providers)):
 
 ```typescript
 import { CodingTools } from "@earendil-works/pi-durable/tools";
@@ -2813,6 +2849,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `Outbox` | class | The `send_to_user` tool as `outbox.extension`; `subscribe(listener)` |
 | `startApiServer` | `({ agents \| host, router, routines?, webhooks?, listen?, token? }) => Promise<ApiServer>` | The HTTP and WebSocket API on its own; `ApiServer` is `{ url, host, port, token, close() }` |
 | `transcript` | `(host) => Promise<TranscriptItem[]>` | What `GET /v1/transcript` returns |
+| `resolveJobModels`, `JOBS`, `DEFAULT_JOB_MODELS` | `(models, agentModel, configured?) => Promise<Record<Job, ModelRef>>` | The model each side job runs on ([A model per job](#a-model-per-job)) |
 | `gbotModels`, `checkModels`, `configuredModels` | `({ providers?, refs?, onLog? }) => Promise<Models>`; `(models, uses) => Promise<void>`; `(config) => Promise<Models>` | The models a config runs on, and the start-up check of each agent's model and key ([Model providers](#model-providers)) |
 | `compatibleProvider`, `parseModelRef`, `TESTED_PROVIDERS` | | A pi-ai provider for one OpenAI-compatible server; `provider/id` to a model reference; the tested providers and their key variables |
 | `echoModels`, `anthropicModels` | `() => { models, model }`; `() => Models` | The offline echo model of `--faux`; Claude from `ANTHROPIC_API_KEY` |
@@ -2865,7 +2902,6 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 
 | Feature | Milestone |
 | --- | --- |
-| A model per job (helpers, compaction, review, judges) on any provider; computer use on other models | 8 |
 | Training exports for open-weights models | 8 |
 | Several users per agent, with roles | 8 |
 | MCP servers inside the microVM, OAuth sign-in for MCP servers | 8 |

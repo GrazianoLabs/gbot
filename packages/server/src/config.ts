@@ -10,6 +10,7 @@ import type { EmailSettings } from "./email.ts";
 import type { FeedbackSettings } from "./feedback.ts";
 import type { GymSettings } from "./gym.ts";
 import type { HelperSettings } from "./helpers.ts";
+import { type JobModels, validateJobModels } from "./jobs.ts";
 import { Mcp, type McpServerSettings } from "./mcp.ts";
 import { Memory, type MemoryOptions, type MemorySettings } from "./memory.ts";
 import { type ProviderSettings, validateProviders } from "./providers.ts";
@@ -39,6 +40,12 @@ export interface AgentConfig {
 	readonly agent: AgentDefinition;
 	/** Replaces the agent's model, for example to run the same agent on Haiku 5.5. */
 	readonly model?: ModelRef;
+	/**
+	 * The models of the agent's side jobs: `helpers` (the built-in `general` helper), `compaction` (summaries),
+	 * `reviewer` (auto-review) and `feedbackJudge` (the nightly judge). Each defaults to Claude Haiku 5.5, or to the
+	 * agent's own model when Haiku has no key. A job's own setting, such as `review.model`, wins over this.
+	 */
+	readonly models?: JobModels;
 	/** The agent's computer. Default `"local"`: a directory per conversation under `<storage>/computer`. */
 	readonly computer?: ComputerSetting;
 	/** How the router turns inbound messages into agent inputs. */
@@ -129,7 +136,7 @@ export interface ApprovalConfig {
 export interface GbotConfig extends Partial<AgentConfig> {
 	/**
 	 * The agents this server hosts, each with its own storage, router, routines and channels. Give either `agents` or
-	 * the fields of one agent (`agent`, `model`, `computer`, `router`, `routines`, `email`, `telegram`, `approvals`, `memory`,
+	 * the fields of one agent (`agent`, `model`, `models`, `computer`, `router`, `routines`, `email`, `telegram`, `approvals`, `memory`,
 	 * `compaction`, `mcp`, `budget`) at the top level, not both.
 	 */
 	readonly agents?: readonly AgentConfig[];
@@ -215,6 +222,7 @@ export function agentConfigs(config: GbotConfig): readonly AgentConfig[] {
 	const {
 		agent,
 		model,
+		models,
 		computer,
 		router,
 		routines,
@@ -235,6 +243,7 @@ export function agentConfigs(config: GbotConfig): readonly AgentConfig[] {
 		{
 			agent,
 			model,
+			models,
 			computer,
 			router,
 			routines,
@@ -288,9 +297,12 @@ export function configuredCompaction(
 	config: ResolvedConfig,
 	agentConfig: AgentConfig,
 	onLog?: (line: string) => void,
+	/** The summary model when `compaction.model` is not set, from `resolveJobModels()`. */
+	summaryModel?: ModelRef,
 ): Compaction | undefined {
 	if (agentConfig.compaction === false) return undefined;
 	return new Compaction({
+		...(summaryModel === undefined ? {} : { model: summaryModel }),
 		...agentConfig.compaction,
 		outputs: join(config.storage, "outputs", agentConfig.agent.name),
 		onLog,
@@ -345,6 +357,7 @@ function validate(config: GbotConfig, where: string): void {
 			[
 				"agent",
 				"model",
+				"models",
 				"computer",
 				"router",
 				"routines",
@@ -398,6 +411,7 @@ function validateAgent(config: AgentConfig, where: string): void {
 	) {
 		throw new TypeError(`${where}: \`agent\` must be an agent made with defineAgent()`);
 	}
+	if (config.models !== undefined) validateJobModels(config.models, where);
 	if (config.computer !== undefined && config.computer !== "local" && typeof config.computer !== "function") {
 		throw new TypeError(
 			`${where}: \`computer\` must be "local" or a function such as () => firecrackerComputer({ ... })`,
