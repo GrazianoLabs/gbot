@@ -50,6 +50,7 @@ import { address } from "./email.ts";
 import { exportRollouts, rolloutLines } from "./rollouts.ts";
 import { Outbox } from "./router.ts";
 import { Routines } from "./routines.ts";
+import { Secrets } from "./secrets.ts";
 import { SendEmail } from "./send-email.ts";
 import { anthropicModels, echoModels, hostPort, openSqlite, startGbot } from "./serve.ts";
 import { type HostPort, startViewServer, viewUrl } from "./view.ts";
@@ -189,6 +190,7 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 		...entry.approvals,
 		tools: [...(entry.approvals?.tools ?? []), ...(mcp?.gated ?? [])],
 	});
+	const secrets = entry.secrets === undefined ? undefined : new Secrets({ secrets: entry.secrets });
 	// With email.send, the agent keeps its send_email tool here; what it sends goes out when the server runs again.
 	const delivery = new Delivery();
 	const memory = configuredMemory(config, entry, approvals);
@@ -211,6 +213,7 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 			delivery.extension,
 			// Before the approval gates, which wrap the tools installed ahead of them.
 			...(mcp === undefined ? [] : [mcp.extension]),
+			...(secrets === undefined ? [] : [secrets.extension]),
 			approvals.extension,
 			...(sendEmail === undefined ? [] : [sendEmail.extension]),
 			...(memory === undefined ? [] : [memory.extension]),

@@ -366,6 +366,15 @@ describe("examples", () => {
 		expect(out).toContain("redacted export keeps the subject: true");
 	});
 
+	it("secrets-agent uses a token by placeholder and never shows it", async () => {
+		const out = await example("secrets-agent");
+		expect(out).toContain('secrets: [{"name":"api","placeholder":"$GBOT_SECRET_API","tools":["bash","api_get"]}]');
+		expect(out).toContain('{"user":"marco","seen":"Bearer [secret:api]"}');
+		expect(out).toContain('200 {"user":"marco","seen":"Bearer [secret:api]"}');
+		expect(out).toContain("transcript has the token: false");
+		expect(out).toContain("storage has the token: false");
+	});
+
 	it("gbot export reads rollouts from the running server, then from the storage once it stops", async () => {
 		const data = await mkdtemp(join(tmpdir(), "gbot-export-"));
 		const token = "test-token-0123456789";

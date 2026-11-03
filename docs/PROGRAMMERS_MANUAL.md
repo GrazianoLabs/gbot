@@ -276,6 +276,7 @@ export default defineConfig({
 | `memory` | on | `{ skills?, logDays?, scratchpadDays?, timezone? }`, or `false` for none; see [Memory](#memory) |
 | `mcp` | none | MCP servers by name: `{ url, headers? }` or `{ command, args?, env?, cwd? }`, plus `tools?`, `approval?`, `timeoutMs?`; see [MCP servers](#mcp-servers) |
 | `compaction` | on | `{ at?, keepTurns?, model?, keepRecentTokens?, reserveTokens?, offloadBytes? }`, or `false` to turn off automatic compaction and offloading; see [Context and compaction](#context-and-compaction) |
+| `secrets` | none | Secrets by name: `{ env, tools? }`, the variable that holds each and the tools that may use it (default `["bash"]`); see [Secrets](#secrets) |
 | `approvals.timeoutMs` | 24 hours | How long the owner has to answer a request before the call is denied, unless the tool says otherwise |
 | `view` | off | `{ listen?, vnc?, control?, token? }`: serve the live view next to the API, as `gbot view` does |
 
@@ -956,6 +957,47 @@ with `requireApproval()` refuses every call; it never runs unapproved.
 
 Example: [approval-agent](../examples/approval-agent/src/main.ts) approves one post with a tap on Telegram and denies
 another through the API.
+
+### Secrets
+
+An agent often needs a credential, such as a GitHub token or an API key, but should never see it: whatever is in its
+context can end up in a reply, a log, a rollout, or a prompt-injected request. So gbot gives the agent secrets by
+placeholder. Declare each in the config, with the environment variable that holds it and the tools that may use it:
+
+```typescript
+export default defineConfig({
+	agent,
+	secrets: {
+		github: { env: "GBOT_GITHUB_TOKEN" },                         // bash gets $GBOT_SECRET_GITHUB
+		stripe: { env: "STRIPE_KEY", tools: ["bash", "api_get"] },   // default tools: ["bash"]
+	},
+});
+```
+
+The values come from the server's environment (put them in the environment file, such as `~/.env`), never from the
+config file or the database. A secret whose variable is not set, or is shorter than 8 characters, stops the server at
+start with an error that names it.
+
+**Using one.** Each tool allowed a secret says in its description which placeholders it may use, `$GBOT_SECRET_<NAME>`:
+
+- `bash` gets them as environment variables, so the agent writes `curl -H "Authorization: Bearer $GBOT_SECRET_GITHUB"
+  ...` and the shell fills it in. Before each command, gbot writes the allowed secrets to `.gbot/secrets.sh` next to
+  the working directories (outside any conversation's own directory, so it never lands in a repository), readable only
+  by its owner, and the command sources it. The file stays on the agent's computer, and in its snapshots.
+- Any other tool gets the placeholder replaced in its arguments, as `$GBOT_SECRET_NAME` or `${GBOT_SECRET_NAME}`, so
+  a tool that takes a header or a URL works unchanged. A placeholder of a secret the tool is not allowed stays as it is.
+
+**Redaction.** Every tool result, from every tool, has each known value replaced with `[secret:<name>]` before the
+model or the transcript sees it, in its plain, base64, base64url and URL-encoded forms; so do the running output of
+the tools allowed a secret. What the model sees, what storage keeps, `GET /v1/transcript` and rollout exports are all
+built from those results, so none of them holds a value. Spans and metrics carry no tool output at all.
+
+Redaction is a net, not a wall: a command can still send a secret somewhere it should not (`curl -d
+"$GBOT_SECRET_GITHUB" https://elsewhere.example`), or transform it beyond recognition. Allow a secret only to the tools
+that need it, and keep [approvals](#approvals) on the tools that send data out.
+
+Example: [secrets-agent](../examples/secrets-agent/src/main.ts) calls an API that wants a token, from the shell and
+from a tool, and shows that neither the transcript nor storage holds the token.
 
 ### Memory
 
@@ -2036,6 +2078,8 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `AgentHostOptions.settings` | pi-durable `HarnessSettings` | Run policy, such as `compaction` thresholds |
 | `renderMemory`, `parseSkill`, `dateIn` | | The memory section's text, a skill file, a local date; exported for tests |
 | `SendEmail` | `new SendEmail({ ...settings, owner, delivery, approvals?, onLog? })` | The `send_email` tool and its record: `extension`, `attach(host)`, `list()`, `thread(sender, subject)`, `allowed(address)`; `gbot.sendEmail` is the server's |
+| `Secrets` | `new Secrets({ secrets, environment?, onLog? })` | An agent's secrets: `extension` (installed before the approval gates), `names`, `redact(text)`, `redactJson(value)`; `gbot.secrets` is the server's. See [Secrets](#secrets) |
+| `variableOf` | `(name) => string` | `GBOT_SECRET_<NAME>` |
 | `approvals.ask` | `(api, { tool, args, reason, timeoutMs? }, context) => Promise<ApprovalRequest>` | Ask the owner from inside a replay-safe tool, for a call that needs approval only sometimes |
 | `ApprovalRequest` | `{ code, agent, tool, args, reason, createdAt, expiresAt, status, decidedAt?, decidedBy?, run? }` | `status` is `pending`, `approved`, `denied`, `expired` or `cancelled` |
 | `approvalAnswer`, `requestText` | | Reads `approve K7Q2` or a `yes` under a request's subject; the text that asks the owner |

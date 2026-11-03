@@ -25,6 +25,7 @@ import type { Mcp } from "./mcp.ts";
 import type { Memory } from "./memory.ts";
 import { Outbox, Router } from "./router.ts";
 import { Routines } from "./routines.ts";
+import { Secrets } from "./secrets.ts";
 import { SendEmail } from "./send-email.ts";
 import { TelegramChannel } from "./telegram.ts";
 import { type HostPort, startViewServer, type ViewServer } from "./view.ts";
@@ -65,6 +66,8 @@ export interface GbotAgent {
 	readonly memory?: Memory;
 	/** Context management, unless `compaction: false`. */
 	readonly compaction?: Compaction;
+	/** The agent's secrets, when `secrets` is set. */
+	readonly secrets?: Secrets;
 	/** The agent's MCP servers, when `mcp` is set. */
 	readonly mcp?: Mcp;
 	readonly email?: EmailChannel;
@@ -83,6 +86,8 @@ export interface Gbot {
 	readonly memory?: Memory;
 	/** Context management, unless `compaction: false`. */
 	readonly compaction?: Compaction;
+	/** The agent's secrets, when `secrets` is set. */
+	readonly secrets?: Secrets;
 	/** The agent's MCP servers, when `mcp` is set. */
 	readonly mcp?: Mcp;
 	readonly email?: EmailChannel;
@@ -188,6 +193,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 		sendEmail: first.sendEmail,
 		memory: first.memory,
 		compaction: first.compaction,
+		secrets: first.secrets,
 		mcp: first.mcp,
 		email: first.email,
 		telegram: first.telegram,
@@ -219,6 +225,7 @@ async function openAgent(
 			: several
 				? (line: string) => options.onLog?.(`${agent.name}: ${line}`)
 				: options.onLog;
+	const secrets = entry.secrets === undefined ? undefined : new Secrets({ secrets: entry.secrets });
 	const delivery = new Delivery({ retryDelaysMs: options.retryDelaysMs, onLog });
 	const mcp = await configuredMcp(config, entry, onLog);
 	const approvals = new Approvals({
@@ -255,6 +262,8 @@ async function openAgent(
 			delivery.extension,
 			// Before the approval gates, which wrap the tools installed ahead of them.
 			...(mcp === undefined ? [] : [mcp.extension]),
+			// Closest to the tools, so the gates around them see placeholders, never values.
+			...(secrets === undefined ? [] : [secrets.extension]),
 			approvals.extension,
 			...(sendEmail === undefined ? [] : [sendEmail.extension]),
 			...(memory === undefined ? [] : [memory.extension]),
@@ -314,6 +323,7 @@ async function openAgent(
 		sendEmail,
 		memory,
 		compaction,
+		secrets,
 		mcp,
 		email,
 		telegram,

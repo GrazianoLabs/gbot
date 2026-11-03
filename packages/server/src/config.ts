@@ -9,6 +9,7 @@ import type { EmailSettings } from "./email.ts";
 import { Mcp, type McpServerSettings } from "./mcp.ts";
 import { Memory, type MemoryOptions, type MemorySettings } from "./memory.ts";
 import { type RoutineSpec, routineInput } from "./routines.ts";
+import type { SecretSettings } from "./secrets.ts";
 import type { TelegramSettings } from "./telegram.ts";
 
 /**
@@ -62,6 +63,12 @@ export interface AgentConfig {
 	 * `command`. Tools a server does not mark read-only need the owner's approval unless `approval: "none"`.
 	 */
 	readonly mcp?: Readonly<Record<string, McpServerSettings>>;
+	/**
+	 * Secrets the agent uses by placeholder (`$GBOT_SECRET_<NAME>`) without seeing them, by name: the environment
+	 * variable that holds each, and the tools that may use it (default `bash`). Known values are redacted from every
+	 * tool result.
+	 */
+	readonly secrets?: Readonly<Record<string, SecretSettings>>;
 }
 
 export interface ApprovalConfig {
@@ -141,8 +148,9 @@ export function resolveConfig(config: GbotConfig, base = process.cwd(), file?: s
 export function agentConfigs(config: GbotConfig): readonly AgentConfig[] {
 	if (config.agents !== undefined) return config.agents;
 	if (config.agent === undefined) return [];
-	const { agent, model, computer, router, routines, email, telegram, approvals, memory, compaction, mcp } = config;
-	return [{ agent, model, computer, router, routines, email, telegram, approvals, memory, compaction, mcp }];
+	const { agent, model, computer, router, routines, email, telegram, approvals, memory, compaction, mcp, secrets } =
+		config;
+	return [{ agent, model, computer, router, routines, email, telegram, approvals, memory, compaction, mcp, secrets }];
 }
 
 /**
@@ -244,6 +252,7 @@ function validate(config: GbotConfig, where: string): void {
 				"memory",
 				"compaction",
 				"mcp",
+				"secrets",
 			] as const
 		).filter((field) => config[field] !== undefined);
 		if (single.length > 0) {
