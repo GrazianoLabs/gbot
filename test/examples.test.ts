@@ -357,6 +357,16 @@ describe("examples", () => {
 		expect(out).toContain("saved the machine: true");
 	});
 
+	it("mcp-oauth signs each user in to an OAuth MCP server and calls it as them", async () => {
+		const out = await example("mcp-oauth");
+		expect(out).toContain("marco's browser: Signed in to accounts for accounts, as marco.");
+		expect(out).toContain("after a restart: the agent has 1 accounts tool");
+		expect(out).toMatch(/marco: Whose account is this\?\n {2}-> signed in as marco/);
+		expect(out).toMatch(/ann: Whose account is this\?\n {2}-> ann is not signed in to accounts\. .*<link>/);
+		expect(out).toMatch(/ann: And now\?\n {2}-> signed in as ann/);
+		expect(out).toContain('signed in: {"accounts":["marco","ann"]}');
+	});
+
 	it("mcp-agent uses an MCP server's tools over HTTP and stdio, with approval for writes", async () => {
 		const out = await example("mcp-agent");
 		expect(out).toContain(

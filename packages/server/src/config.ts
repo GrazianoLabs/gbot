@@ -11,7 +11,8 @@ import type { FeedbackSettings } from "./feedback.ts";
 import type { GymSettings } from "./gym.ts";
 import type { HelperSettings } from "./helpers.ts";
 import { type JobModels, validateJobModels } from "./jobs.ts";
-import { Mcp, type McpComputer, type McpServerSettings } from "./mcp.ts";
+import { Mcp, type McpComputer, type McpOptions, type McpServerSettings } from "./mcp.ts";
+import { OAUTH_CALLBACK_PATH, OAuthStore } from "./mcp-oauth.ts";
 import { Memory, type MemoryOptions, type MemorySettings } from "./memory.ts";
 import { type ProviderSettings, validateProviders } from "./providers.ts";
 import type { ReviewSettings } from "./review.ts";
@@ -185,6 +186,11 @@ export interface GbotConfig extends Partial<AgentConfig> {
 		readonly listen?: string;
 		/** Bearer token clients must send. Default: `GBOT_TOKEN`, else a new random one each start. */
 		readonly token?: string;
+		/**
+		 * The URL the API is reached at from outside, such as `https://gbot.example.com` through a tunnel. MCP servers with
+		 * `oauth` send the browser back to `<publicUrl>/v1/oauth/callback`.
+		 */
+		readonly publicUrl?: string;
 	};
 	/** Telemetry for every agent on the server: where spans and metrics go. */
 	readonly telemetry?: TelemetrySettings;
@@ -341,8 +347,16 @@ export async function configuredMcp(
 	config: ResolvedConfig,
 	agentConfig: AgentConfig,
 	onLog?: (line: string) => void,
-	/** The agent's computer, for servers with `runOn: "computer"`, and its secrets, for their `secrets`. */
-	machine: { readonly computer?: unknown; readonly secrets?: Secrets } = {},
+	/**
+	 * The agent's computer, for servers with `runOn: "computer"`; its secrets, for their `secrets`; and for servers with
+	 * `oauth`, the user a conversation belongs to and the owner's name.
+	 */
+	machine: {
+		readonly computer?: unknown;
+		readonly secrets?: Secrets;
+		readonly userOf?: McpOptions["userOf"];
+		readonly owner?: string;
+	} = {},
 ): Promise<Mcp | undefined> {
 	if (agentConfig.mcp === undefined || Object.keys(agentConfig.mcp).length === 0) return undefined;
 	const base = config.file === undefined ? process.cwd() : dirname(config.file);
@@ -353,7 +367,21 @@ export async function configuredMcp(
 		]),
 	);
 	const computer = machine.computer as Partial<McpComputer> | undefined;
+	const wantsOAuth = Object.values(servers).some((server) => server.oauth !== undefined);
+	if (wantsOAuth && config.http?.publicUrl === undefined) {
+		throw new TypeError(
+			"MCP servers with `oauth` need `http.publicUrl`, where the browser comes back after a sign-in",
+		);
+	}
+	const oauth = wantsOAuth
+		? new OAuthStore({
+				callbackUrl: `${(config.http?.publicUrl ?? "").replace(/\/+$/, "")}${OAUTH_CALLBACK_PATH}`,
+				file: join(config.storage, "oauth", `${agentConfig.agent.name}.enc`),
+				onLog,
+			})
+		: undefined;
 	return Mcp.open({
+		...(oauth === undefined ? {} : { oauth, userOf: machine.userOf, owner: machine.owner }),
 		servers,
 		cache: join(config.storage, "mcp", agentConfig.agent.name),
 		onLog,

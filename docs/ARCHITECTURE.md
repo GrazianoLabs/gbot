@@ -229,7 +229,8 @@ log probabilities are not available from Anthropic's API and are left out.
    rollouts carry `gbot.user` (`--user`, `--exclude-user`); a private profile per user; per-user budgets; approvers
    per tool; Telegram group mentions as background work, off unless `telegram.groups`; a Linux account per user on the
    agent's machine, or a VM per user, with `computerPerUser`; MCP servers on the agent's machine over SSH with
-   `runOn: "computer"`, installed once, secrets only by name, Playwright's in the desktop image.)*
+   `runOn: "computer"`, installed once, secrets only by name, Playwright's in the desktop image; OAuth 2.1 sign-in
+   to MCP servers per user, with dynamic client registration and tokens encrypted under `GBOT_SECRET_KEY`.)*
 
 Every milestone updates the Programmer's Manual and the examples.
 
