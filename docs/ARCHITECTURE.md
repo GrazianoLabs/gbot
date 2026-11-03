@@ -108,6 +108,9 @@ log probabilities are not available from Anthropic's API and are left out.
 4. **NeMo Gym agent endpoint:** expose `/run` so Gym can drive gbot agents for benchmarks and RL.
 5. **Online evaluation:** score a sample of live runs; turn approvals, rejections and edits into rewards.
 6. **Regression gates and experiments:** compare agent versions on a suite; fail CI on drops; A/B live variants.
+   *(M7 (e): `gbot eval compare` and `--baseline` against a committed `summary.json`, failing on a drop in mean
+   reward or pass rate beyond `--max-drop`; suite `variants` (model, instructions, tools) run side by side with
+   `--variants`, other providers allowed for comparison. A/B on live traffic is later.)*
 7. **Durability evals:** kill the process at random commits and check the outcome is unchanged and no side effect ran
    twice.
 8. **Trajectory metrics:** turns, tool calls, errors, tokens, cost, cache hit rate, compactions, latency, restarts.

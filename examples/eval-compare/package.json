@@ -1,0 +1,17 @@
+{
+	"name": "@gbot/example-eval-compare",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"start": "node src/main.ts",
+		"gate": "node ../../packages/server/src/cli.ts eval run src/suite.ts --faux --baseline baseline.json",
+		"variants": "node ../../packages/server/src/cli.ts eval run src/suite.ts --variants default,terse,claude-sonnet-5-5",
+		"save-baseline": "node ../../packages/server/src/cli.ts eval run src/suite.ts --faux --save-baseline baseline.json"
+	},
+	"dependencies": {
+		"@earendil-works/pi-ai": "1.4.0",
+		"@gbot/sdk": "workspace:*",
+		"@gbot/server": "workspace:*"
+	}
+}
