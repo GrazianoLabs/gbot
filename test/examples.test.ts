@@ -593,6 +593,14 @@ describe("examples", () => {
 		expect(out).toContain("// On Monday it opens at 08:00.");
 	});
 
+	it("gym-endpoint runs Gym lines on fresh agents and returns the verifier's rewards", async () => {
+		const out = await example("gym-endpoint");
+		expect(out).toContain('Paris: answer "Paris", reward 1, tools ignored 1, status pass');
+		expect(out).toContain('Canberra: answer "Sydney", reward 0, tools ignored 1, status fail');
+		expect(out).toContain('verify passthrough: {"reward":0}');
+		expect(out).toContain("the live agent's transcript has 0 items");
+	});
+
 	it("durable-reminder fires after a server restart", async () => {
 		const out = await example("durable-reminder");
 		expect(out.indexOf("scheduled; server 1 stopped")).toBeLessThan(out.indexOf("reminder: stand up and stretch"));

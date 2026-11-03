@@ -9,6 +9,7 @@ import type { AgentHost } from "./agent-host.ts";
 import type { ApprovalRequest, Approvals } from "./approvals.ts";
 import type { Compaction } from "./compaction.ts";
 import { type Feedback, type TurnRef, thumbs } from "./feedback.ts";
+import { type GymEndpoint, GymError } from "./gym.ts";
 import type { Helpers } from "./helpers.ts";
 import type { Memory } from "./memory.ts";
 import { exportAgentRollouts, rolloutLines } from "./rollouts.ts";
@@ -39,6 +40,8 @@ export interface ApiAgent {
 	readonly usage?: Usage;
 	/** Serves its `/feedback` when given. */
 	readonly feedback?: Feedback;
+	/** Serves its `/gym/run` and `/gym/verify` when given. */
+	readonly gym?: GymEndpoint;
 }
 
 export interface ApiServerOptions {
@@ -175,7 +178,7 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		}
 		const routed = route(url.pathname);
 		if ("error" in routed) return json(response, 404, { error: routed.error });
-		const { host, router, routines, approvals, sendEmail, memory, compaction, helpers, usage, feedback } =
+		const { host, router, routines, approvals, sendEmail, memory, compaction, helpers, usage, feedback, gym } =
 			routed.agent;
 		const path = routed.path;
 
@@ -357,6 +360,28 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			});
 			response.end(rolloutLines(result.rollouts));
 			return;
+		}
+
+		if (gym !== undefined && (path === "/v1/gym/run" || path === "/v1/gym/verify")) {
+			if (request.method !== "POST") return json(response, 405, { error: "POST only" });
+			const text = await readBody(request);
+			try {
+				if (path === "/v1/gym/verify") {
+					const passed = await gym.verify(text);
+					response.writeHead(passed.status, { "content-type": "application/json" });
+					response.end(passed.body);
+					return;
+				}
+				let line: Record<string, unknown>;
+				try {
+					line = JSON.parse(text) as Record<string, unknown>;
+				} catch (error) {
+					return json(response, 400, { error: `the body must be a Gym input line: ${(error as Error).message}` });
+				}
+				return json(response, 200, await gym.run(line));
+			} catch (error) {
+				return json(response, error instanceof GymError ? 400 : 502, { error: (error as Error).message });
+			}
 		}
 
 		if (feedback !== undefined && path === "/v1/feedback") {

@@ -283,6 +283,7 @@ export default defineConfig({
 | `approvals.timeoutMs` | 24 hours | How long the owner has to answer a request before the call is denied, unless the tool says otherwise |
 | `view` | off | `{ listen?, vnc?, control?, token? }`: serve the live view next to the API, as `gbot view` does |
 | `budget` | none | `{ dailyUsd }`: the agent's daily spending limit; see [Telemetry, cost and budgets](#telemetry-cost-and-budgets) |
+| `gym` | off | `{ verifyUrl?, world?, machine?, concurrency?, timeoutMs? }` or `true`: the NeMo Gym agent endpoint; see [NeMo Gym endpoint](#nemo-gym-endpoint) |
 | `feedback` | on | `{ buttons?, emailHint?, implicit?, implicitWeight?, judge? }`, or `false`: thumbs, implicit signals and the nightly judge; see [Feedback and online evaluation](#feedback-and-online-evaluation) |
 | `telemetry` | off | `{ otlp?, serviceName? }` for the whole server: send spans and metrics to an OpenTelemetry collector, such as `otlp: honeycomb()`; see [Telemetry, cost and budgets](#telemetry-cost-and-budgets) |
 
@@ -429,6 +430,8 @@ WebSocket at `/v1/agents/researcher/events`.
 | `GET /v1/approvals` | `{ approvals: [request] }`: pending requests, oldest first, then the last 200 decided ones; see [Approvals](#approvals) |
 | `GET /v1/approvals/:code` | One request, or `404` |
 | `POST /v1/approvals/:code` | Body `{ decision: "approve" \| "deny" }`. `200` with the request, `404` for an unknown code, `409` for a request already decided or expired |
+| `POST /v1/gym/run` | Body: a NeMo Gym input line. `200` with its rollout and `reward`, `400` for a bad line; when `gym` is set. See [NeMo Gym endpoint](#nemo-gym-endpoint) |
+| `POST /v1/gym/verify` | Passed on to `gym.verifyUrl`'s `/verify`, and its answer back |
 | `POST /v1/feedback` | Body `{ message \| entry, score, note? }`: `score` from 0 to 1, or `good`, `bad`, `+1`, `-1`. `200 { ref, signal }`; see [Feedback and online evaluation](#feedback-and-online-evaluation) |
 | `GET /v1/feedback` | `{ turns: [{ ref, signals: [{ score, kind, source, weight, at, note? }] }] }` |
 | `GET /v1/usage` | `{ budget: { dailyUsd, over } \| null, days: [{ day, usd, requests, tokens, models }] }`: the agent's spending, newest day first; `?days=1..92`, default 7. See [Telemetry, cost and budgets](#telemetry-cost-and-budgets) |
@@ -820,6 +823,40 @@ gbot eval run evals/date-bug.ts
 
 Example: [feedback-agent](../examples/feedback-agent/src/main.ts) rates one answer over HTTP, corrects another, runs
 the judge, and shows each turn's reward, the SFT examples and the captured case.
+
+### NeMo Gym endpoint
+
+With `gym` in the config, [NeMo Gym](https://github.com/NVIDIA-NeMo/Gym) can drive the agent like any Gym agent:
+
+```typescript
+export default defineConfig({
+	agent,
+	gym: { verifyUrl: "http://127.0.0.1:8000" },   // a Gym resources server; `gym: true` for none
+});
+```
+
+```bash
+curl -s -H "Authorization: Bearer $GBOT_TOKEN" -H 'content-type: application/json' \
+  -d '{"responses_create_params":{"input":[{"role":"user","content":"What is the capital of France?"}]},"expected_answer":"Paris"}' \
+  http://127.0.0.1:8080/v1/agents/capitals/gym/run
+```
+
+- `POST /v1/agents/<name>/gym/run` (or `/v1/gym/run` with one agent) takes one Gym input line. Its user messages run
+  in order as an eval case on a fresh copy of the agent, with its own storage, in a simulated world (`gym.world`,
+  default `{}`: fake channels, approvals approved). The live agent's storage, transcript and channels are untouched.
+- The answer has Gym's verify-response shape: the line's fields, `responses_create_params`, the last turn's `response`,
+  and `reward` from the resources server's `/verify` (`null` without `verifyUrl`). `gbot` adds the run's `status`,
+  `error`, `turns`, `cost_usd` and the rollout's `gbot` fields.
+- The request's `tools` are ignored: the agent runs with its own, since a gbot agent is its tools.
+  `gbot.tools_ignored` counts them.
+- `POST /v1/agents/<name>/gym/verify` passes a request on to the resources server and returns its answer.
+- The endpoint is behind the owner's token and off unless `gym` is set. Runs count against the daily budget, and at
+  most `gym.concurrency` (default 2) run at once.
+- An agent whose `computer` is not local needs `gym.machine`, such as `firecrackerMachine()`, so a run never gets the
+  host's shell in place of the agent's VM. The machine is prepared for each run, which adds its boot time.
+
+Example: [gym-endpoint](../examples/gym-endpoint/src/main.ts) posts two Gym lines to the endpoint and gets their
+rewards from a stand-in verifier.
 
 ### Postgres storage
 
@@ -2673,6 +2710,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `Feedback` | `new Feedback({ agent, models?, budget?, ...FeedbackSettings })` | An agent's feedback: `attach(host)`, `record(ref, { score, kind?, source, note? })`, `list()`, `watch({ router?, approvals? })`, `ownerMessage(text, previous?)`, `start()`, `judgeDay(day, { once? })`, `close()`; `gbot.feedback` is the server's. See [Feedback and online evaluation](#feedback-and-online-evaluation) |
 | `FeedbackDoc`, `TurnRef`, `FeedbackSignal`, `TurnFeedback`, `RewardInfo` | | The `gbot.feedback` document and its shapes |
 | `rewardOf`, `signalsForTurn`, `refKey`, `thumbs`, `looksLikeCorrection` | | How signals become a reward, find their turn, are keyed, and are read from words |
+| `GymEndpoint` | `new GymEndpoint({ agent, models, verifyUrl?, world?, machine?, concurrency?, timeoutMs?, budget? })` | `run(line)`, `verify(body)`; what `/gym/run` and `/gym/verify` use. `GymRunResult`, `GymSettings`, `GymError` |
 | `sftExamples` | `(rollouts, minReward = 0.8) => SftExample[]` | The turns rewarded at least `minReward` as chat-format SFT examples |
 | `captureCase`, `findTurn` | `(rollout, { agent, configImport, context? }) => string`; `(rollouts, turn) => Rollout \| undefined` | What `gbot eval capture` writes, and the turn it names |
 | `judgeRollout`, `rolloutTranscript` | `(rollout, rubric, models, { model?, context? }?) => Promise<Verdict>` | The judge on one exported turn, as the online judge runs it |
@@ -2773,4 +2811,4 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 | Feature | Milestone |
 | --- | --- |
 | MCP servers inside the microVM, OAuth sign-in for MCP servers | Later |
-| Stub MCP servers in a simulated world, NeMo Gym endpoint | 7 |
+| Stub MCP servers in a simulated world | 7 |

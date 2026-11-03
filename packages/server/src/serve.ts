@@ -22,6 +22,7 @@ import {
 import { Delivery } from "./delivery.ts";
 import { address, EmailChannel, emailWebhook } from "./email.ts";
 import { Feedback } from "./feedback.ts";
+import { GymEndpoint } from "./gym.ts";
 import { Helpers } from "./helpers.ts";
 import type { Mcp } from "./mcp.ts";
 import type { Memory } from "./memory.ts";
@@ -88,6 +89,8 @@ export interface GbotAgent {
 	readonly usage: Usage;
 	/** Feedback on the agent's turns, unless `feedback: false`. */
 	readonly feedback?: Feedback;
+	/** The NeMo Gym endpoint, when `gym` is set. */
+	readonly gym?: GymEndpoint;
 }
 
 export interface Gbot {
@@ -262,6 +265,18 @@ async function openAgent(
 	telemetry: GbotTelemetry,
 ): Promise<Opened> {
 	const agent = configuredAgent(entry);
+	const gymSettings = entry.gym === undefined || entry.gym === false ? undefined : entry.gym === true ? {} : entry.gym;
+	if (
+		gymSettings !== undefined &&
+		entry.computer !== undefined &&
+		entry.computer !== "local" &&
+		!gymSettings.machine
+	) {
+		// A run must never get the host's shell in place of the agent's VM.
+		throw new Error(
+			`${agent.name}: gym needs gym.machine, such as firecrackerMachine(), for an agent whose computer is not local`,
+		);
+	}
 	const outbox = new Outbox();
 	const routines = new Routines();
 	const several = config.agents !== undefined;
@@ -355,6 +370,7 @@ async function openAgent(
 			: new Feedback({ ...entry.feedback, agent: agent.name, models, budget: usage, onLog, now: options.now });
 	feedback?.attach(host);
 	feedback?.watch({ router, approvals });
+	let gym: GymEndpoint | undefined;
 	let email: EmailChannel | undefined;
 	let telegram: TelegramChannel | undefined;
 	try {
@@ -391,6 +407,7 @@ async function openAgent(
 		if (entry.telegram !== undefined) {
 			usage.notifyOn("telegram", { chatId: entry.telegram.owners[0] as number, replyTo: null });
 		}
+		if (gymSettings !== undefined) gym = new GymEndpoint({ ...gymSettings, agent, models, budget: usage, onLog });
 		feedback?.start();
 	} catch (error) {
 		await feedback?.close();
@@ -419,6 +436,7 @@ async function openAgent(
 		telegram,
 		usage,
 		feedback,
+		gym,
 		env,
 	};
 }
