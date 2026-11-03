@@ -95,6 +95,7 @@ export {
 	type ToolCallRecord,
 	toolCallsOf,
 } from "./eval.ts";
+export { type CaptureOptions, captureCase, findTurn } from "./eval-capture.ts";
 export { type ChaosOptions, type ChaosRun, runChaos } from "./eval-chaos.ts";
 export {
 	applyVariant,
@@ -129,6 +130,26 @@ export {
 	type WorldEmail,
 	type WorldRecord,
 } from "./eval-world.ts";
+export {
+	DEFAULT_IMPLICIT_WEIGHT,
+	DEFAULT_ONLINE_JUDGE_MODEL,
+	DEFAULT_ONLINE_RUBRIC,
+	Feedback,
+	FeedbackDoc,
+	type FeedbackKind,
+	type FeedbackOptions,
+	type FeedbackSettings,
+	type FeedbackSignal,
+	looksLikeCorrection,
+	type OnlineJudgeSettings,
+	type RewardInfo,
+	refKey,
+	rewardOf,
+	signalsForTurn,
+	type TurnFeedback,
+	type TurnRef,
+	thumbs,
+} from "./feedback.ts";
 export {
 	answerEquals,
 	answered,
@@ -172,7 +193,11 @@ export {
 	type GymVerifyOptions,
 	gymVerify,
 	type JudgeOptions,
+	type JudgeRolloutOptions,
 	judge,
+	judgeRollout,
+	rolloutTranscript,
+	type Verdict,
 } from "./judges.ts";
 export {
 	type HeaderValue,
@@ -216,8 +241,17 @@ export {
 	type RolloutOptions,
 	redactEmail,
 	rolloutLines,
+	type SftExample,
+	sftExamples,
 } from "./rollouts.ts";
-export { type InboundMessage, type MessageStatus, Outbox, Router, type RouterEvent } from "./router.ts";
+export {
+	type InboundMessage,
+	type MessageStatus,
+	type ObservedMessage,
+	Outbox,
+	Router,
+	type RouterEvent,
+} from "./router.ts";
 export {
 	type CatchUp,
 	chooseRuns,

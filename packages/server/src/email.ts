@@ -4,7 +4,8 @@ import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Webhook } from "./api.ts";
 import { type Approvals, approvalAnswer } from "./approvals.ts";
-import type { Delivery } from "./delivery.ts";
+import type { Delivery, DeliveryTarget } from "./delivery.ts";
+import type { Feedback } from "./feedback.ts";
 import type { MessageStatus, Outbox, Router, RouterEvent } from "./router.ts";
 import type { SendEmail, SendEmailSettings } from "./send-email.ts";
 
@@ -76,6 +77,8 @@ export interface EmailChannelOptions extends EmailSettings {
 	readonly sendEmail?: SendEmail;
 	/** Email the agent's approval requests to the first owner, who answers by replying. Needs `delivery`. */
 	readonly approvals?: Approvals;
+	/** Take the owner's `+1` or `-1` replies to answers as feedback; with `feedback.emailHint`, answers say so. */
+	readonly feedback?: Feedback;
 	/** SendGrid's API. Default `https://api.sendgrid.com`; tests point it at a fake. */
 	readonly apiBase?: string;
 	readonly fetch?: typeof fetch;
@@ -135,7 +138,7 @@ export class EmailChannel {
 			this.send({
 				to: String(target.to),
 				subject: String(target.subject),
-				text,
+				text: target.feedbackHint === 1 ? withHint(text) : text,
 				...(typeof target.inReplyTo === "string" ? { inReplyTo: target.inReplyTo } : {}),
 				...(typeof target.cc === "string" ? { cc: target.cc } : {}),
 			}),
@@ -158,6 +161,8 @@ export class EmailChannel {
 	 * request, or `approve K7Q2`. Resolves with what happened, or `undefined` when the email is not an answer.
 	 */
 	async answer(email: InboundEmail): Promise<string | undefined> {
+		const rated = await this.rate(email);
+		if (rated !== undefined) return rated;
 		const approvals = this.options.approvals;
 		if (approvals === undefined || this.refused(email) !== undefined) return undefined;
 		const body = stripQuoted(email.text ?? htmlToText(email.html ?? ""));
@@ -165,7 +170,28 @@ export class EmailChannel {
 		if (answer === undefined) return undefined;
 		const result = await approvals.decide(answer.code, answer.decision, "email");
 		if (!result.ok && result.request === undefined) return undefined;
-		return result.ok ? `${answer.code}: ${result.request.status}` : `${answer.code}: ${result.reason}`;
+		return `approval ${answer.code}: ${result.ok ? result.request.status : result.reason}`;
+	}
+
+	/**
+	 * Take an owner's reply of `+1` or `-1` (or 👍, 👎) to an answer, with any words after it as a note, as feedback on
+	 * the turn that answered: the message the answer replied to, found in the reply's References. Resolves with what
+	 * happened, or `undefined` when the email is not a rating.
+	 */
+	async rate(email: InboundEmail): Promise<string | undefined> {
+		const feedback = this.options.feedback;
+		if (feedback === undefined || this.refused(email) !== undefined) return undefined;
+		const body = stripQuoted(email.text ?? htmlToText(email.html ?? "")).trim();
+		const match = /^(\+1|-1|👍|👎)(?=\s|$)\s*([\s\S]*)$/u.exec(body);
+		if (match === null) return undefined;
+		const answered = answeredMessage(email.headers);
+		if (answered === undefined) return "feedback that answers no message, dropped";
+		const score = match[1] === "+1" || match[1] === "👍" ? 1 : 0;
+		await feedback.record(
+			{ message: `email:${answered}` },
+			{ score, source: "email", ...(match[2] === "" ? {} : { note: match[2] }) },
+		);
+		return `feedback ${score === 1 ? "+1" : "-1"} on ${answered}`;
 	}
 
 	/** Why an email is not taken: not from an owner, or not authenticated. */
@@ -278,7 +304,15 @@ export class EmailChannel {
 			if (this.replied.size > THREADS_KEPT) this.replied.delete(this.replied.values().next().value as string);
 			const text = event.status === "done" ? event.text : `I could not answer this: ${event.text}`;
 			const target = replyTarget(thread);
-			this.track(this.send({ to: thread.to, subject: String(target.subject), text, inReplyTo: thread.messageId }));
+			const hinted = event.status === "done" && this.options.feedback?.options.emailHint === true;
+			this.track(
+				this.send({
+					to: thread.to,
+					subject: String(target.subject),
+					text: hinted ? withHint(text) : text,
+					inReplyTo: thread.messageId,
+				}),
+			);
 		}
 	}
 
@@ -313,7 +347,8 @@ export class EmailChannel {
 		}
 		this.durable.add(id);
 		try {
-			await delivery.deliver({ channel: "email", target: replyTarget(thread), submissionId });
+			const hint: DeliveryTarget = this.options.feedback?.options.emailHint === true ? { feedbackHint: 1 } : {};
+			await delivery.deliver({ channel: "email", target: { ...replyTarget(thread), ...hint }, submissionId });
 		} catch (error) {
 			this.durable.delete(id);
 			return { id, status: "unanswered", reason: `could not store the reply: ${(error as Error).message}` };
@@ -377,7 +412,7 @@ export function emailWebhook(
 				return reply(response, 503, `could not take the answer: ${(error as Error).message}`);
 			}
 			if (answered !== undefined) {
-				onLog?.(`email: approval ${answered}`);
+				onLog?.(`email: ${answered}`);
 				return reply(response, 200, "ok");
 			}
 			const result =
@@ -413,6 +448,22 @@ export function recipients(email: Pick<InboundEmail, "envelope" | "to" | "cc">):
 		.map((to) => to.trim())
 		.filter((to) => to !== "")
 		.map((to) => address(to));
+}
+
+/** An answer with the line that tells the owner how to rate it. */
+function withHint(text: string): string {
+	return `${text}\n\n--\nReply +1 or -1 to rate this answer.`;
+}
+
+/**
+ * The owner's message that the answer being replied to answered: in the reply's References, the last ID before the
+ * answer's own (which is In-Reply-To), or In-Reply-To when References names nothing else.
+ */
+export function answeredMessage(headers: string | undefined): string | undefined {
+	const inReplyTo = header(headers, "In-Reply-To")?.match(/<[^>]+>/)?.[0];
+	const references = header(headers, "References")?.match(/<[^>]+>/g) ?? [];
+	const earlier = references.filter((id) => id !== inReplyTo);
+	return earlier.at(-1) ?? inReplyTo ?? undefined;
 }
 
 /** Where the reply to a thread goes: `Re: <subject>`, threaded to its Message-ID. */

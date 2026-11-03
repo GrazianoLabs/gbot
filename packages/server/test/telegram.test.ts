@@ -110,6 +110,15 @@ describe("telegram channel", () => {
 				chat_id: OWNER,
 				text: "echo: Hello bot",
 				reply_parameters: { message_id: 10, allow_sending_without_reply: true },
+				// Thumbs up and down, for feedback on the answer.
+				reply_markup: {
+					inline_keyboard: [
+						[
+							{ text: "👍", callback_data: "gbot:fb:1:telegram:1" },
+							{ text: "👎", callback_data: "gbot:fb:0:telegram:1" },
+						],
+					],
+				},
 			},
 		});
 		// Telegram delivering the same update again is a repeat: no second answer.

@@ -1,0 +1,18 @@
+{
+	"name": "@gbot/example-feedback-agent",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"start": "node src/main.ts",
+		"serve": "node ../../packages/server/src/cli.ts serve",
+		"export": "node ../../packages/server/src/cli.ts export",
+		"sft": "node ../../packages/server/src/cli.ts export --sft --min-reward 0.8 --out sft.jsonl",
+		"capture": "node ../../packages/server/src/cli.ts eval capture"
+	},
+	"dependencies": {
+		"@earendil-works/pi-ai": "1.4.0",
+		"@gbot/sdk": "workspace:*",
+		"@gbot/server": "workspace:*"
+	}
+}

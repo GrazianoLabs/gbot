@@ -201,6 +201,11 @@ export class Usage {
 		await this.flush().catch(() => {});
 	}
 
+	/** Add a request made outside the agent's turns, such as the online judge's, to today's spending. */
+	charge(usd: number, model: string): void {
+		this.add({ name: "pi.ai.cost", value: usd, attributes: { model } });
+	}
+
 	private add(measurement: Measurement): void {
 		const at = this.now();
 		if (this.pending !== undefined && dayOf(this.pending.at) !== dayOf(at)) void this.flush();

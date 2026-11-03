@@ -80,7 +80,7 @@ next one). Nothing extra is stored while the agent runs; pi-durable keeps every 
 | `schema` | `gbot-rollout/1`. New fields keep the version; a rename or removal bumps it |
 | `responses_create_params` | The turn's first request as the OpenAI Responses API takes it: `input` (a `developer` message with the system prompt and sections in effect, then the context the model saw, as `message`, `function_call` and `function_call_output` items), `tools` (`type: "function"`), `model`, `parallel_tool_calls` |
 | `response` | `output` items after the input: `reasoning` (thinking), `function_call`, `function_call_output`, assistant `message`s; `status`; summed `usage` |
-| `reward` | `null` in an export; the sample's reward in the rollouts an eval run writes (M7). Rewards from the owner's feedback come in M7 (g) |
+| `reward` | From the owner's feedback (thumbs, then implicit signals), else the nightly judge, else `null`; the sample's reward in the rollouts an eval run writes. `gbot.reward` names the source (M7 (g)) |
 | `agent_ref` | `{ "type": "responses_api_agents", "name": "<agent>" }` |
 | `gbot` | Agent, conversation, turn index, input entry, trigger (`message` with its channels, or `routine`), times, whether the context was compacted, each request's model, finish reason and tokens, and signals: tool calls, tool errors, unanswered, error |
 
@@ -208,7 +208,9 @@ log probabilities are not available from Anthropic's API and are left out.
    language. PRs in order: (a) runner and basic graders; (b) clean computers per case and state checks; (c) simulated
    world (fake clock, fake channels, approval policies, simulated users); (d) LLM judge and Gym `/verify`; (e)
    regression gates and variants; (f) durability evals; (g) owner feedback as rewards, sampled online grading, and an
-   SFT export of high-reward turns; (h) the NeMo Gym `/run` endpoint.
+   SFT export of high-reward turns; (h) the NeMo Gym `/run` endpoint. *(M7 (g): thumbs on Telegram and email,
+   `/v1/feedback`, `/good` and `/bad` in chat, approvals and corrections as implicit signals, a `gbot.feedback`
+   document keyed by turn, an opt-in nightly Haiku judge on a sample, `gbot export --sft`, `gbot eval capture`.)*
 
 Every milestone updates the Programmer's Manual and the examples.
 

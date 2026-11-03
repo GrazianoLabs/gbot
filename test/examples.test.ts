@@ -580,6 +580,19 @@ describe("examples", () => {
 		expect(out).toMatch(/kills [1-9]\d*, pass rate 0\.5, errors 0/);
 	}, 120_000);
 
+	it("feedback-agent turns thumbs, a correction and the judge into rewards, SFT data and a case", async () => {
+		const out = await example("feedback-agent");
+		expect(out).toContain("rated turn 0 with a thumbs up: 200");
+		expect(out).toContain("the judge read 3 turns");
+		expect(out).toContain("turn 0: reward 1 (feedback)");
+		expect(out).toContain("turn 1: reward 0 (implicit)");
+		expect(out).toContain("turn 2: reward 1 (judge)");
+		expect(out).toContain("SFT examples with reward >= 0.8: 2, turns 0, 2");
+		expect(out).toContain("first example roles: system, user, assistant");
+		expect(out).toContain('id: "turn-1"');
+		expect(out).toContain("// On Monday it opens at 08:00.");
+	});
+
 	it("durable-reminder fires after a server restart", async () => {
 		const out = await example("durable-reminder");
 		expect(out.indexOf("scheduled; server 1 stopped")).toBeLessThan(out.indexOf("reminder: stand up and stretch"));

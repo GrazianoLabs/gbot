@@ -8,6 +8,7 @@ import { type WebSocket, WebSocketServer } from "ws";
 import type { AgentHost } from "./agent-host.ts";
 import type { ApprovalRequest, Approvals } from "./approvals.ts";
 import type { Compaction } from "./compaction.ts";
+import { type Feedback, type TurnRef, thumbs } from "./feedback.ts";
 import type { Helpers } from "./helpers.ts";
 import type { Memory } from "./memory.ts";
 import { exportAgentRollouts, rolloutLines } from "./rollouts.ts";
@@ -36,6 +37,8 @@ export interface ApiAgent {
 	readonly helpers?: Helpers;
 	/** Serves its `/usage` when given. */
 	readonly usage?: Usage;
+	/** Serves its `/feedback` when given. */
+	readonly feedback?: Feedback;
 }
 
 export interface ApiServerOptions {
@@ -172,7 +175,8 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		}
 		const routed = route(url.pathname);
 		if ("error" in routed) return json(response, 404, { error: routed.error });
-		const { host, router, routines, approvals, sendEmail, memory, compaction, helpers, usage } = routed.agent;
+		const { host, router, routines, approvals, sendEmail, memory, compaction, helpers, usage, feedback } =
+			routed.agent;
 		const path = routed.path;
 
 		if (request.method === "POST" && path === "/v1/messages") {
@@ -353,6 +357,39 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			});
 			response.end(rolloutLines(result.rollouts));
 			return;
+		}
+
+		if (feedback !== undefined && path === "/v1/feedback") {
+			if (request.method === "GET") return json(response, 200, { turns: await feedback.list() });
+			if (request.method !== "POST") return json(response, 405, { error: "GET or POST" });
+			let body: { message?: unknown; entry?: unknown; score?: unknown; note?: unknown };
+			try {
+				body = JSON.parse((await readBody(request)) || "{}") as typeof body;
+			} catch (error) {
+				return json(response, 400, { error: `the body must be JSON: ${(error as Error).message}` });
+			}
+			const score =
+				typeof body.score === "number"
+					? body.score
+					: typeof body.score === "string"
+						? (thumbs(body.score) ?? Number.NaN)
+						: Number.NaN;
+			if (!(score >= 0 && score <= 1)) {
+				return json(response, 400, { error: "`score` must be from 0 to 1, or `good`, `bad`, `+1`, `-1`" });
+			}
+			let ref: TurnRef;
+			if (typeof body.message === "string" && body.message !== "") ref = { message: body.message };
+			else if (Number.isSafeInteger(body.entry)) ref = { entry: body.entry as number };
+			else return json(response, 400, { error: "give `message` (a message ID) or `entry` (an entry ID)" });
+			if (body.note !== undefined && typeof body.note !== "string") {
+				return json(response, 400, { error: "`note` must be a string" });
+			}
+			const signal = await feedback.record(ref, {
+				score,
+				source: "api",
+				...(body.note === undefined ? {} : { note: body.note as string }),
+			});
+			return json(response, 200, { ref, signal });
 		}
 
 		if (usage !== undefined && request.method === "GET" && path === "/v1/usage") {

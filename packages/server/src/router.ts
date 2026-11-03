@@ -48,6 +48,13 @@ export type RouterEvent =
 	/** The agent called `send_to_user`. */
 	| { readonly type: "message"; readonly text: string };
 
+/** A message the router took in, as `observe()` shows it. */
+export interface ObservedMessage {
+	readonly id: string;
+	readonly text: string;
+	readonly priority: "owner" | "background";
+}
+
 /** Where a message stands. */
 export type MessageStatus =
 	| { readonly id: string; readonly status: "waiting" | "submitted" }
@@ -121,6 +128,7 @@ export class Router {
 	readonly batchMs: number;
 	readonly maxBatch: number;
 	private readonly listeners = new Set<(event: RouterEvent) => void>();
+	private readonly observers = new Set<(message: ObservedMessage) => void>();
 	private readonly records = new Map<string, Record>();
 	private readonly pending: { owner?: Pending; background?: Pending } = {};
 	private readonly running = new Set<Promise<unknown>>();
@@ -149,6 +157,15 @@ export class Router {
 	}
 
 	/**
+	 * See each new message the router takes in, with its text, such as to read the owner's corrections as feedback.
+	 * Repeats are not shown again. Returns a function that stops observing.
+	 */
+	observe(observer: (message: ObservedMessage) => void): () => void {
+		this.observers.add(observer);
+		return () => this.observers.delete(observer);
+	}
+
+	/**
 	 * Take in a message and return its ID at once; it is submitted when its batch closes. A repeat of a message the
 	 * router has seen returns the same ID and changes nothing.
 	 */
@@ -158,6 +175,13 @@ export class Router {
 		if (this.records.has(id)) return id;
 		this.remember(id);
 		const priority = message.priority ?? "owner";
+		for (const observer of this.observers) {
+			try {
+				observer({ id, text: message.text, priority });
+			} catch {
+				// An observer must not stop the message.
+			}
+		}
 		const refused = priority === "background" ? this.refuseBackground?.() : undefined;
 		if (refused !== undefined) {
 			this.settle(id, { id, status: "unanswered", reason: refused });
