@@ -31,13 +31,14 @@ import type { Memory } from "./memory.ts";
 import { agentSchema, openPostgres } from "./postgres.ts";
 import { checkModels, gbotModels, type ModelUse } from "./providers.ts";
 import { Reviewer } from "./review.ts";
-import { Outbox, Router } from "./router.ts";
+import { type MessageRouter, Outbox, Router } from "./router.ts";
 import { Routines } from "./routines.ts";
 import { Secrets } from "./secrets.ts";
 import { SendEmail } from "./send-email.ts";
 import { TelegramChannel } from "./telegram.ts";
 import { GbotTelemetry } from "./telemetry.ts";
 import { Usage } from "./usage.ts";
+import { UserConversations, UserRouters, Users } from "./users.ts";
 import { type HostPort, startViewServer, type ViewServer } from "./view.ts";
 
 export interface StartGbotOptions {
@@ -71,7 +72,10 @@ export interface StartGbotOptions {
 export interface GbotAgent {
 	readonly name: string;
 	readonly host: AgentHost;
-	readonly router: Router;
+	/** Its router: with `users`, a `UserRouters` that gives each user's messages to their own conversation. */
+	readonly router: MessageRouter;
+	/** The agent's users and their conversations, when the config has `users`. */
+	readonly users?: UserConversations;
 	readonly routines: Routines;
 	/** The agent's approval gates: its pending and decided requests. */
 	readonly approvals: Approvals;
@@ -104,7 +108,8 @@ export interface Gbot {
 	readonly agents: readonly GbotAgent[];
 	/** The first agent's, for a server with one agent. */
 	readonly host: AgentHost;
-	readonly router: Router;
+	readonly router: MessageRouter;
+	readonly users?: UserConversations;
 	readonly routines: Routines;
 	readonly approvals: Approvals;
 	readonly sendEmail?: SendEmail;
@@ -236,6 +241,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 		agents,
 		host: first.host,
 		router: first.router,
+		users: first.users,
 		routines: first.routines,
 		approvals: first.approvals,
 		sendEmail: first.sendEmail,
@@ -295,6 +301,10 @@ async function openAgent(
 	const secrets = entry.secrets === undefined ? undefined : new Secrets({ secrets: entry.secrets });
 	const delivery = new Delivery({ retryDelaysMs: options.retryDelaysMs, onLog });
 	const mcp = await configuredMcp(config, entry, onLog);
+	const users =
+		entry.users === undefined
+			? undefined
+			: new UserConversations(new Users(entry.users, entry.roles), { now: options.now });
 	const approvals = new Approvals({
 		agent,
 		...entry.approvals,
@@ -303,6 +313,7 @@ async function openAgent(
 		onLog,
 		now: options.now,
 		setTimer: options.setTimer,
+		...(users === undefined ? {} : { userOf: (id: unknown) => users.userName(id) }),
 	});
 	const jobs = await resolveJobModels(models, agent.model, entry.models);
 	const reviewer =
@@ -322,7 +333,12 @@ async function openAgent(
 				});
 	const memory = configuredMemory(config, entry, approvals);
 	const compaction = configuredCompaction(config, entry, onLog, jobs.compaction);
-	const owner = entry.email?.owners[0]?.trim().toLowerCase();
+	if (users !== undefined) memory?.useUsers(users);
+	// Where the owner hears about approvals, a used-up budget and replies to the agent's emails.
+	const ownerEmails = users === undefined ? (entry.email?.owners ?? []) : users.users.owners.flatMap((u) => u.email);
+	const ownerChats =
+		users === undefined ? (entry.telegram?.owners ?? []) : users.users.owners.flatMap((u) => u.telegram);
+	const owner = ownerEmails[0]?.trim().toLowerCase();
 	const sendEmail =
 		entry.email?.send === undefined || owner === undefined
 			? undefined
@@ -345,6 +361,7 @@ async function openAgent(
 		setTimer: options.setTimer,
 		telemetry: agentTelemetry,
 		extensions: [
+			...(users === undefined ? [] : [users.extension]),
 			outbox.extension,
 			routines.extension,
 			delivery.extension,
@@ -360,6 +377,12 @@ async function openAgent(
 			...(compaction === undefined ? [] : [compaction.extension]),
 		],
 	});
+	try {
+		await users?.attach(host);
+	} catch (error) {
+		await host.close();
+		throw error;
+	}
 	routines.attach(host.harness, host.root);
 	delivery.attach(host);
 	approvals.attach(host);
@@ -369,12 +392,28 @@ async function openAgent(
 	await memory?.attach(host);
 	compaction?.attach(host);
 	await usage.attach(host, telemetry);
-	const router = new Router(host, {
+	const routerSettings = {
 		...entry.router,
 		outbox,
 		refuseBackground: () =>
 			usage.over ? "the agent's daily budget is used up; it takes background work tomorrow" : undefined,
-	});
+	};
+	const router: MessageRouter =
+		users === undefined
+			? new Router(host, routerSettings)
+			: new UserRouters(
+					users.users,
+					new Map(
+						users.users.list.map((user) => [
+							user.name,
+							new Router(host, {
+								...routerSettings,
+								conversation: users.conversation(user.name),
+								refuse: () => users.refusal(user.name),
+							}),
+						]),
+					),
+				);
 	const feedback =
 		entry.feedback === false
 			? undefined
@@ -399,6 +438,7 @@ async function openAgent(
 			email = new EmailChannel({
 				...entry.email,
 				router,
+				...(users === undefined ? {} : { users }),
 				outbox,
 				delivery,
 				approvals,
@@ -413,6 +453,7 @@ async function openAgent(
 			telegram = new TelegramChannel({
 				...entry.telegram,
 				router,
+				...(users === undefined ? {} : { users }),
 				outbox,
 				delivery,
 				approvals,
@@ -424,9 +465,9 @@ async function openAgent(
 		}
 		await routines.sync(entry.routines ?? []);
 		// The owner hears about a used-up budget where they hear about approvals.
-		if (entry.email !== undefined) usage.notifyOn("email", { to: entry.email.owners[0] ?? "" });
-		if (entry.telegram !== undefined) {
-			usage.notifyOn("telegram", { chatId: entry.telegram.owners[0] as number, replyTo: null });
+		if (entry.email !== undefined && owner !== undefined) usage.notifyOn("email", { to: owner });
+		if (entry.telegram !== undefined && ownerChats[0] !== undefined) {
+			usage.notifyOn("telegram", { chatId: ownerChats[0], replyTo: null });
 		}
 		if (gymSettings !== undefined) gym = new GymEndpoint({ ...gymSettings, agent, models, budget: usage, onLog });
 		feedback?.start();
@@ -444,6 +485,7 @@ async function openAgent(
 		name: agent.name,
 		host,
 		router,
+		users,
 		routines,
 		approvals,
 		sendEmail,

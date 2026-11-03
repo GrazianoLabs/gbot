@@ -262,10 +262,12 @@ export {
 	type SftExample,
 	sftExamples,
 	trainingRollouts,
+	type UserConversation,
 	writtenByClaude,
 } from "./rollouts.ts";
 export {
 	type InboundMessage,
+	type MessageRouter,
 	type MessageStatus,
 	type ObservedMessage,
 	Outbox,
@@ -321,6 +323,23 @@ export {
 	UsageDoc,
 	type UsageOptions,
 } from "./usage.ts";
+export {
+	DEFAULT_OWNER,
+	GUEST_TOOLS,
+	OWNER_TOOLS,
+	ROLES,
+	type Role,
+	type RolesSettings,
+	type ToolPolicy,
+	type User,
+	UserConversations,
+	UserRouters,
+	type UserSettings,
+	Users,
+	UsersDoc,
+	type UsersSettings,
+	validateUsers,
+} from "./users.ts";
 export {
 	type HostPort,
 	startViewServer,

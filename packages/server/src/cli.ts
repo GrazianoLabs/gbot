@@ -3,7 +3,7 @@
 //   node packages/server/src/cli.ts serve [--config <file>] [--data <dir>] [--faux]
 //   node packages/server/src/cli.ts chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]
 //   node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]
-//   node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] | --dpo] [--include-model <ids>] [--out <file>]
+//   node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] | --dpo] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--out <file>]
 //   node packages/server/src/cli.ts eval run <suite-module> [--k <n>] [--model <id>] [--concurrency <n>] [--only <ids>] [--out <dir>] [--keep] [--faux]
 //   node packages/server/src/cli.ts eval report <run-dir>
 //   node packages/server/src/cli.ts eval compare <baseline> <run> [--max-drop <share>]
@@ -43,11 +43,12 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels, type Models } from "@earendil-works/pi-ai/models";
-import { createRegistry, Harness } from "@earendil-works/pi-durable";
+import { type Conversation, type ConversationId, createRegistry, Harness } from "@earendil-works/pi-durable";
 import type { AgentDefinition } from "@gbot/sdk";
 import { AgentHost, type AskResult } from "./agent-host.ts";
 import { Approvals, approvalAnswer, requestText } from "./approvals.ts";
 import {
+	type AgentConfig,
 	agentConfigs,
 	CONFIG_FILE,
 	configuredAgent,
@@ -76,19 +77,21 @@ import {
 	rolloutLines,
 	sftExamples,
 	trainingRollouts,
+	type UserConversation,
 } from "./rollouts.ts";
 import { Outbox } from "./router.ts";
 import { Routines } from "./routines.ts";
 import { Secrets } from "./secrets.ts";
 import { SendEmail } from "./send-email.ts";
 import { agentStorageName, configuredModels, echoModels, hostPort, openAgentStorage, startGbot } from "./serve.ts";
+import { Users, UsersDoc } from "./users.ts";
 import { type HostPort, startViewServer, viewUrl } from "./view.ts";
 
 const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
        gbot chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]
        gbot view [--listen <host:port>] [--vnc <host:port>] [--control]
        gbot export [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>]
-                   [--no-email-bodies] [--sft [--min-reward <r>] | --dpo] [--include-model <ids>] [--out <file>]
+                   [--no-email-bodies] [--sft [--min-reward <r>] | --dpo] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--out <file>]
        gbot eval run <suite-module> [--k <n>] [--model <id>] [--variants <names>] [--concurrency <n>] [--only <ids>]
                      [--out <dir>] [--keep] [--faux] [--baseline <file>] [--save-baseline <file>] [--max-drop <share>]
        gbot eval report <run-dir>
@@ -124,6 +127,8 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
   --include-model <ids>  with --sft or --dpo: also keep turns these Claude models wrote (left out by default, since
                        Anthropic's terms limit training other models on Claude's outputs); comma-separated
   --from <file>        read rollouts from a JSONL file, such as an eval run's rollouts.jsonl, instead of an agent
+  --user <name>        only the turns of this user's conversation, for an agent with users
+  --exclude-user <names>  leave out these users' turns (comma-separated), such as someone who opted out of training
   --out <file>         write to a file instead of stdout
 
   eval run             run an eval suite (the module's default export or \`suite\`) and write results.jsonl,
@@ -275,7 +280,10 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 		entry.helpers === false
 			? undefined
 			: new Helpers({ ...entry.helpers, agent: agent.name, exclude: [outbox.extension, routines.extension] });
-	const owner = entry.email?.owners[0];
+	const owner =
+		entry.users === undefined
+			? entry.email?.owners?.[0]
+			: Object.values(entry.users).find((user) => user.role === "owner" && user.email?.[0])?.email?.[0];
 	const sendEmail =
 		entry.email?.send === undefined || owner === undefined
 			? undefined
@@ -410,6 +418,14 @@ async function exportCommand(values: Values): Promise<number> {
 	const training = values.sft || values.dpo;
 	if (values["include-model"] !== undefined && !training) throw new Error("--include-model goes with --sft or --dpo");
 	const loaded = values.from === undefined ? await loadRollouts(values) : await rolloutsFromFile(values.from);
+	if (values.from !== undefined && typeof loaded !== "number") {
+		const excluded = values["exclude-user"]?.split(",") ?? [];
+		loaded.rollouts = loaded.rollouts.filter(
+			(rollout) =>
+				(values.user === undefined || rollout.gbot.user === values.user) &&
+				(rollout.gbot.user === undefined || !excluded.includes(rollout.gbot.user)),
+		);
+	}
 	if (typeof loaded === "number") return loaded;
 	const { rollouts, skipped, source, name } = loaded;
 	const includeModels = (values["include-model"] ?? "")
@@ -460,7 +476,6 @@ async function captureCommand(turn: string, values: Values): Promise<number> {
 	return 0;
 }
 
-/** The agent's rollouts: from the running server when it is up, else from the storage. */
 /** Rollouts from a JSONL file, such as the `rollouts.jsonl` of an eval run. */
 async function rolloutsFromFile(
 	path: string,
@@ -478,6 +493,7 @@ async function rolloutsFromFile(
 	return { rollouts, skipped: 0, source: path, name: names.join(", ") || "no agent" };
 }
 
+/** The agent's rollouts: from the running server when it is up, else from the storage. */
 async function loadRollouts(
 	values: Values,
 ): Promise<{ rollouts: Rollout[]; skipped: number; source: string; name: string } | number> {
@@ -510,6 +526,8 @@ async function loadRollouts(
 		...(since === undefined ? {} : { since: since.toISOString() }),
 		...(until === undefined ? {} : { until: until.toISOString() }),
 		...(dropEmailBodies ? { email_bodies: "drop" } : {}),
+		...(values.user === undefined ? {} : { user: values.user }),
+		...(values["exclude-user"] === undefined ? {} : { exclude_user: values["exclude-user"] }),
 	});
 	const path = config.agents === undefined ? "/v1/rollouts" : `/v1/agents/${encodeURIComponent(name)}/rollouts`;
 	const token = config.http?.token ?? process.env.GBOT_TOKEN;
@@ -546,11 +564,15 @@ async function loadRollouts(
 			BACKGROUND_CONTEXT,
 		);
 		try {
-			const result = await exportAgentRollouts(harness, await harness.root(BACKGROUND_CONTEXT), {
+			const root = await harness.root(BACKGROUND_CONTEXT);
+			const result = await exportAgentRollouts(harness, root, {
 				agent: name,
 				since,
 				until,
 				dropEmailBodies,
+				...(entry.users === undefined ? {} : { users: await storedUsers(harness, root, entry) }),
+				...(values.user === undefined ? {} : { user: values.user }),
+				...(values["exclude-user"] === undefined ? {} : { excludeUsers: values["exclude-user"].split(",") }),
 			});
 			rollouts = result.rollouts;
 			skipped = result.skipped;
@@ -560,6 +582,20 @@ async function loadRollouts(
 		source = storagePath;
 	}
 	return { rollouts, skipped, source, name };
+}
+
+/** Each user's conversation as the storage keeps it, the first owner's (the root) first. */
+async function storedUsers(harness: Harness, root: Conversation, entry: AgentConfig): Promise<UserConversation[]> {
+	const users = new Users(entry.users ?? {}, entry.roles);
+	const stored = (await harness.snapshot(UsersDoc, BACKGROUND_CONTEXT))?.conversations ?? {};
+	const result: UserConversation[] = [{ user: users.primary.name, conversation: root }];
+	for (const user of users.list) {
+		const id = stored[user.name];
+		if (user === users.primary || id === undefined) continue;
+		const conversation = await harness.conversation(id as unknown as ConversationId, BACKGROUND_CONTEXT);
+		if (conversation !== undefined) result.push({ user: user.name, conversation });
+	}
+	return result;
 }
 
 function parseCli(argv: string[]) {
@@ -590,6 +626,8 @@ function parseCli(argv: string[]) {
 			sft: { type: "boolean", default: false },
 			dpo: { type: "boolean", default: false },
 			"include-model": { type: "string" },
+			user: { type: "string" },
+			"exclude-user": { type: "string" },
 			from: { type: "string" },
 			"min-reward": { type: "string" },
 			kills: { type: "string" },

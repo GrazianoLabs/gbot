@@ -66,6 +66,23 @@ const NotesDoc = defineDoc<Notes>({
 	checkpointWhen,
 });
 
+/** What the agent knows about one user, in that user's own conversation. */
+const UserProfileDoc = defineDoc<{ profile: string }>({
+	kind: "gbot.memory.user",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	initial: () => ({ profile: "" }),
+	checkpointWhen: () => false,
+});
+
+/** Who a conversation belongs to, for an agent with several users; see `Memory.useUsers()`. */
+export interface MemoryUsers {
+	/** The user of a conversation other than the first owner's, or `undefined`. */
+	otherUser(conversationId: unknown): string | undefined;
+}
+
 const PROFILE_MAX = 4000;
 const LOG_ENTRY_MAX = 1000;
 const LOG_DAY_SHOWN = 4000;
@@ -105,6 +122,7 @@ export class Memory {
 	private resolveReady!: () => void;
 	private index?: DatabaseSync;
 	private skills = new Map<string, Skill>();
+	private users?: MemoryUsers;
 
 	constructor(options: MemoryOptions = {}) {
 		this.options = options;
@@ -121,7 +139,10 @@ export class Memory {
 			sections: [
 				section("memory", async (input, context) => {
 					const core = (await input.read.snapshot(CoreDoc, context)) ?? { profile: "", logs: {}, scratch: {} };
-					return renderMemory(core, logDays, this.options.timezone, Date.now());
+					const user = this.users?.otherUser(input.conversationId);
+					if (user === undefined) return renderMemory(core, logDays, this.options.timezone, Date.now());
+					const own = (await input.read.snapshot(UserProfileDoc, input.conversationId, context))?.profile ?? "";
+					return renderMemory(core, logDays, this.options.timezone, Date.now(), { name: user, profile: own });
 				}),
 				section("skills", () => {
 					if (this.skills.size === 0) return undefined;
@@ -141,10 +162,12 @@ export class Memory {
 					execute: async ({ text: profile }, api, context) => {
 						if (profile.length > PROFILE_MAX)
 							return failed(`The profile is longer than ${PROFILE_MAX} characters.`);
+						const user = this.users?.otherUser(api.conversationId);
 						await api.commit(async (tx) => {
-							(await tx.doc(CoreDoc)).profile = profile.trim();
+							if (user === undefined) (await tx.doc(CoreDoc)).profile = profile.trim();
+							else (await tx.doc(UserProfileDoc, api.conversationId)).profile = profile.trim();
 						}, context);
-						return text("Profile saved.");
+						return text(user === undefined ? "Profile saved." : `Profile of ${user} saved.`);
 					},
 				}),
 				defineTool({
@@ -359,6 +382,20 @@ export class Memory {
 		this.resolveReady();
 	}
 
+	/**
+	 * Give each user other than the first owner a profile of their own: in their conversation the prompt shows the
+	 * owner's core profile and theirs, and `memory_profile` writes theirs. Call before the host opens.
+	 */
+	useUsers(users: MemoryUsers): void {
+		this.users = users;
+	}
+
+	/** A user's own profile, read from their conversation. */
+	async userProfile(conversationId: unknown, context: Context = BACKGROUND_CONTEXT): Promise<string> {
+		const host = this.requireHost();
+		return (await host.harness.snapshot(UserProfileDoc, conversationId as never, context))?.profile ?? "";
+	}
+
 	/** The profile, logs and scratchpad, as stored. */
 	async core(context: Context = BACKGROUND_CONTEXT): Promise<Core> {
 		const core = await this.requireHost().harness.snapshot(CoreDoc, context);
@@ -471,13 +508,25 @@ export function renderMemory(
 	logDays: number,
 	timezone: string | undefined,
 	now: number,
+	/** In the conversation of a user other than the owner: who they are and what the agent knows about them. */
+	user?: { readonly name: string; readonly profile: string },
 ): string | undefined {
 	const parts: string[] = [];
-	parts.push(
-		core.profile === ""
-			? "Core profile: (empty). Save what you learn about the owner and your role with memory_profile."
-			: `Core profile:\n${core.profile}`,
-	);
+	if (user === undefined) {
+		parts.push(
+			core.profile === ""
+				? "Core profile: (empty). Save what you learn about the owner and your role with memory_profile."
+				: `Core profile:\n${core.profile}`,
+		);
+	} else {
+		parts.push(
+			`You are talking with ${user.name}, not the owner. The owner's core profile, which you cannot change here:\n` +
+				(core.profile === "" ? "(empty)" : core.profile),
+			user.profile === ""
+				? `Profile of ${user.name}: (empty). Save what you learn about them with memory_profile.`
+				: `Profile of ${user.name}:\n${user.profile}`,
+		);
+	}
 	const days = Object.keys(core.logs)
 		.sort()
 		.filter((date) => date > dateIn(now - logDays * DAY_MS, timezone))

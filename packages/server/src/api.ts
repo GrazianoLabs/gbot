@@ -13,17 +13,24 @@ import { type GymEndpoint, GymError } from "./gym.ts";
 import type { Helpers } from "./helpers.ts";
 import type { Memory } from "./memory.ts";
 import { exportAgentRollouts, rolloutLines } from "./rollouts.ts";
-import type { Router, RouterEvent } from "./router.ts";
+import type { MessageRouter, RouterEvent } from "./router.ts";
 import type { RoutineSpec, Routines } from "./routines.ts";
 import type { SendEmail } from "./send-email.ts";
 import type { TelemetryContext } from "./telemetry.ts";
 import type { Usage } from "./usage.ts";
+import type { User, UserConversations } from "./users.ts";
 import type { HostPort } from "./view.ts";
 
 /** One agent the API serves. */
 export interface ApiAgent {
 	readonly host: AgentHost;
-	readonly router: Router;
+	readonly router: MessageRouter;
+	/**
+	 * The agent's users, when the config has `users`: each user's `token` is let in too. An owner's token reaches every
+	 * route of their agent; a member's or a guest's only messages, `/events` and `/transcript`, for their own
+	 * conversation.
+	 */
+	readonly users?: UserConversations;
 	/** Serves its `/routines` when given. */
 	readonly routines?: Routines;
 	/** Serves its `/approvals` when given. */
@@ -51,7 +58,7 @@ export interface ApiServerOptions {
 	 */
 	readonly agents?: readonly ApiAgent[];
 	readonly host?: AgentHost;
-	readonly router?: Router;
+	readonly router?: MessageRouter;
 	/**
 	 * Routes that check their own credentials instead of the bearer token, such as a channel's webhook. Each gets
 	 * the requests whose path is its `path` or starts with `<path>/`.
@@ -96,8 +103,8 @@ export interface TranscriptItem {
 const MAX_BODY = 1024 * 1024;
 
 /**
- * Serve the agent's API. Every route except `GET /v1/health` needs `Authorization: Bearer <token>`; the WebSocket at
- * `/v1/events` also takes the token as `?token=`, since browsers cannot set its headers.
+ * Serve the agent's API. Every route except `GET /v1/health` needs `Authorization: Bearer <token>`, the server's token
+ * or a user's; the WebSocket at `/v1/events` also takes the token as `?token=`, since browsers cannot set its headers.
  */
 export async function startApiServer(options: ApiServerOptions): Promise<ApiServer> {
 	const token = options.token ?? randomBytes(16).toString("base64url");
@@ -169,7 +176,10 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			(candidate) => url.pathname === candidate.path || url.pathname.startsWith(`${candidate.path}/`),
 		);
 		if (webhook !== undefined) return webhook.handle(request, response);
-		if (!sameToken(bearer(request), token)) return json(response, 401, { error: "missing or wrong bearer token" });
+		const given = bearer(request);
+		const user = sameToken(given, token) ? undefined : userOf(given, url.pathname);
+		if (user === null) return json(response, 401, { error: "missing or wrong bearer token" });
+		if (user !== undefined) return handleUser(request, response, url, user);
 		if (request.method === "GET" && url.pathname === "/v1/agents") return json(response, 200, { agents: names });
 		if (options.metrics !== undefined && request.method === "GET" && url.pathname === "/metrics") {
 			response.writeHead(200, { "content-type": "text/plain; version=0.0.4", "cache-control": "no-store" });
@@ -178,9 +188,55 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		}
 		const routed = route(url.pathname);
 		if ("error" in routed) return json(response, 404, { error: routed.error });
-		const { host, router, routines, approvals, sendEmail, memory, compaction, helpers, usage, feedback, gym } =
-			routed.agent;
-		const path = routed.path;
+		return handleAgent(request, response, url, routed.agent, routed.path);
+	}
+
+	/**
+	 * Who a token other than the server's belongs to: a user of the agent the path is for, or `null` for nobody. Only an
+	 * agent's own routes take a user's token.
+	 */
+	function userOf(
+		given: string | null | undefined,
+		pathname: string,
+	): { agent: ApiAgent; path: string; user: User } | null {
+		if (typeof given !== "string" || given === "") return null;
+		const routed = route(pathname);
+		if ("error" in routed) return null;
+		const user = routed.agent.users?.users.byToken(given);
+		return user === undefined ? null : { ...routed, user };
+	}
+
+	/** A request with a user's token: an owner's reaches the agent's routes, with messages going to their conversation. */
+	async function handleUser(
+		request: IncomingMessage,
+		response: ServerResponse,
+		url: URL,
+		caller: { agent: ApiAgent; path: string; user: User },
+	): Promise<void> {
+		const { agent, path, user } = caller;
+		const own =
+			path === "/v1/messages" ||
+			path.startsWith("/v1/messages/") ||
+			path === "/v1/transcript" ||
+			// The requests they may decide, as an approver.
+			path === "/v1/approvals" ||
+			path.startsWith("/v1/approvals/");
+		if (!own && user.role !== "owner") {
+			return json(response, 403, { error: `${user.name} (${user.role}) may only send messages and read their own` });
+		}
+		return handleAgent(request, response, url, agent, path, user);
+	}
+
+	async function handleAgent(
+		request: IncomingMessage,
+		response: ServerResponse,
+		url: URL,
+		agent: ApiAgent,
+		path: string,
+		user?: User,
+	): Promise<void> {
+		const { host, router, routines, approvals, sendEmail, memory, compaction, helpers, usage, feedback, gym } = agent;
+		const users = agent.users;
 
 		if (request.method === "POST" && path === "/v1/messages") {
 			let body: { text?: unknown; id?: unknown; wait?: unknown };
@@ -195,7 +251,12 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			if (body.id !== undefined && (typeof body.id !== "string" || body.id === "")) {
 				return json(response, 400, { error: "`id` must be a non-empty string" });
 			}
-			const id = router.accept({ channel: "http", id: body.id, text: body.text });
+			const id = router.accept({
+				channel: "http",
+				id: body.id,
+				text: body.text,
+				...(user === undefined ? {} : { user: user.name }),
+			});
 			if (body.wait === true || url.searchParams.get("wait") === "true") {
 				return json(response, 200, await router.wait(id));
 			}
@@ -205,6 +266,10 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		const message = /^\/v1\/messages\/([^/]+)$/.exec(path);
 		if (request.method === "GET" && message !== null) {
 			const id = decodeURIComponent(message[1] ?? "");
+			// A user sees only their own messages.
+			if (user !== undefined && router.userOf?.(id) !== user.name) {
+				return json(response, 404, { error: `no message ${id}` });
+			}
 			const status = url.searchParams.get("wait") === "true" ? await router.wait(id) : router.status(id);
 			return status === undefined ? json(response, 404, { error: `no message ${id}` }) : json(response, 200, status);
 		}
@@ -234,11 +299,20 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		}
 
 		if (approvals !== undefined && request.method === "GET" && path === "/v1/approvals") {
-			return json(response, 200, { approvals: await approvals.list() });
+			const all = await approvals.list();
+			return json(response, 200, {
+				approvals: user === undefined ? all : all.filter((found) => approvals.mayDecide(found, user)),
+			});
 		}
 		const approval = /^\/v1\/approvals\/([^/]+)$/.exec(path);
 		if (approvals !== undefined && approval !== null) {
 			const code = decodeURIComponent(approval[1] ?? "");
+			if (user !== undefined && user.role !== "owner") {
+				const found = await approvals.get(code);
+				if (found === undefined || !approvals.mayDecide(found, user)) {
+					return json(response, 404, { error: `no request ${code}` });
+				}
+			}
 			if (request.method === "GET") {
 				const found = await approvals.get(code);
 				return found === undefined
@@ -347,8 +421,13 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			if (since === null || until === null) {
 				return json(response, 400, { error: "`since` and `until` must be dates or ISO times" });
 			}
+			const only = url.searchParams.get("user") ?? undefined;
+			const excluded = url.searchParams.getAll("exclude_user").flatMap((value) => value.split(","));
 			const result = await exportAgentRollouts(host.harness, host.root, {
 				agent: host.agent.name,
+				...(users === undefined ? {} : { users: users.list }),
+				...(only === undefined ? {} : { user: only }),
+				...(excluded.length === 0 ? {} : { excludeUsers: excluded }),
 				since,
 				until,
 				dropEmailBodies: url.searchParams.get("email_bodies") === "drop",
@@ -425,7 +504,8 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			return json(response, 200, await usage.report(days));
 		}
 		if (request.method === "GET" && path === "/v1/transcript") {
-			return json(response, 200, { items: await transcript(host) });
+			const conversation = user === undefined || users === undefined ? host.root : users.conversation(user.name);
+			return json(response, 200, { items: await conversationTranscript(conversation) });
 		}
 
 		json(response, 404, { error: `no route ${request.method} ${path}` });
@@ -433,7 +513,9 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 
 	server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
 		const url = new URL(request.url ?? "/", "http://gbot");
-		if (!sameToken(bearer(request) ?? url.searchParams.get("token"), token)) {
+		const given = bearer(request) ?? url.searchParams.get("token");
+		const user = sameToken(given, token) ? undefined : userOf(given, url.pathname);
+		if (user === null) {
 			socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
 			return;
 		}
@@ -443,10 +525,11 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			return;
 		}
 		const agent = routed.agent;
-		sockets.handleUpgrade(request, socket, head, (ws) => client(ws, agent));
+		sockets.handleUpgrade(request, socket, head, (ws) => client(ws, agent, user?.user));
 	});
 
-	function client(ws: WebSocket, { host, router, approvals }: ApiAgent): void {
+	/** One WebSocket client. A user's hears only what is for them, and only an owner hears approval requests. */
+	function client(ws: WebSocket, { host, router, approvals }: ApiAgent, user?: User): void {
 		const send = (
 			event:
 				| RouterEvent
@@ -456,8 +539,12 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		) => {
 			if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(event));
 		};
-		const stop = router.subscribe(send);
-		const stopApprovals = approvals?.subscribe((request) => send({ type: "approval", request }));
+		const stop = router.subscribe((event) => {
+			if (user === undefined || event.user === user.name) send(event);
+		});
+		const stopApprovals = approvals?.subscribe((request) => {
+			if (user === undefined || approvals.mayDecide(request, user)) send({ type: "approval", request });
+		});
 		ws.on("close", () => {
 			stop();
 			stopApprovals?.();
@@ -476,6 +563,7 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 				channel: "ws",
 				id: typeof message.id === "string" ? message.id : undefined,
 				text: message.text,
+				...(user === undefined ? {} : { user: user.name }),
 			});
 		});
 		send({ type: "ready", agent: host.agent.name });

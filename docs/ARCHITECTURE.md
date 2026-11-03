@@ -222,7 +222,12 @@ log probabilities are not available from Anthropic's API and are left out.
    under `providers`, other pi-ai providers on request, and a start-up check of every agent's model and key. M8 (b):
    a `models` map for helpers, compaction, auto-review and the feedback judge, each falling back to the agent's model
    when Claude has no key; computer use refused at start on a model that cannot read images. M8 (c): `gbot export --dpo`, `--from <rollouts.jsonl>`,
-   Claude-written turns left out of SFT and DPO exports unless `--include-model`.)*
+   Claude-written turns left out of SFT and DPO exports unless `--include-model`. M8 (d)+(e), in one PR: `users` with
+   roles (owner, member, guest) and per-role and per-user tool policies; each user in a conversation of their own (the
+   first owner keeps the root, where routines run), the conversation IDs kept in a session doc; a `beforeTool` hook
+   refuses what a user may not call, helpers included; channels and the API route by user, with per-user API tokens;
+   rollouts carry `gbot.user` (`--user`, `--exclude-user`); a private profile per user; per-user budgets; approvers
+   per tool; Telegram group mentions as background work, off unless `telegram.groups`.)*
 
 Every milestone updates the Programmer's Manual and the examples.
 

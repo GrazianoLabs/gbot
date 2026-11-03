@@ -180,11 +180,15 @@ export class Helpers {
 					// After each response of a helper, stop it if this message has used up its token budget.
 					afterResponse: async (_message, api) => {
 						const host = this.host;
-						if (host === undefined || api.conversationId === host.root.id) return;
-						const state = await api.snapshot(HelpersDoc, host.root.id, BACKGROUND_CONTEXT);
-						const entry = Object.entries(state?.helpers ?? {}).find(
-							([, helper]) => helper.conversationId === api.conversationId,
-						);
+						if (host === undefined || host.isMain(api.conversationId)) return;
+						let entry: [string, HelperRecord] | undefined;
+						for (const main of host.mainConversations) {
+							const state = await api.snapshot(HelpersDoc, main.id, BACKGROUND_CONTEXT);
+							entry = Object.entries(state?.helpers ?? {}).find(
+								([, helper]) => helper.conversationId === api.conversationId,
+							);
+							if (entry !== undefined) break;
+						}
 						if (entry === undefined) return;
 						const [name, helper] = entry;
 						const used =
@@ -226,9 +230,8 @@ export class Helpers {
 	/** The agent's helpers, oldest first. */
 	async list(context: Context = BACKGROUND_CONTEXT): Promise<HelperInfo[]> {
 		const host = this.requireHost();
-		const state = await host.harness.snapshot(HelpersDoc, host.root.id, context);
 		const result: HelperInfo[] = [];
-		for (const [name, helper] of Object.entries(state?.helpers ?? {})) {
+		for (const [name, helper] of await this.records(host, context)) {
 			const live = await host.harness.snapshot(LiveDoc, helper.conversationId, context);
 			const usage = await host.harness.snapshot(UsageDoc, helper.conversationId, context);
 			result.push({
@@ -248,15 +251,24 @@ export class Helpers {
 	/** One helper's conversation, to read its transcript, or `undefined`. */
 	async conversation(name: string, context: Context = BACKGROUND_CONTEXT) {
 		const host = this.requireHost();
-		const state = await host.harness.snapshot(HelpersDoc, host.root.id, context);
-		const helper = state?.helpers[name];
+		const helper = (await this.records(host, context)).find(([other]) => other === name)?.[1];
 		return helper === undefined ? undefined : await host.harness.conversation(helper.conversationId, context);
 	}
 
 	/** When each message to helper `name` was sent, for linking its turns to the agent's. */
 	async sent(name: string, context: Context = BACKGROUND_CONTEXT): Promise<readonly string[]> {
 		const host = this.requireHost();
-		return (await host.harness.snapshot(HelpersDoc, host.root.id, context))?.helpers[name]?.sent ?? [];
+		return (await this.records(host, context)).find(([other]) => other === name)?.[1].sent ?? [];
+	}
+
+	/** The helpers of every conversation people talk in: the root's first, then each user's. */
+	private async records(host: AgentHost, context: Context): Promise<[string, HelperRecord][]> {
+		const result: [string, HelperRecord][] = [];
+		for (const main of host.mainConversations) {
+			const state = await host.harness.snapshot(HelpersDoc, main.id, context);
+			result.push(...Object.entries(state?.helpers ?? {}));
+		}
+		return result;
 	}
 
 	private requireHost(): AgentHost {
@@ -371,7 +383,7 @@ export class Helpers {
 			execute: async (args, api, context) => {
 				const reply = (text: string, isError = false) => ({ output: [{ type: "text" as const, text }], isError });
 				const host = this.requireHost();
-				if (api.conversationId !== host.root.id) return reply("Helpers cannot start or message helpers.", true);
+				if (!host.isMain(api.conversationId)) return reply("Helpers cannot start or message helpers.", true);
 				const done = await api.memo<string>("gbot.helper.done", context);
 				if (done !== undefined) return reply(done);
 				const finish = async (text: string, isError = false) => {

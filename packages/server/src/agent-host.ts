@@ -3,6 +3,7 @@ import type { Models } from "@earendil-works/pi-ai/models";
 import {
 	AssistantEntry,
 	type Conversation,
+	type ConversationId,
 	createRegistry,
 	type EntryId,
 	type Extension,
@@ -71,11 +72,34 @@ export class AgentHost {
 	readonly agent: AgentDefinition;
 	readonly harness: Harness;
 	readonly root: Conversation;
+	/** The conversations people talk to the agent in: the root, and each user's own. */
+	private readonly mains = new Map<ConversationId, Conversation>();
 
 	private constructor(agent: AgentDefinition, harness: Harness, root: Conversation) {
 		this.agent = agent;
 		this.harness = harness;
 		this.root = root;
+		this.mains.set(root.id, root);
+	}
+
+	/** Count a conversation as one of the agent's own, such as a user's: not a helper's. */
+	addMain(conversation: Conversation): void {
+		this.mains.set(conversation.id, conversation);
+	}
+
+	/** Whether people talk to the agent in this conversation: the root or a user's, not a helper's. */
+	isMain(id: unknown): boolean {
+		return this.mains.has(id as ConversationId);
+	}
+
+	/** The root and each user's conversation, the root first. */
+	get mainConversations(): readonly Conversation[] {
+		return [...this.mains.values()];
+	}
+
+	/** One of the agent's own conversations by ID, or `undefined` for a helper's or an unknown one. */
+	main(id: unknown): Conversation | undefined {
+		return this.mains.get(id as ConversationId);
 	}
 
 	static async open(options: AgentHostOptions, context: Context = BACKGROUND_CONTEXT): Promise<AgentHost> {
@@ -134,10 +158,21 @@ export class AgentHost {
 	}
 
 	/** Wait for an input admitted earlier, including one admitted by a process that has since died. */
-	async waitForSubmission(id: SubmissionId, context: Context = BACKGROUND_CONTEXT): Promise<AskResult> {
+	async waitForSubmission(
+		id: SubmissionId,
+		context: Context = BACKGROUND_CONTEXT,
+		/** The conversation it was submitted to. Default: the one the submission names. */
+		conversation?: Conversation,
+	): Promise<AskResult> {
 		const submission = await this.harness.submission(id, context);
 		if (submission === undefined) return { status: "unanswered", reason: "not_found" };
-		return this.result(await submission.wait(context), context);
+		const settled = await submission.wait(context);
+		const target =
+			conversation ??
+			this.main(settled.conversationId) ??
+			(await this.harness.conversation(settled.conversationId, context)) ??
+			this.root;
+		return this.result(settled, context, target);
 	}
 
 	/**
@@ -164,13 +199,14 @@ export class AgentHost {
 	private async result(
 		settled: Awaited<ReturnType<Awaited<ReturnType<Conversation["submit"]>>["wait"]>>,
 		context: Context,
+		conversation: Conversation = this.root,
 	): Promise<AskResult> {
 		if (settled.status !== "done" || settled.type !== "input") {
 			const reason = "reason" in settled && settled.reason ? settled.reason : "unknown";
 			const detail = describe("detail" in settled ? settled.detail : undefined);
 			return { status: "unanswered", reason, ...(detail === undefined ? {} : { detail }) };
 		}
-		const answer = await this.root.commit((tx) => tx.entry(AssistantEntry, settled.answer), context);
+		const answer = await conversation.commit((tx) => tx.entry(AssistantEntry, settled.answer), context);
 		return { status: "done", text: assistantText(answer?.model), answerId: settled.answer };
 	}
 }

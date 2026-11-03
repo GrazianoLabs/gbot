@@ -247,9 +247,10 @@ export class Compaction {
 		context: Context,
 	): Promise<string | undefined> {
 		const host = this.host;
-		if (host === undefined || conversationId !== host.root.id) return undefined;
+		const conversation = host?.main(conversationId);
+		if (host === undefined || conversation === undefined) return undefined;
 		const ref = this.options.model === undefined ? DEFAULT_SUMMARY_MODEL : this.options.model;
-		const view = await host.root.context(context);
+		const view = await conversation.context(context);
 		const carried = carriedTurns(view, compaction.firstKept, this.options.keepTurns ?? 10);
 		const own = host.agent.model;
 		const candidates = [...(ref === null ? [] : [ref]), own].filter(

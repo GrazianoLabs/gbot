@@ -6,13 +6,17 @@ import { type Approvals, approvalAnswer } from "./approvals.ts";
 import type { Delivery } from "./delivery.ts";
 import { sameSecret } from "./email.ts";
 import type { Feedback } from "./feedback.ts";
-import type { MessageStatus, Outbox, Router, RouterEvent } from "./router.ts";
+import type { MessageRouter, MessageStatus, Outbox, RouterEvent } from "./router.ts";
+import type { UserConversations } from "./users.ts";
 
 export interface TelegramSettings {
 	/** The bot's token from @BotFather. Default: `TELEGRAM_BOT_TOKEN`. */
 	readonly botToken?: string;
-	/** Telegram user IDs of the owner. Messages from anyone else are dropped. */
-	readonly owners: readonly number[];
+	/**
+	 * Telegram user IDs of the owner. Messages from anyone else are dropped. With the config's `users`, leave it out:
+	 * every user's `telegram` IDs are taken, and owners' IDs answer approvals.
+	 */
+	readonly owners?: readonly number[];
 	/**
 	 * The secret Telegram sends in `X-Telegram-Bot-Api-Secret-Token` with each update: 16 to 256 letters, digits, `-`
 	 * or `_`. Default: `GBOT_TELEGRAM_SECRET`. Without one the bot sends messages but takes none in.
@@ -23,8 +27,16 @@ export interface TelegramSettings {
 	 * with Telegram (`setWebhook`, with the secret) at each start. Leave it out to register the webhook yourself.
 	 */
 	readonly webhookUrl?: string;
-	/** Also send `send_to_user` messages to the first owner. Default true. */
+	/** Also send `send_to_user` messages to the user of the conversation that sent them (the first owner). Default true. */
 	readonly notify?: boolean;
+	/**
+	 * Take messages in group chats the bot was added to: a user's message that mentions the bot (`@<bot>`) or replies
+	 * to it becomes a background message from that user, which the agent answers with `send_to_user` if at all.
+	 * Default false: group messages are dropped.
+	 */
+	readonly groups?: boolean;
+	/** The bot's username, without `@`, for mentions in groups. Default: asked of Telegram (`getMe`) at start. */
+	readonly botUsername?: string;
 }
 
 /** The part of a Telegram `Update` gbot reads. */
@@ -33,9 +45,11 @@ export interface TelegramUpdate {
 	readonly message?: {
 		readonly message_id: number;
 		readonly from?: { readonly id: number; readonly is_bot?: boolean };
-		readonly chat: { readonly id: number; readonly type: string };
+		readonly chat: { readonly id: number; readonly type: string; readonly title?: string };
 		readonly text?: string;
 		readonly caption?: string;
+		/** The message this one replies to. */
+		readonly reply_to_message?: { readonly from?: { readonly id: number } };
 	};
 	/** A tap on a button: of an approval request, or a thumbs up or down under an answer. */
 	readonly callback_query?: {
@@ -51,7 +65,9 @@ export interface TelegramUpdate {
 }
 
 export interface TelegramChannelOptions extends TelegramSettings {
-	readonly router: Router;
+	readonly router: MessageRouter;
+	/** The agent's users: who each Telegram ID is, and whose conversation a `send_to_user` came from. */
+	readonly users?: UserConversations;
 	readonly outbox?: Outbox;
 	/** Send answers and notifications as durable deliveries: retried after a failure, and sent after a restart. */
 	readonly delivery?: Delivery;
@@ -87,6 +103,11 @@ export class TelegramChannel {
 	readonly webhook: Webhook | undefined;
 	private readonly options: TelegramChannelOptions;
 	private readonly owners: Set<number>;
+	private readonly firstOwner: number | undefined;
+	/** The bot's username, for mentions in groups. */
+	private username: string | undefined;
+	/** With `users`: each user's Telegram IDs, to their name. */
+	private readonly members = new Map<number, string>();
 	/** The bot's ID, the public part of its token before the colon. */
 	readonly botId: string;
 	private readonly token: string;
@@ -106,10 +127,21 @@ export class TelegramChannel {
 		if (!/^\d+:[\w-]+$/.test(token)) throw new Error("telegram: the bot token does not look like <id>:<secret>");
 		this.token = token;
 		this.botId = token.slice(0, token.indexOf(":"));
-		if (options.owners.length === 0 || !options.owners.every((owner) => Number.isSafeInteger(owner))) {
+		const owners =
+			options.users === undefined
+				? (options.owners ?? [])
+				: options.users.users.owners.flatMap((user) => user.telegram);
+		if (
+			options.users === undefined &&
+			(owners.length === 0 || !owners.every((owner) => Number.isSafeInteger(owner)))
+		) {
 			throw new Error("telegram.owners: list the owner's Telegram user IDs, as numbers");
 		}
-		this.owners = new Set(options.owners);
+		this.owners = new Set(owners);
+		this.firstOwner = owners[0];
+		this.username = options.botUsername?.replace(/^@/, "");
+		for (const user of options.users?.users.list ?? [])
+			for (const id of user.telegram) this.members.set(id, user.name);
 		const secret = options.webhookSecret ?? (process.env.GBOT_TELEGRAM_SECRET || undefined);
 		if (secret !== undefined && !/^[\w-]{16,256}$/.test(secret)) {
 			throw new Error("the Telegram webhook secret must be 16 to 256 letters, digits, - or _");
@@ -144,11 +176,23 @@ export class TelegramChannel {
 				typeof target.feedback === "string" ? target.feedback : undefined,
 			),
 		);
-		options.approvals?.notifyOn("telegram", { chatId: options.owners[0] as number, replyTo: null });
+		if (this.firstOwner !== undefined) {
+			options.approvals?.notifyOn("telegram", { chatId: this.firstOwner, replyTo: null });
+		}
+		// Approvers who are not owners hear about the requests they may decide.
+		for (const user of options.users?.users.list ?? []) {
+			const chat = user.telegram[0];
+			if (user.role !== "owner" && chat !== undefined) {
+				options.approvals?.notifyUserOn(user.name, "telegram", { chatId: chat, replyTo: null });
+			}
+		}
 		if (options.outbox !== undefined && (options.notify ?? true)) {
-			const first = options.owners[0] as number;
 			this.unsubscribe.push(
-				options.outbox.subscribe((text) => {
+				options.outbox.subscribe((text, conversationId) => {
+					// To the user whose conversation sent it, or the first owner for any other conversation.
+					const user = options.users?.userOf(conversationId);
+					const first = user === undefined ? this.firstOwner : user.telegram[0];
+					if (first === undefined) return;
 					if (options.delivery === undefined) this.track(this.send(first, text));
 					else {
 						const target = { chatId: first, replyTo: null };
@@ -159,8 +203,62 @@ export class TelegramChannel {
 		}
 	}
 
-	/** Register `webhookUrl` with Telegram, when it is set. `gbot serve` calls this at start. */
+	/** Whether a Telegram user may talk to the agent: an owner, or with `users`, any user. */
+	private knows(id: number): boolean {
+		return this.options.users === undefined ? this.owners.has(id) : this.members.has(id);
+	}
+
+	/** A user's message in a group chat: taken, with `groups`, when it mentions or answers the bot. */
+	private group(update: TelegramUpdate, sender: number): { id: string } | { dropped: string } {
+		const message = update.message as NonNullable<TelegramUpdate["message"]>;
+		if (this.options.groups !== true) return { dropped: `a message in a ${message.chat.type} chat` };
+		const raw = (message.text ?? message.caption ?? "").trim();
+		const mention =
+			this.username === undefined ? undefined : new RegExp(`@${this.username.replace(/\W/g, "")}\\b`, "i");
+		const mentioned = mention?.test(raw) === true;
+		const answered = String(message.reply_to_message?.from?.id ?? "") === this.botId;
+		if (!mentioned && !answered) return { dropped: "a group message that does not mention the bot" };
+		const text = (mention === undefined ? raw : raw.replace(mention, "")).trim();
+		if (text === "") return { dropped: "the message has no text" };
+		const user = this.members.get(sender);
+		const where =
+			message.chat.title === undefined ? "a Telegram group" : `the Telegram group "${message.chat.title}"`;
+		return {
+			id: this.options.router.accept({
+				channel: "telegram",
+				id: String(update.update_id),
+				text: `${user ?? "The owner"} wrote in ${where}:\n\n${text}`,
+				priority: "background",
+				...(user === undefined ? {} : { user }),
+			}),
+		};
+	}
+
+	/** Whether a Telegram user may decide an approval request: an owner, or an approver the config names for its tool. */
+	private async mayDecide(id: number, code: string): Promise<boolean> {
+		if (this.owners.has(id)) return true;
+		const { users, approvals } = this.options;
+		const user = users?.users.byTelegram(id);
+		if (user === undefined || approvals === undefined) return false;
+		const request = await approvals.get(code);
+		return request !== undefined && approvals.mayDecide(request, user);
+	}
+
+	/**
+	 * Register `webhookUrl` with Telegram, when it is set, and with `groups`, learn the bot's username. `gbot serve`
+	 * calls this at start.
+	 */
 	async register(): Promise<void> {
+		if (this.options.groups === true && this.username === undefined) {
+			try {
+				const me = (await this.call("getMe", {})) as { username?: string } | undefined;
+				if (typeof me?.username === "string") this.username = me.username;
+			} catch (error) {
+				this.options.onLog?.(
+					`telegram: getMe failed, so group mentions are not recognized: ${(error as Error).message}`,
+				);
+			}
+		}
 		if (this.options.webhookUrl === undefined) return;
 		await this.call("setWebhook", {
 			url: this.options.webhookUrl,
@@ -174,8 +272,11 @@ export class TelegramChannel {
 		const message = update.message;
 		if (message === undefined) return { dropped: "not a new message" };
 		const sender = message.from?.id;
-		if (sender === undefined || !this.owners.has(sender)) return { dropped: `user ${sender ?? "?"} is not an owner` };
-		if (message.chat.type !== "private") return { dropped: `a message in a ${message.chat.type} chat` };
+		if (sender === undefined || !this.knows(sender))
+			return {
+				dropped: `user ${sender ?? "?"} is not ${this.options.users === undefined ? "an owner" : "a user of this agent"}`,
+			};
+		if (message.chat.type !== "private") return this.group(update, sender);
 		const text = (message.text ?? message.caption ?? "").trim();
 		if (text === "") return { dropped: "the message has no text" };
 		const id = this.options.router.accept({
@@ -183,6 +284,7 @@ export class TelegramChannel {
 			id: String(update.update_id),
 			text,
 			priority: "owner",
+			...(this.members.has(sender) ? { user: this.members.get(sender) } : {}),
 		});
 		this.chats.set(id, { chatId: message.chat.id, messageId: message.message_id });
 		if (this.chats.size > CHATS_KEPT) this.chats.delete(this.chats.keys().next().value as string);
@@ -239,7 +341,7 @@ export class TelegramChannel {
 		const feedback = this.options.feedback;
 		const match = /^gbot:fb:([01]):(.+)$/.exec(query?.data ?? "");
 		if (query === undefined || match === null) return undefined;
-		if (!this.owners.has(query.from.id) || feedback === undefined) {
+		if (!this.knows(query.from.id) || feedback === undefined) {
 			await this.call("answerCallbackQuery", { callback_query_id: query.id, text: "Not taken." });
 			return `a rating from user ${query.from.id} was not taken`;
 		}
@@ -277,11 +379,11 @@ export class TelegramChannel {
 		if (query !== undefined) {
 			const match = /^gbot:(approve|deny):([A-Z0-9]{4})$/.exec(query.data ?? "");
 			if (match === null) return undefined;
-			if (!this.owners.has(query.from.id)) {
-				await this.call("answerCallbackQuery", { callback_query_id: query.id, text: "Only the owner can answer." });
-				return `user ${query.from.id} is not an owner`;
-			}
 			const code = match[2] as string;
+			if (!(await this.mayDecide(query.from.id, code))) {
+				await this.call("answerCallbackQuery", { callback_query_id: query.id, text: "Only the owner can answer." });
+				return `user ${query.from.id} may not decide ${code}`;
+			}
 			const result = await approvals.decide(code, match[1] as "approve" | "deny", "telegram");
 			const shown = result.ok ? (result.request.status === "approved" ? "Approved" : "Denied") : result.reason;
 			await this.call("answerCallbackQuery", { callback_query_id: query.id, text: shown });
@@ -299,9 +401,9 @@ export class TelegramChannel {
 		}
 		const message = update.message;
 		const sender = message?.from?.id;
-		if (message === undefined || sender === undefined || !this.owners.has(sender)) return undefined;
+		if (message === undefined || sender === undefined || !this.knows(sender)) return undefined;
 		const answer = approvalAnswer(message.text ?? "");
-		if (answer === undefined) return undefined;
+		if (answer === undefined || !(await this.mayDecide(sender, answer.code))) return undefined;
 		const result = await approvals.decide(answer.code, answer.decision, "telegram");
 		// A word that only looks like an answer, such as "no idea", is an ordinary message.
 		if (!result.ok && result.request === undefined) return undefined;
@@ -354,7 +456,7 @@ export class TelegramChannel {
 		await Promise.allSettled([...this.sends]);
 	}
 
-	private async call(method: string, body: Record<string, unknown>): Promise<void> {
+	private async call(method: string, body: Record<string, unknown>): Promise<unknown> {
 		// The token is in the URL: never put the URL in an error.
 		const response = await (this.options.fetch ?? fetch)(
 			`${this.options.apiBase ?? "https://api.telegram.org"}/bot${this.token}/${method}`,
@@ -364,6 +466,8 @@ export class TelegramChannel {
 			const answer = (await response.text()).slice(0, 500).replaceAll(this.token, "<token>");
 			throw new Error(`Telegram ${method} answered ${response.status}: ${answer}`);
 		}
+		const answer = (await response.json().catch(() => undefined)) as { result?: unknown } | undefined;
+		return answer?.result;
 	}
 
 	private onEvent(event: RouterEvent): void {
