@@ -322,7 +322,7 @@ describe.runIf(process.env.GBOT_FC_TEST === "1" && jailerSetUp)("firecrackerComp
 		console.log(`[measure] jailed cold boot ready in ${Date.now() - started} ms`);
 		expect(await sh(env, "id -u")).toBe("0\n");
 		expect((await env.writeFile("kept.txt", "on the jailed VM's disk", BACKGROUND_CONTEXT)).ok).toBe(true);
-		expect(log.join("")).toContain(`booting (2 vCPUs, ${memMib} MiB, jailed)`);
+		expect(log.join("")).toContain(`booting (2 vCPUs, ${memMib} MiB, jailed,`);
 
 		const pid = (await readFile(join(stateDir, "firecracker.pid"), "utf8")).trim();
 		const status = await readFile(`/proc/${pid}/status`, "utf8");
