@@ -47,7 +47,8 @@ import {
 } from "./config.ts";
 import { Delivery } from "./delivery.ts";
 import { address } from "./email.ts";
-import { exportRollouts, rolloutLines } from "./rollouts.ts";
+import { Helpers } from "./helpers.ts";
+import { exportAgentRollouts, rolloutLines } from "./rollouts.ts";
 import { Outbox } from "./router.ts";
 import { Routines } from "./routines.ts";
 import { SendEmail } from "./send-email.ts";
@@ -193,6 +194,11 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 	const delivery = new Delivery();
 	const memory = configuredMemory(config, entry, approvals);
 	const compaction = configuredCompaction(config, entry);
+	const outbox = new Outbox();
+	const helpers =
+		entry.helpers === false
+			? undefined
+			: new Helpers({ ...entry.helpers, agent: agent.name, exclude: [outbox.extension, routines.extension] });
 	const owner = entry.email?.owners[0];
 	const sendEmail =
 		entry.email?.send === undefined || owner === undefined
@@ -206,12 +212,13 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 		settings: { compaction: compaction?.settings(agent.model, chosen.models) ?? { enabled: false } },
 		// Deliveries the server stored wait here for their channel, and go out when the server runs again.
 		extensions: [
-			new Outbox().extension,
+			outbox.extension,
 			routines.extension,
 			delivery.extension,
 			// Before the approval gates, which wrap the tools installed ahead of them.
 			...(mcp === undefined ? [] : [mcp.extension]),
 			approvals.extension,
+			...(helpers?.extensions ?? []),
 			...(sendEmail === undefined ? [] : [sendEmail.extension]),
 			...(memory === undefined ? [] : [memory.extension]),
 			...(compaction === undefined ? [] : [compaction.extension]),
@@ -219,11 +226,26 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 	});
 	routines.attach(host.harness, host.root);
 	approvals.attach(host);
+	helpers?.attach(host);
 	delivery.attach(host);
 	await sendEmail?.attach(host);
 	await memory?.attach(host);
 	compaction?.attach(host);
 	approvals.subscribe((request) => console.log(`approval> ${requestText(request, "chat")}`));
+	// Helpers' reports reach the agent as inputs of their own: show them indented, and the agent's answer to each.
+	helpers?.subscribe((event) => {
+		if (event.type === "started") {
+			console.log(`  helper ${event.name}> started (${event.profile})`);
+			return;
+		}
+		console.log(`  helper ${event.name}> ${event.text.replace(/^\[helper \S+ ([^\]]*)\] ?/, "($1) ")}`);
+		if (event.submissionId !== undefined) {
+			void host
+				.waitForSubmission(event.submissionId as never)
+				.then((answer) => console.log(`agent> ${show(answer)}`))
+				.catch(() => undefined);
+		}
+	});
 	console.error(`gbot: ${agent.name} ready, storage ${storagePath}. Type a message; Ctrl-D to quit.`);
 
 	try {
@@ -340,7 +362,7 @@ async function exportCommand(values: Values): Promise<number> {
 			BACKGROUND_CONTEXT,
 		);
 		try {
-			const result = await exportRollouts(await harness.root(BACKGROUND_CONTEXT), {
+			const result = await exportAgentRollouts(harness, await harness.root(BACKGROUND_CONTEXT), {
 				agent: name,
 				since,
 				until,

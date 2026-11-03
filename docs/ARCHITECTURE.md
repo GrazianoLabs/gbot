@@ -65,6 +65,7 @@ From the lecture transcript, details the server must get right:
 | Memory | Core profile in every prompt, dated logs, scratchpad, searchable notes, Markdown skills | `defineDoc` session documents, prompt sections, an in-memory SQLite FTS5 index rebuilt at start, skill files | Built (M5) |
 | Tool gateway | Approval gates for irreversible actions, shell-command reviewer, secrets kept out of context | `wrapTool` wrappers (replay-safe, waiting on a session document), `beforeTool` / `afterTool` hooks | Approval gates built (M5); reviewer and secrets planned (M6) |
 | Computer manager | Boots, snapshots and restores the agent's Firecracker microVM, optionally under the jailer; live view | Firecracker and its jailer, pi-env `RemoteExecutionEnv` over SSH | Built (M3) |
+| Helpers | Sub-agents the agent starts with one `helper` tool: named profiles plus `general` on Haiku, background with reports back or `wait: true`, one level deep, at most 3 working, a token budget per message, listed in the API and exported as linked rollouts | pi-durable task-owned child conversations under a background anchor task, reporter tasks, a `gbot.helpers` document, a `GenerationTask` `afterResponse` hook | Built (M6) |
 | API | Send input, stream a conversation, read the transcript, manage routines; later approve drafts and inspect the task graph | `node:http` and `ws` on Node 22 | Built (M4); approvals built (M5); task graph later |
 
 ## Trajectory export (NeMo Gym rollouts)

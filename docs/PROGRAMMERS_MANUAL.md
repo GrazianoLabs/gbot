@@ -276,6 +276,7 @@ export default defineConfig({
 | `memory` | on | `{ skills?, logDays?, scratchpadDays?, timezone? }`, or `false` for none; see [Memory](#memory) |
 | `mcp` | none | MCP servers by name: `{ url, headers? }` or `{ command, args?, env?, cwd? }`, plus `tools?`, `approval?`, `timeoutMs?`; see [MCP servers](#mcp-servers) |
 | `compaction` | on | `{ at?, keepTurns?, model?, keepRecentTokens?, reserveTokens?, offloadBytes? }`, or `false` to turn off automatic compaction and offloading; see [Context and compaction](#context-and-compaction) |
+| `helpers` | on | `{ profiles?, maxRunning?, tokenBudget? }`, or `false` for no `helper` tool; see [Helpers](#helpers) |
 | `approvals.timeoutMs` | 24 hours | How long the owner has to answer a request before the call is denied, unless the tool says otherwise |
 | `view` | off | `{ listen?, vnc?, control?, token? }`: serve the live view next to the API, as `gbot view` does |
 
@@ -422,6 +423,8 @@ WebSocket at `/v1/agents/researcher/events`.
 | `GET /v1/approvals` | `{ approvals: [request] }`: pending requests, oldest first, then the last 200 decided ones; see [Approvals](#approvals) |
 | `GET /v1/approvals/:code` | One request, or `404` |
 | `POST /v1/approvals/:code` | Body `{ decision: "approve" \| "deny" }`. `200` with the request, `404` for an unknown code, `409` for a request already decided or expired |
+| `GET /v1/helpers` | `{ helpers: [{ name, profile, model, status, conversationId, createdAt, messages, tokens }] }`; see [Helpers](#helpers) |
+| `GET /v1/helpers/:name` | One helper, with its transcript as `items`, or `404` |
 | `GET /v1/events` (WebSocket) | Pushes events as JSON; takes the token as `?token=` too, since browsers cannot set its headers |
 
 A WebSocket client sends `{ "type": "message", "text": "...", "id": "..." }` and receives:
@@ -956,6 +959,65 @@ with `requireApproval()` refuses every call; it never runs unapproved.
 
 Example: [approval-agent](../examples/approval-agent/src/main.ts) approves one post with a tap on Telegram and denies
 another through the API.
+
+### Helpers
+
+An agent can hand self-contained work to **helpers**, sub-agents it starts with its `helper` tool, and go on while they
+work: answer the owner, take the next message, start another helper. Each helper is a conversation of its own in the
+agent's storage, so it remembers what it was told, survives restarts, and can be sent follow-ups.
+
+The `helper` tool has five actions:
+
+| Action | Does |
+| --- | --- |
+| `start` (`name`, `task`, `profile?`, `wait?`) | Start a helper with a task. Its answer arrives later as a message to the agent that starts with `[helper <name> finished]`; with `wait: true` the call returns the answer instead |
+| `send` (`name`, `message`, `wait?`) | Send a follow-up or a correction; it steers a helper that is working |
+| `wait` (`name`) | Wait for the helper's current answer |
+| `stop` (`name`) | Stop its current work; it stays, and can be sent more |
+| `list` | The helpers, whether each is working, and the tokens each has used |
+
+A helper's answer reaches the agent, not the owner: the agent decides what to pass on with `send_to_user`.
+
+**Profiles.** The config names the kinds of helper the agent can start; the built-in `general` runs on Claude Haiku
+5.5 with the agent's own instructions and tools:
+
+```typescript
+export default defineConfig({
+	agent,
+	helpers: {
+		profiles: {
+			researcher: {
+				description: "Finds facts and says where they come from.", // the agent reads it to choose
+				model: { provider: "anthropic", modelId: "claude-sonnet-5-5" }, // default: the agent's model
+				instructions: "Answer with sources.",                         // in place of the agent's
+				tools: ["browser_navigate", "browser_read"],                   // default: the agent's tools
+			},
+		},
+		maxRunning: 3,          // helpers working at once (default 3)
+		tokenBudget: 200_000,   // tokens one message may use before the helper is stopped (default 200,000)
+	},
+});
+```
+
+**What helpers may do.** A helper has the agent's tools (or its profile's), with the same [approval gates](#approvals)
+and secrets, on the agent's computer, in a working directory of its own. It does not get `helper` (helpers cannot start
+helpers), `send_to_user` (only the agent talks to the owner) or `schedule`.
+
+**Limits.** At most `maxRunning` helpers work at once; a `start` or `send` past it is refused, and the agent is told to
+wait or stop one. Each message to a helper may use `tokenBudget` tokens; past that the helper is stopped, and the
+agent gets `[helper <name> stopped: it used up its token budget]`. Helpers' model requests are the agent's: they count
+toward its cost and daily budget.
+
+**Seeing them.** `GET /v1/helpers` lists the agent's helpers (`name`, `profile`, `model`, `status`, `messages`,
+`tokens`), and `GET /v1/helpers/<name>` adds the helper's transcript as `items`. `gbot chat` prints a helper starting
+and reporting, indented, and the agent's answer to each report. [Rollout export](#exporting-rollouts) writes each
+helper turn as its own record: `agent_ref.name` is `<agent>/<helper>`, `gbot.trigger` is `helper`, and `gbot.helper`
+links it to the agent's turn that sent the message (`parent_turn_index`).
+
+`helpers: false` takes the tool away.
+
+Example: [helpers-agent](../examples/helpers-agent/src/main.ts) starts two helpers in the background and passes their
+answers on, asks a third with `wait: true`, lists them through the API, and exports their rollouts.
 
 ### Memory
 
@@ -2036,6 +2098,9 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `AgentHostOptions.settings` | pi-durable `HarnessSettings` | Run policy, such as `compaction` thresholds |
 | `renderMemory`, `parseSkill`, `dateIn` | | The memory section's text, a skill file, a local date; exported for tests |
 | `SendEmail` | `new SendEmail({ ...settings, owner, delivery, approvals?, onLog? })` | The `send_email` tool and its record: `extension`, `attach(host)`, `list()`, `thread(sender, subject)`, `allowed(address)`; `gbot.sendEmail` is the server's |
+| `Helpers` | `new Helpers({ agent, profiles?, maxRunning?, tokenBudget?, exclude?, onLog? })` | An agent's helpers: `extensions` (the tool and the token budget), `attach(host)`, `list()`, `conversation(name)`, `sent(name)`, `subscribe(listener)`; `gbot.helpers` is the server's. See [Helpers](#helpers) |
+| `exportAgentRollouts` | `(harness, root, options, context?) => Promise<{ rollouts, skipped }>` | The agent's rollouts, then its helpers', linked to the agent's turns |
+| `conversationTranscript` | `(conversation) => Promise<TranscriptItem[]>` | The transcript of any conversation, such as a helper's |
 | `approvals.ask` | `(api, { tool, args, reason, timeoutMs? }, context) => Promise<ApprovalRequest>` | Ask the owner from inside a replay-safe tool, for a call that needs approval only sometimes |
 | `ApprovalRequest` | `{ code, agent, tool, args, reason, createdAt, expiresAt, status, decidedAt?, decidedBy?, run? }` | `status` is `pending`, `approved`, `denied`, `expired` or `cancelled` |
 | `approvalAnswer`, `requestText` | | Reads `approve K7Q2` or a `yes` under a request's subject; the text that asks the owner |
@@ -2098,5 +2163,5 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 | Feature | Milestone |
 | --- | --- |
 | MCP servers inside the microVM, OAuth sign-in for MCP servers | Later |
-| Postgres storage, helpers, shell-command auto-review, telemetry | 6 |
+| Postgres storage, shell-command auto-review, telemetry, secrets out of context | 6 |
 | Eval runner, graders, simulated world | 7 |

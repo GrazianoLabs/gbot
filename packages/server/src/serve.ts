@@ -21,6 +21,7 @@ import {
 } from "./config.ts";
 import { Delivery } from "./delivery.ts";
 import { address, EmailChannel, emailWebhook } from "./email.ts";
+import { Helpers } from "./helpers.ts";
 import type { Mcp } from "./mcp.ts";
 import type { Memory } from "./memory.ts";
 import { Outbox, Router } from "./router.ts";
@@ -65,6 +66,8 @@ export interface GbotAgent {
 	readonly memory?: Memory;
 	/** Context management, unless `compaction: false`. */
 	readonly compaction?: Compaction;
+	/** The agent's helpers, unless `helpers: false`. */
+	readonly helpers?: Helpers;
 	/** The agent's MCP servers, when `mcp` is set. */
 	readonly mcp?: Mcp;
 	readonly email?: EmailChannel;
@@ -83,6 +86,8 @@ export interface Gbot {
 	readonly memory?: Memory;
 	/** Context management, unless `compaction: false`. */
 	readonly compaction?: Compaction;
+	/** The agent's helpers, unless `helpers: false`. */
+	readonly helpers?: Helpers;
 	/** The agent's MCP servers, when `mcp` is set. */
 	readonly mcp?: Mcp;
 	readonly email?: EmailChannel;
@@ -188,6 +193,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 		sendEmail: first.sendEmail,
 		memory: first.memory,
 		compaction: first.compaction,
+		helpers: first.helpers,
 		mcp: first.mcp,
 		email: first.email,
 		telegram: first.telegram,
@@ -228,6 +234,16 @@ async function openAgent(
 		delivery,
 		onLog,
 	});
+	const helpers =
+		entry.helpers === false
+			? undefined
+			: new Helpers({
+					...entry.helpers,
+					agent: agent.name,
+					// Only the agent talks to its owner and keeps its schedule.
+					exclude: [outbox.extension, routines.extension],
+					onLog,
+				});
 	const memory = configuredMemory(config, entry, approvals);
 	const compaction = configuredCompaction(config, entry, onLog);
 	const owner = entry.email?.owners[0]?.trim().toLowerCase();
@@ -256,6 +272,7 @@ async function openAgent(
 			// Before the approval gates, which wrap the tools installed ahead of them.
 			...(mcp === undefined ? [] : [mcp.extension]),
 			approvals.extension,
+			...(helpers?.extensions ?? []),
 			...(sendEmail === undefined ? [] : [sendEmail.extension]),
 			...(memory === undefined ? [] : [memory.extension]),
 			...(compaction === undefined ? [] : [compaction.extension]),
@@ -264,6 +281,7 @@ async function openAgent(
 	routines.attach(host.harness, host.root);
 	delivery.attach(host);
 	approvals.attach(host);
+	helpers?.attach(host);
 	await sendEmail?.attach(host);
 	await memory?.attach(host);
 	compaction?.attach(host);
@@ -314,6 +332,7 @@ async function openAgent(
 		sendEmail,
 		memory,
 		compaction,
+		helpers,
 		mcp,
 		email,
 		telegram,

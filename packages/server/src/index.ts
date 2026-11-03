@@ -3,6 +3,7 @@ export {
 	type ApiAgent,
 	type ApiServer,
 	type ApiServerOptions,
+	conversationTranscript,
 	startApiServer,
 	type TranscriptItem,
 	transcript,
@@ -69,6 +70,18 @@ export {
 	stripQuoted,
 } from "./email.ts";
 export {
+	DEFAULT_HELPER_MODEL,
+	DEFAULT_HELPER_TOKEN_BUDGET,
+	DEFAULT_MAX_HELPERS,
+	type HelperEvent,
+	type HelperInfo,
+	type HelperProfile,
+	type HelperSettings,
+	Helpers,
+	HelpersDoc,
+	type HelpersOptions,
+} from "./helpers.ts";
+export {
 	type HeaderValue,
 	Mcp,
 	type McpOptions,
@@ -90,6 +103,7 @@ export {
 } from "./memory.ts";
 export { type RefreshingTokenOptions, refreshingToken } from "./oauth.ts";
 export {
+	exportAgentRollouts,
 	exportRollouts,
 	ROLLOUT_SCHEMA,
 	type Rollout,
