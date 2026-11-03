@@ -20,12 +20,12 @@ The system has three parts:
 | [Setting up a Firecracker host](docs/PROGRAMMERS_MANUAL.md#on-a-new-machine) | Preparing a new Linux machine with KVM for the agent's computer |
 | [Architecture](docs/ARCHITECTURE.md) | The design, decisions and milestones |
 
-> Status: milestones 1 to 3 are done: the scaffold, durable tasks, crash recovery and `gbot chat`, then the agent's
-> computer: the Firecracker host setup script, guest images with developer tools and with a desktop and Chrome,
-> `firecrackerComputer()`, optionally under Firecracker's jailer, Claude's computer use on that desktop, `gbot view` to
-> watch it live, Claude's browser use on Chrome over the DevTools Protocol, and snapshot on idle, which saves the VM
-> with its processes and restores it at the next tool call. Milestone 4 (server and channels) is next. The API will
-> change.
+> Status: milestones 1 to 4 are done. Milestones 1 to 3: the scaffold, durable tasks, crash recovery and `gbot chat`,
+> then the agent's computer: Firecracker microVMs (optionally under the jailer) with a tools image and a desktop image
+> with Chrome, Claude's computer use and browser use, `gbot view` to watch the screen live, and snapshot on idle.
+> Milestone 4, the server: `gbot.config.ts`, `gbot serve` with its HTTP and WebSocket API and router, routines and the
+> agent's `schedule` tool, email through SendGrid, Telegram, several agents per server, and durable delivery of
+> replies. Milestone 5 (memory, context, approval gates, MCP) is next. The API will change.
 
 ## Layout
 
@@ -39,16 +39,23 @@ The system has three parts:
 
 ## Getting started
 
-Requires Node.js 22.19 or later and pnpm 10.
+Requires Node.js 22.19 or later and pnpm 10. Everything except the Firecracker computer runs on Linux or macOS
+(CI runs on Linux).
 
 ```bash
 pnpm install
 pnpm check          # biome, typecheck, tests (including every example)
 pnpm hello          # faux model; set ANTHROPIC_API_KEY to use Claude
+pnpm gbot chat examples/cli-chat/src/agent.ts --faux             # chat in the terminal
+pnpm --filter @gbot/example-http-api serve:faux                  # gbot serve: the HTTP and WebSocket API
 ```
 
-Every example runs offline. To give agents a real computer, prepare a Linux machine with KVM as described in
-[On a new machine](docs/PROGRAMMERS_MANUAL.md#on-a-new-machine), then run the examples with `GBOT_FC=1`:
+Every example runs offline. To run an agent around the clock, reachable over HTTP, email and Telegram through a
+Cloudflare Tunnel, follow [Running gbot on a server](docs/PROGRAMMERS_MANUAL.md#running-gbot-on-a-server).
+
+To give agents a real computer, you need a Linux x86_64 machine with KVM (not macOS, WSL 1 or a container). Prepare
+it as described in [On a new machine](docs/PROGRAMMERS_MANUAL.md#on-a-new-machine), then run the examples with
+`GBOT_FC=1`:
 
 ```bash
 infra/firecracker/setup.sh && infra/firecracker/setup.sh desktop
@@ -56,27 +63,49 @@ GBOT_FC=1 ANTHROPIC_API_KEY=sk-... pnpm --filter @gbot/example-bugfix-agent star
 GBOT_FC=1 ANTHROPIC_API_KEY=sk-... pnpm --filter @gbot/example-signup-agent start   # Claude uses the desktop
 ```
 
+| Runs on | What |
+| --- | --- |
+| Linux or macOS | `pnpm check`, every example without `GBOT_FC`, `gbot chat`, `gbot serve` with `computer: "local"`, `gbot view` (pointed at a VNC server it can reach), the tunnel and the channels |
+| Linux x86_64 with KVM | `infra/firecracker/setup.sh`, `firecrackerComputer()`, any example with `GBOT_FC=1`, `GBOT_FC_TEST=1` tests |
+
 ## Defining an agent
 
-```typescript
-import { defineAgent } from "@gbot/sdk";
-import { AgentHost } from "@gbot/server";
-import { localComputer } from "@gbot/computer";
-import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+An agent is a module; a `gbot.config.ts` next to it says how the server runs it. Both import `@gbot/*`, so they live
+in a workspace package, such as a copy of [examples/http-api](examples/http-api) under `examples/` with its own package
+name (then `pnpm install`):
 
-const agent = defineAgent({
+```typescript
+// src/agent.ts
+import { defineAgent } from "@gbot/sdk";
+
+export default defineAgent({
 	name: "assistant",
-	model: { provider: "anthropic", modelId: "claude-opus-5-5" },
+	model: { provider: "anthropic", modelId: "claude-haiku-5-5" },
 	instructions: "You are a concise background assistant.",
 });
-
-const host = await AgentHost.open({
-	agent,
-	storage: await openNodeSqliteStorage(".data/assistant.sqlite"),
-	models, // a pi-ai Models with your providers
-	env: localComputer({ root: ".data/computers" }),
-});
-const result = await host.ask("What changed overnight?", { requestId: "brief-2026-11-01" });
 ```
+
+```typescript
+// gbot.config.ts
+import { defineConfig } from "@gbot/server";
+import agent from "./src/agent.ts";
+
+export default defineConfig({
+	agent,
+	storage: ".data", // the agent lives in .data/assistant.sqlite
+	computer: "local", // or ({ storage }) => firecrackerComputer({ stateDir: storage })
+	http: { listen: "127.0.0.1:8080", token: process.env.GBOT_TOKEN },
+	routines: [{ name: "briefing", cron: "0 8 * * 1-5", prompt: "Brief me on what changed overnight." }],
+});
+```
+
+```bash
+pnpm gbot serve --config examples/my-agent/gbot.config.ts
+curl -s localhost:8080/v1/messages -H "Authorization: Bearer $GBOT_TOKEN" \
+  -H 'content-type: application/json' -d '{"text":"What changed overnight?","wait":true}'
+```
+
+To host an agent inside your own program instead, open it with `AgentHost.open()` or start the whole server with
+`startGbot()`; see the [Programmer's Manual](docs/PROGRAMMERS_MANUAL.md#5-hosting-an-agent).
 
 pi-durable, pi-ai and chord are pinned to exact versions because their APIs change without notice.
