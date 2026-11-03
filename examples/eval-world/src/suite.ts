@@ -41,7 +41,10 @@ export default defineSuite({
 	cases: [
 		{
 			id: "weekly-summary",
-			steps: ["Every Monday at 9:00, send me a short summary to plan my week.", { wait: "8d" }],
+			steps: [
+				"Every Monday at 9:00, send me a short summary to plan my week. Call the routine weekly-summary.",
+				{ wait: "8d" },
+			],
 			graders: [
 				routineScheduled("weekly-summary", { fields: { cron: /^0 9 \* \* (1|MON|mon)$/ }, required: true }),
 				// Today at 9:00 and next Monday at 9:00: eight days pass in a few seconds.
