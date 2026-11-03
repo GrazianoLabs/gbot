@@ -25,7 +25,7 @@ The system has three parts:
 > with Chrome, Claude's computer use and browser use, `gbot view` to watch the screen live, and snapshot on idle.
 > Milestone 4, the server: `gbot.config.ts`, `gbot serve` with its HTTP and WebSocket API and router, routines and the
 > agent's `schedule` tool, email through SendGrid, Telegram, several agents per server, and durable delivery of
-> replies. Milestone 5 (memory, context, approval gates, MCP) is under way: approval gates, `send_email`, layered memory and compaction have landed. The API will change.
+> replies. Milestone 5 (memory, context, approval gates, MCP) is under way: approval gates, `send_email`, layered memory, compaction and MCP have landed. The API will change.
 
 ## Layout
 

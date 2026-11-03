@@ -290,6 +290,18 @@ describe("examples", () => {
 		expect(out).toContain("agent: web-3 is in rack C; it logged the payments timeout.");
 	});
 
+	it("mcp-agent uses an MCP server's tools over HTTP and stdio, with approval for writes", async () => {
+		const out = await example("mcp-agent");
+		expect(out).toContain(
+			"tools: mcp__recipes__find_recipe, mcp__recipes__add_to_shopping_list, mcp__pantry__find_recipe",
+		);
+		expect(out).toContain("need approval: mcp__recipes__add_to_shopping_list");
+		expect(out).toContain('<untrusted-mcp-output server="recipes">\npancakes: flour, milk, eggs, butter');
+		expect(out).toContain("approval asked: kitchen-assistant asks to run mcp__recipes__add_to_shopping_list.");
+		expect(out).toContain("shopping list: flour, milk, eggs, butter");
+		expect(out).toContain("agent: From the pantry server: omelette: eggs, butter, cheese");
+	});
+
 	it("gbot serve runs the example's config until it is stopped", async () => {
 		const data = await mkdtemp(join(tmpdir(), "gbot-serve-"));
 		const token = "test-token-0123456789";

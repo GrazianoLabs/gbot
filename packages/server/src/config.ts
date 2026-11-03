@@ -6,6 +6,7 @@ import { localComputer } from "@gbot/computer";
 import type { AgentDefinition } from "@gbot/sdk";
 import { Compaction, type CompactionSettings } from "./compaction.ts";
 import type { EmailSettings } from "./email.ts";
+import { Mcp, type McpServerSettings } from "./mcp.ts";
 import { Memory, type MemoryOptions, type MemorySettings } from "./memory.ts";
 import { type RoutineSpec, routineInput } from "./routines.ts";
 import type { TelegramSettings } from "./telegram.ts";
@@ -56,6 +57,11 @@ export interface AgentConfig {
 	 * offloading.
 	 */
 	readonly compaction?: CompactionSettings | false;
+	/**
+	 * MCP servers whose tools the agent gets as `mcp__<server>__<tool>`: remote ones by `url`, or run on the host by
+	 * `command`. Tools a server does not mark read-only need the owner's approval unless `approval: "none"`.
+	 */
+	readonly mcp?: Readonly<Record<string, McpServerSettings>>;
 }
 
 export interface ApprovalConfig {
@@ -71,7 +77,7 @@ export interface GbotConfig extends Partial<AgentConfig> {
 	/**
 	 * The agents this server hosts, each with its own storage, router, routines and channels. Give either `agents` or
 	 * the fields of one agent (`agent`, `model`, `computer`, `router`, `routines`, `email`, `telegram`, `approvals`, `memory`,
-	 * `compaction`) at the top level, not both.
+	 * `compaction`, `mcp`) at the top level, not both.
 	 */
 	readonly agents?: readonly AgentConfig[];
 	/** Storage directory, shared by the agents: each lives in `<storage>/<agent name>.sqlite`. Default `.data`. */
@@ -135,8 +141,8 @@ export function resolveConfig(config: GbotConfig, base = process.cwd(), file?: s
 export function agentConfigs(config: GbotConfig): readonly AgentConfig[] {
 	if (config.agents !== undefined) return config.agents;
 	if (config.agent === undefined) return [];
-	const { agent, model, computer, router, routines, email, telegram, approvals, memory, compaction } = config;
-	return [{ agent, model, computer, router, routines, email, telegram, approvals, memory, compaction }];
+	const { agent, model, computer, router, routines, email, telegram, approvals, memory, compaction, mcp } = config;
+	return [{ agent, model, computer, router, routines, email, telegram, approvals, memory, compaction, mcp }];
 }
 
 /**
@@ -182,6 +188,23 @@ export function configuredCompaction(
 	});
 }
 
+/** The agent's MCP servers as configured, connected, or `undefined` without `mcp`. Tool lists are cached in `<storage>/mcp/<agent name>`. */
+export async function configuredMcp(
+	config: ResolvedConfig,
+	agentConfig: AgentConfig,
+	onLog?: (line: string) => void,
+): Promise<Mcp | undefined> {
+	if (agentConfig.mcp === undefined || Object.keys(agentConfig.mcp).length === 0) return undefined;
+	const base = config.file === undefined ? process.cwd() : dirname(config.file);
+	const servers = Object.fromEntries(
+		Object.entries(agentConfig.mcp).map(([name, server]) => [
+			name,
+			server.cwd === undefined || isAbsolute(server.cwd) ? server : { ...server, cwd: join(base, server.cwd) },
+		]),
+	);
+	return Mcp.open({ servers, cache: join(config.storage, "mcp", agentConfig.agent.name), onLog });
+}
+
 /** The agent as configured: its model replaced by `model` when set. */
 export function configuredAgent(config: AgentConfig): AgentDefinition {
 	return config.model === undefined ? config.agent : Object.freeze({ ...config.agent, model: config.model });
@@ -220,6 +243,7 @@ function validate(config: GbotConfig, where: string): void {
 				"approvals",
 				"memory",
 				"compaction",
+				"mcp",
 			] as const
 		).filter((field) => config[field] !== undefined);
 		if (single.length > 0) {

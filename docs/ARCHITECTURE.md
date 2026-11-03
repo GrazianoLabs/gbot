@@ -169,7 +169,9 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
    without asking, owner copied, every email recorded, recipients' replies taken in as untrusted mail) *(PR (b))*; layered memory (profile, dated logs, expiring scratchpad, FTS5-searched notes and logs,
    Markdown skills; agent-written skills need approval; per agent, on by default) *(PR (c))*; compaction (background at
    70% of the window, summary by Haiku, last 10 turns kept word for word, full history kept) and tool output over 8 KB
-   offloaded to a file *(PR (d))*.
+   offloaded to a file *(PR (d))*; MCP client (config `mcp`: remote Streamable HTTP and host stdio servers, header
+   tokens from the environment or `refreshingToken()`, tools `mcp__<server>__<tool>`, writes need approval by default,
+   output marked untrusted, tool lists cached for a server that is down) *(PR (e))*.
 6. **Hardening:** Postgres storage, helpers as child conversations, shell-command auto-review, telemetry.
 7. **Evaluation:** eval runner, graders, simulated world; then the Gym agent endpoint and online evaluation.
 
