@@ -80,6 +80,15 @@ describe("examples", () => {
 		expect(out).toContain("refused: agent typo: openai has no model gpt-9-mega; try ");
 	});
 
+	it("training-export keeps the open model's turns and makes SFT examples and a DPO pair", async () => {
+		const out = await example("training-export", { GBOT_COMPAT_URL: undefined });
+		expect(out).toContain("qwen3.5-9b: 4 samples, mean reward 0.50");
+		expect(out).toContain("training rollouts: 4 kept, 2 written by Claude left out");
+		expect(out).toContain("SFT examples: 2");
+		expect(out).toContain('chosen "Canberra is the capital of Australia." (1)');
+		expect(out).toContain('rejected "It is Sydney." (0)');
+	});
+
 	it("the CLI prints usage for --help", async () => {
 		const out = await cli("cli-chat", ["--help"], "");
 		expect(out).toContain("usage: gbot serve [--config <file>]");

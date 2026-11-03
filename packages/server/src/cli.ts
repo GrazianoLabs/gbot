@@ -3,7 +3,7 @@
 //   node packages/server/src/cli.ts serve [--config <file>] [--data <dir>] [--faux]
 //   node packages/server/src/cli.ts chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]
 //   node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]
-//   node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>]] [--out <file>]
+//   node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] | --dpo] [--include-model <ids>] [--out <file>]
 //   node packages/server/src/cli.ts eval run <suite-module> [--k <n>] [--model <id>] [--concurrency <n>] [--only <ids>] [--out <dir>] [--keep] [--faux]
 //   node packages/server/src/cli.ts eval report <run-dir>
 //   node packages/server/src/cli.ts eval compare <baseline> <run> [--max-drop <share>]
@@ -69,7 +69,14 @@ import { Feedback, type TurnRef, thumbs } from "./feedback.ts";
 import { Helpers } from "./helpers.ts";
 import { checkModels, gbotModels, parseModelRef } from "./providers.ts";
 import { Reviewer } from "./review.ts";
-import { exportAgentRollouts, type Rollout, rolloutLines, sftExamples } from "./rollouts.ts";
+import {
+	exportAgentRollouts,
+	preferencePairs,
+	type Rollout,
+	rolloutLines,
+	sftExamples,
+	trainingRollouts,
+} from "./rollouts.ts";
 import { Outbox } from "./router.ts";
 import { Routines } from "./routines.ts";
 import { Secrets } from "./secrets.ts";
@@ -80,8 +87,8 @@ import { type HostPort, startViewServer, viewUrl } from "./view.ts";
 const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
        gbot chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]
        gbot view [--listen <host:port>] [--vnc <host:port>] [--control]
-       gbot export [--config <file>] [--agent <name>] [--since <date>] [--until <date>] [--no-email-bodies]
-                   [--sft [--min-reward <r>]] [--out <file>]
+       gbot export [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>]
+                   [--no-email-bodies] [--sft [--min-reward <r>] | --dpo] [--include-model <ids>] [--out <file>]
        gbot eval run <suite-module> [--k <n>] [--model <id>] [--variants <names>] [--concurrency <n>] [--only <ids>]
                      [--out <dir>] [--keep] [--faux] [--baseline <file>] [--save-baseline <file>] [--max-drop <share>]
        gbot eval report <run-dir>
@@ -112,13 +119,18 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
   --since, --until     only turns whose input arrived in [since, until): a date or an ISO time
   --no-email-bodies    replace the bodies of emails the agent received or sent with send_email
   --sft                write the turns rewarded at least --min-reward (default 0.8) as chat-format SFT JSONL
+  --dpo                write preference pairs (a turn rewarded >= 0.8 against one <= 0.5 for the same request) as
+                       DPO JSONL
+  --include-model <ids>  with --sft or --dpo: also keep turns these Claude models wrote (left out by default, since
+                       Anthropic's terms limit training other models on Claude's outputs); comma-separated
+  --from <file>        read rollouts from a JSONL file, such as an eval run's rollouts.jsonl, instead of an agent
   --out <file>         write to a file instead of stdout
 
   eval run             run an eval suite (the module's default export or \`suite\`) and write results.jsonl,
                        rollouts.jsonl, summary.json and report.md to a new directory under --out (default .eval)
   --k <n>              samples per case (default: the suite's, else 1)
   --model <id>         run on this model instead of the agent's: a Claude ID such as claude-sonnet-5-5, or
-                       <provider>/<id> such as openai/gpt-5.4-mini
+                       <provider>/<id> such as openai/gpt-5.4-mini; your own servers from gbot.config.ts providers
   --variants <names>   run once per comma-separated variant, side by side: the suite's \`variants\`, or models such
                        as claude-sonnet-5-5 or <provider>/<model>; writes matrix.md
   --baseline <file>    compare with a saved summary (a summary.json or a run directory) and exit 1 on a drop
@@ -394,20 +406,32 @@ async function exportCommand(values: Values): Promise<number> {
 	const minReward = values["min-reward"] === undefined ? 0.8 : Number(values["min-reward"]);
 	if (!(minReward >= 0 && minReward <= 1)) throw new Error("--min-reward must be from 0 to 1");
 	if (values["min-reward"] !== undefined && !values.sft) throw new Error("--min-reward goes with --sft");
-	const loaded = await loadRollouts(values);
+	if (values.sft && values.dpo) throw new Error("give --sft or --dpo, not both");
+	const training = values.sft || values.dpo;
+	if (values["include-model"] !== undefined && !training) throw new Error("--include-model goes with --sft or --dpo");
+	const loaded = values.from === undefined ? await loadRollouts(values) : await rolloutsFromFile(values.from);
 	if (typeof loaded === "number") return loaded;
 	const { rollouts, skipped, source, name } = loaded;
+	const includeModels = (values["include-model"] ?? "")
+		.split(",")
+		.map((id) => id.trim())
+		.filter((id) => id !== "");
+	const { kept, leftOut } = training ? trainingRollouts(rollouts, { includeModels }) : { kept: rollouts, leftOut: 0 };
+	const lines = (items: readonly unknown[]) => items.map((item) => `${JSON.stringify(item)}\n`).join("");
 	const text = values.sft
-		? sftExamples(rollouts, minReward)
-				.map((example) => `${JSON.stringify(example)}\n`)
-				.join("")
-		: rolloutLines(rollouts);
+		? lines(sftExamples(kept, minReward))
+		: values.dpo
+			? lines(preferencePairs(kept))
+			: rolloutLines(rollouts);
 	const count = text === "" ? 0 : text.trimEnd().split("\n").length;
 	if (values.out !== undefined) await writeFile(values.out, text, { mode: 0o600 });
 	else process.stdout.write(text);
+	const claude = leftOut > 0 ? `, ${leftOut} written by Claude left out (--include-model keeps them)` : "";
 	const what = values.sft
-		? `${count} SFT examples (of ${rollouts.length} turns, reward >= ${minReward})`
-		: `${count} rollouts`;
+		? `${count} SFT examples (of ${rollouts.length} turns, reward >= ${minReward}${claude})`
+		: values.dpo
+			? `${count} preference pairs (of ${rollouts.length} turns${claude})`
+			: `${count} rollouts`;
 	console.error(
 		`gbot: ${what} of ${name} from ${source}${skipped > 0 ? `, ${skipped} turns without a request left out` : ""}` +
 			(values.out === undefined ? "" : `, written to ${values.out}`),
@@ -437,6 +461,23 @@ async function captureCommand(turn: string, values: Values): Promise<number> {
 }
 
 /** The agent's rollouts: from the running server when it is up, else from the storage. */
+/** Rollouts from a JSONL file, such as the `rollouts.jsonl` of an eval run. */
+async function rolloutsFromFile(
+	path: string,
+): Promise<{ rollouts: Rollout[]; skipped: number; source: string; name: string }> {
+	const text = await readFile(path, "utf8");
+	const rollouts = text
+		.split("\n")
+		.filter((line) => line.trim() !== "")
+		.map((line, index) => {
+			const rollout = JSON.parse(line) as Rollout;
+			if (rollout.schema !== "gbot-rollout/1") throw new Error(`${path}:${index + 1} is not a gbot rollout`);
+			return rollout;
+		});
+	const names = [...new Set(rollouts.map((rollout) => rollout.gbot.agent))];
+	return { rollouts, skipped: 0, source: path, name: names.join(", ") || "no agent" };
+}
+
 async function loadRollouts(
 	values: Values,
 ): Promise<{ rollouts: Rollout[]; skipped: number; source: string; name: string } | number> {
@@ -547,6 +588,9 @@ function parseCli(argv: string[]) {
 			"save-baseline": { type: "string" },
 			"max-drop": { type: "string" },
 			sft: { type: "boolean", default: false },
+			dpo: { type: "boolean", default: false },
+			"include-model": { type: "string" },
+			from: { type: "string" },
 			"min-reward": { type: "string" },
 			kills: { type: "string" },
 			events: { type: "string" },
@@ -653,7 +697,10 @@ async function evalCommand(sub: string | undefined, target: string | undefined, 
 	else if (values.model !== undefined) {
 		// `--model provider/id`, or a bare Claude model ID.
 		const model = parseModelRef(values.model);
-		const models = await gbotModels({ refs: [model], onLog: (line) => console.error(`gbot: ${line}`) });
+		// Your own servers come from the `providers` of the config file, when there is one.
+		const configFile = resolve(values.config ?? CONFIG_FILE);
+		const providers = existsSync(configFile) ? (await loadConfig(configFile)).providers : undefined;
+		const models = await gbotModels({ providers, refs: [model], onLog: (line) => console.error(`gbot: ${line}`) });
 		await checkModels(models, [{ where: "--model", ref: model }]);
 		chosen = { models, model };
 	} else if (!process.env.ANTHROPIC_API_KEY) {

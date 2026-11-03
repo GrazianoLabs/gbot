@@ -246,16 +246,23 @@ export {
 	staticReview,
 } from "./review.ts";
 export {
+	chatMessages,
 	exportAgentRollouts,
 	exportRollouts,
+	type PreferenceOptions,
+	type PreferencePair,
+	preferencePairs,
 	ROLLOUT_SCHEMA,
 	type Rollout,
 	type RolloutExport,
 	type RolloutOptions,
 	redactEmail,
 	rolloutLines,
+	rolloutModels,
 	type SftExample,
 	sftExamples,
+	trainingRollouts,
+	writtenByClaude,
 } from "./rollouts.ts";
 export {
 	type InboundMessage,
