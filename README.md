@@ -28,7 +28,8 @@ The system has three parts:
 > replies. Milestone 5: approval gates, `send_email`, layered memory, compaction and tool-output offload, MCP servers,
 > and NeMo Gym rollout export. Milestone 6, hardening: telemetry and budgets, shell-command review, secrets kept out of
 > context, helpers, Postgres storage. Milestone 7, evaluation, is under way: eval suites, graders (in any language),
-> `gbot eval`, and a clean machine per sample so far. The API will change.
+> `gbot eval`, a clean machine per sample, and a simulated world with a fake clock and a simulated user so far. The
+> API will change.
 
 ## Layout
 

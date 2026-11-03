@@ -100,6 +100,9 @@ log probabilities are not available from Anthropic's API and are left out.
    graders, the last in any language, such as Python; scores from 0 to 1, weighted, with required graders; M7 (b):
    `computerCheck()` state checks on the sample's machine)*
 3. **Simulated world:** fake clock for routines, simulated users, mocked connectors, policy-answered approvals.
+   *(M7 (c): a suite `world` hosts each sample as `gbot serve` does, on a fake clock that `wait` steps move, with fake
+   SendGrid and Telegram, an approval policy, a Haiku simulated user, and graders of emails, approvals, routines and
+   what the user heard. Stub MCP servers are not built yet.)*
 4. **NeMo Gym agent endpoint:** expose `/run` so Gym can drive gbot agents for benchmarks and RL.
 5. **Online evaluation:** score a sample of live runs; turn approvals, rejections and edits into rewards.
 6. **Regression gates and experiments:** compare agent versions on a suite; fail CI on drops; A/B live variants.

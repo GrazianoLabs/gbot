@@ -8,6 +8,7 @@ import {
 	defineDoc,
 	defineExtension,
 	type Extension,
+	type HarnessOptions,
 	type JsonObject,
 	type ToolExecutionApi,
 	type ToolExecutionResult,
@@ -61,6 +62,10 @@ export interface ApprovalsOptions {
 	/** Send each request to the owner's channels as a durable delivery. */
 	readonly delivery?: Delivery;
 	readonly onLog?: (line: string) => void;
+	/** The clock, as the agent's Harness has it (`HarnessOptions.now`); for tests and evals. Default `Date.now`. */
+	readonly now?: () => number;
+	/** Timers on that clock (`HarnessOptions.setTimer`). Default `setTimeout`. */
+	readonly setTimer?: HarnessOptions["setTimer"];
 }
 
 type Store = {
@@ -94,6 +99,7 @@ const MAX_TIMER = 2 ** 31 - 1;
 export class Approvals {
 	readonly extension: Extension;
 	private readonly options: ApprovalsOptions;
+	private readonly now: () => number;
 	private readonly targets: { channel: string; target: DeliveryTarget }[] = [];
 	private readonly waiters = new Map<string, Set<(request: ApprovalRequest) => void>>();
 	private readonly listeners = new Set<(request: ApprovalRequest) => void>();
@@ -102,6 +108,7 @@ export class Approvals {
 
 	constructor(options: ApprovalsOptions) {
 		this.options = options;
+		this.now = options.now ?? Date.now;
 		const timeoutMs = options.timeoutMs;
 		if (timeoutMs !== undefined && !(Number.isFinite(timeoutMs) && timeoutMs > 0)) {
 			throw new TypeError("approvals.timeoutMs must be a positive number of milliseconds");
@@ -166,7 +173,7 @@ export class Approvals {
 	): Promise<DecideResult> {
 		const host = this.requireHost();
 		const key = code.trim().toUpperCase();
-		const now = Date.now();
+		const now = this.now();
 		const result = await host.root.commit(async (tx): Promise<DecideResult> => {
 			const store = await tx.doc(ApprovalsDoc);
 			const request = store.requests[key];
@@ -330,19 +337,26 @@ export class Approvals {
 		const set = this.waiters.get(request.code) ?? new Set();
 		set.add(resolver);
 		this.waiters.set(request.code, set);
-		let timer: NodeJS.Timeout | undefined;
+		let cancel: (() => void) | undefined;
+		const clearTimer = () => cancel?.();
+		const setTimer = (callback: () => void, delayMs: number) => {
+			const custom = this.options.setTimer?.(callback, delayMs, { background: true });
+			if (custom !== undefined) return custom;
+			const handle = setTimeout(callback, delayMs);
+			return () => clearTimeout(handle);
+		};
 		const expiry = new Promise<"expired">((resolve) => {
 			const arm = () => {
-				const left = Date.parse(request.expiresAt) - Date.now();
+				const left = Date.parse(request.expiresAt) - this.now();
 				if (left <= 0) resolve("expired");
-				else timer = setTimeout(arm, Math.min(left, MAX_TIMER));
+				else cancel = setTimer(arm, Math.min(left, MAX_TIMER));
 			};
 			arm();
 		});
 		// A decision committed between the stored read and now.
 		const latest = await this.get(request.code, context);
 		if (latest !== undefined && latest.status !== "pending") {
-			clearTimeout(timer);
+			clearTimer();
 			return latest;
 		}
 		try {
@@ -352,7 +366,7 @@ export class Approvals {
 				const store = await tx.doc(ApprovalsDoc);
 				const current = store.requests[request.code];
 				if (current === undefined || current.status !== "pending") return current ? copy(current) : undefined;
-				const next = decided(current, "expired", "timeout", Date.now());
+				const next = decided(current, "expired", "timeout", this.now());
 				store.requests[request.code] = next;
 				return next;
 			}, BACKGROUND_CONTEXT);
@@ -366,14 +380,14 @@ export class Approvals {
 						const store = await tx.doc(ApprovalsDoc);
 						const current = store.requests[request.code];
 						if (current?.status === "pending") {
-							store.requests[request.code] = decided(current, "cancelled", "abort", Date.now());
+							store.requests[request.code] = decided(current, "cancelled", "abort", this.now());
 						}
 					}, BACKGROUND_CONTEXT)
 					.catch(() => undefined);
 			}
 			throw error;
 		} finally {
-			clearTimeout(timer);
+			clearTimer();
 			this.waiters.get(request.code)?.delete(resolver);
 		}
 	}

@@ -273,6 +273,8 @@ async function openAgent(
 		tools: [...(entry.approvals?.tools ?? []), ...(mcp?.gated ?? [])],
 		delivery,
 		onLog,
+		now: options.now,
+		setTimer: options.setTimer,
 	});
 	const reviewer = entry.review === false ? undefined : new Reviewer({ ...entry.review, agent, approvals, onLog });
 	const helpers =

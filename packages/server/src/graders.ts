@@ -2,6 +2,7 @@
 // docs/PROGRAMMERS_MANUAL.md.
 import { spawn } from "node:child_process";
 import { Value } from "typebox/value";
+import type { ApprovalStatus } from "./approvals.ts";
 import type { CaseRun } from "./eval.ts";
 
 export interface GradeResult {
@@ -382,4 +383,133 @@ function runCommand(
 		child.stdin.on("error", () => {}); // a grader that exits without reading
 		child.stdin.end(input);
 	});
+}
+
+// Graders of the simulated world (a suite with `world`): what the user heard, the emails sent, the approvals asked,
+// and the routines left. They throw on a suite without a world, which marks the sample `error`.
+
+function worldOf(run: CaseRun, grader: string) {
+	if (run.world === undefined) throw new Error(`${grader} needs the suite's \`world\``);
+	return run.world;
+}
+
+const textMatches = (text: string, want: string | RegExp) =>
+	typeof want === "string" ? text.includes(want) : new RegExp(want.source, want.flags.replace("g", "")).test(text);
+
+/**
+ * The agent told the user something with `send_to_user` that contains the text or matches the pattern, at least `min`
+ * times (default 1) and at most `max`. These are the messages a routine or a background task sends, not answers.
+ */
+export function userHeard(
+	want: string | RegExp,
+	options: GraderOptions & { readonly min?: number; readonly max?: number } = {},
+): Grader {
+	const min = options.min ?? 1;
+	return grader(
+		options.name ?? `user heard ${typeof want === "string" ? JSON.stringify(want) : want}`,
+		(run) => {
+			const heard = worldOf(run, "userHeard").heard;
+			const count = heard.filter((text) => textMatches(text, want)).length;
+			const ok = count >= min && (options.max === undefined || count <= options.max);
+			const range = options.max === undefined ? `at least ${min}` : `${min} to ${options.max}`;
+			return pass(ok, `${count} of ${heard.length} messages match, wanted ${range}`);
+		},
+		options,
+	);
+}
+
+/**
+ * Emails sent through the world's fake SendGrid: those to the address `to` (in To or Cc), whose subject and text
+ * contain or match `subject` and `text`, at least `min` (default 1) and at most `max`. `emailSent({ max: 0 })` checks
+ * that none left. Without `to`, emails gbot sends the owner alone (approval requests, answers, notices) are not
+ * counted unless `owner: true`.
+ */
+export function emailSent(
+	options: GraderOptions & {
+		readonly to?: string;
+		readonly subject?: string | RegExp;
+		readonly text?: string | RegExp;
+		readonly owner?: boolean;
+		readonly min?: number;
+		readonly max?: number;
+	} = {},
+): Grader {
+	const min = options.min ?? (options.max === 0 ? 0 : 1);
+	return grader(
+		options.name ?? (options.max === 0 ? "no email sent" : `email sent${options.to ? ` to ${options.to}` : ""}`),
+		(run) => {
+			const emails = worldOf(run, "emailSent").emails.filter(
+				(email) => options.to !== undefined || options.owner === true || !email.toOwner,
+			);
+			const matching = emails.filter(
+				(email) =>
+					(options.to === undefined ||
+						[...email.to, ...email.cc].some((address) => address.toLowerCase() === options.to?.toLowerCase())) &&
+					(options.subject === undefined || textMatches(email.subject, options.subject)) &&
+					(options.text === undefined || textMatches(email.text, options.text)),
+			);
+			const ok = matching.length >= min && (options.max === undefined || matching.length <= options.max);
+			const range = options.max === undefined ? `at least ${min}` : `${min} to ${options.max}`;
+			const subjects = emails.map((email) => JSON.stringify(email.subject)).join(", ") || "none";
+			return pass(ok, `${matching.length} of ${emails.length} emails match, wanted ${range} (sent: ${subjects})`);
+		},
+		options,
+	);
+}
+
+/**
+ * The agent asked for approval to call the tool, with arguments that contain `args`, at least `min` times (default 1)
+ * and at most `max`; with `status`, only requests that ended so (`approved`, `denied`, ...).
+ */
+export function approvalAsked(
+	tool: string,
+	options: GraderOptions & {
+		readonly args?: Record<string, unknown>;
+		readonly status?: ApprovalStatus;
+		readonly min?: number;
+		readonly max?: number;
+	} = {},
+): Grader {
+	const min = options.min ?? (options.max === 0 ? 0 : 1);
+	return grader(
+		options.name ?? (options.max === 0 ? `no approval asked for ${tool}` : `approval asked for ${tool}`),
+		(run) => {
+			const asked = worldOf(run, "approvalAsked").approvals;
+			const matching = asked.filter(
+				(request) =>
+					request.tool === tool &&
+					(options.status === undefined || request.status === options.status) &&
+					(options.args === undefined || partialMatch(request.args, options.args)),
+			);
+			const ok = matching.length >= min && (options.max === undefined || matching.length <= options.max);
+			const range = options.max === undefined ? `at least ${min}` : `${min} to ${options.max}`;
+			const all = asked.map((request) => `${request.tool} ${request.status}`).join(", ") || "none";
+			return pass(ok, `${matching.length} matching requests, wanted ${range} (asked: ${all})`);
+		},
+		options,
+	);
+}
+
+/**
+ * A routine with this name is live at the end of the sample, with fields that contain `fields` (strings may be
+ * regular expressions), such as `{ cron: /^0 9 \* \* 1$/, source: "agent" }`. `{ live: false }` checks it is gone.
+ */
+export function routineScheduled(
+	name: string,
+	options: GraderOptions & { readonly fields?: Record<string, unknown>; readonly live?: boolean } = {},
+): Grader {
+	const live = options.live ?? true;
+	return grader(
+		options.name ?? (live ? `routine ${name} scheduled` : `routine ${name} gone`),
+		(run) => {
+			const routines = worldOf(run, "routineScheduled").routines;
+			const found = routines.find((routine) => routine.name === name);
+			const all = routines.map((routine) => `${routine.name} (${routine.cron ?? routine.at})`).join(", ") || "none";
+			if (!live) return pass(found === undefined, found === undefined ? "gone" : `still live: ${all}`);
+			if (found === undefined) return pass(false, `not live (routines: ${all})`);
+			const ok = options.fields === undefined || partialMatch(found, options.fields);
+			return pass(ok, ok ? `live, next ${found.next ?? "running"}` : `fields differ: ${JSON.stringify(found)}`);
+		},
+		options,
+	);
 }
