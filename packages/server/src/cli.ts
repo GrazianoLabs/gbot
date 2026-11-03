@@ -814,7 +814,8 @@ async function loadAgent(modulePath: string): Promise<AgentDefinition> {
 }
 
 function show(result: AskResult): string {
-	return result.status === "done" ? result.text : `[unanswered: ${result.reason}]`;
+	if (result.status === "done") return result.text;
+	return `[unanswered: ${result.reason}${result.detail === undefined ? "" : ` (${result.detail})`}]`;
 }
 
 process.exitCode = await main(process.argv.slice(2));

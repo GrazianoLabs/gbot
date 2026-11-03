@@ -50,7 +50,12 @@ export type AskResult =
 			/** The answer's entry. Inputs answered by one run, such as a steer and the input it joined, share it. */
 			readonly answerId?: EntryId;
 	  }
-	| { readonly status: "unanswered"; readonly reason: string };
+	| {
+			readonly status: "unanswered";
+			readonly reason: string;
+			/** What went wrong, when pi-durable says, such as the provider's error for `model_error`. */
+			readonly detail?: string;
+	  };
 
 /** An input that was admitted but not yet answered, for example because the process that admitted it was killed. */
 export interface PendingInput {
@@ -161,7 +166,9 @@ export class AgentHost {
 		context: Context,
 	): Promise<AskResult> {
 		if (settled.status !== "done" || settled.type !== "input") {
-			return { status: "unanswered", reason: "reason" in settled && settled.reason ? settled.reason : "unknown" };
+			const reason = "reason" in settled && settled.reason ? settled.reason : "unknown";
+			const detail = describe("detail" in settled ? settled.detail : undefined);
+			return { status: "unanswered", reason, ...(detail === undefined ? {} : { detail }) };
 		}
 		const answer = await this.root.commit((tx) => tx.entry(AssistantEntry, settled.answer), context);
 		return { status: "done", text: assistantText(answer?.model), answerId: settled.answer };
@@ -183,4 +190,14 @@ function assistantText(messages: unknown): string {
 		}
 	}
 	return parts.join("");
+}
+
+/** A submission's `detail` as one line: a string, an error's message, or its JSON. */
+function describe(detail: unknown): string | undefined {
+	if (detail === undefined || detail === null) return undefined;
+	if (typeof detail === "string") return detail;
+	const message =
+		(detail as { message?: unknown; errorMessage?: unknown }).message ??
+		(detail as { errorMessage?: unknown }).errorMessage;
+	return typeof message === "string" ? message : JSON.stringify(detail).slice(0, 500);
 }
