@@ -163,6 +163,11 @@ export class EmailChannel {
 		);
 		// The subject is the request's own: `Approval needed [K7Q2]: <tool>`.
 		if (this.firstOwner !== undefined) options.approvals?.notifyOn("email", { to: this.firstOwner });
+		// Approvers who are not owners hear about the requests they may decide.
+		for (const user of options.users?.users.list ?? []) {
+			const to = user.email[0];
+			if (user.role !== "owner" && to !== undefined) options.approvals?.notifyUserOn(user.name, "email", { to });
+		}
 		if (options.outbox !== undefined && (options.notify ?? true)) {
 			this.unsubscribe.push(
 				options.outbox.subscribe((text, conversationId) => {
@@ -187,10 +192,16 @@ export class EmailChannel {
 		if (rated !== undefined) return rated;
 		const approvals = this.options.approvals;
 		if (approvals === undefined || this.refused(email) !== undefined) return undefined;
-		if (!this.owners.has(address(email.from))) return undefined; // only owners decide approvals
 		const body = stripQuoted(email.text ?? htmlToText(email.html ?? ""));
 		const answer = approvalAnswer(body, email.subject);
 		if (answer === undefined) return undefined;
+		// Owners decide, and approvers the config names for the request's tool.
+		const sender = address(email.from);
+		if (!this.owners.has(sender)) {
+			const user = this.options.users?.users.byEmail(sender);
+			const request = user === undefined ? undefined : await approvals.get(answer.code);
+			if (user === undefined || request === undefined || !approvals.mayDecide(request, user)) return undefined;
+		}
 		const result = await approvals.decide(answer.code, answer.decision, "email");
 		if (!result.ok && result.request === undefined) return undefined;
 		return `approval ${answer.code}: ${result.ok ? result.request.status : result.reason}`;

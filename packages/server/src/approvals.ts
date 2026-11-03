@@ -43,6 +43,10 @@ export type ApprovalRequest = {
 	readonly decidedBy?: string;
 	/** Once approved: `running` while the call runs, `done` once it returned. */
 	readonly run?: "running" | "done";
+	/** With `users`: the user whose conversation made the call. */
+	readonly user?: string;
+	/** With `users`: who besides the owners may decide it (never `user`). */
+	readonly approvers?: string[];
 };
 
 export type ApprovalDecision = "approve" | "deny";
@@ -66,6 +70,26 @@ export interface ApprovalsOptions {
 	readonly now?: () => number;
 	/** Timers on that clock (`HarnessOptions.setTimer`). Default `setTimeout`. */
 	readonly setTimer?: HarnessOptions["setTimer"];
+	/**
+	 * Users besides the owners who may decide a tool's requests, by tool name; a name ending in `*` matches by prefix,
+	 * such as `mcp__github__*`. Needs `userOf`.
+	 */
+	readonly approvers?: Readonly<Record<string, readonly string[]>>;
+	/** The user whose conversation a call comes from, for an agent with users. */
+	readonly userOf?: (conversationId: unknown) => string | undefined;
+}
+
+/** The users a config's `approvers` name for a tool. */
+export function approversOf(
+	approvers: Readonly<Record<string, readonly string[]>> | undefined,
+	tool: string,
+): readonly string[] {
+	const names = new Set<string>();
+	for (const [pattern, users] of Object.entries(approvers ?? {})) {
+		const match = pattern.endsWith("*") ? tool.startsWith(pattern.slice(0, -1)) : tool === pattern;
+		if (match) for (const user of users) names.add(user);
+	}
+	return [...names];
 }
 
 type Store = {
@@ -101,6 +125,8 @@ export class Approvals {
 	private readonly options: ApprovalsOptions;
 	private readonly now: () => number;
 	private readonly targets: { channel: string; target: DeliveryTarget }[] = [];
+	/** Where each approver hears about the requests they may decide. */
+	private readonly userTargets = new Map<string, { channel: string; target: DeliveryTarget }[]>();
 	private readonly waiters = new Map<string, Set<(request: ApprovalRequest) => void>>();
 	private readonly listeners = new Set<(request: ApprovalRequest) => void>();
 	private readonly decisions = new Set<(request: ApprovalRequest) => void>();
@@ -142,6 +168,22 @@ export class Approvals {
 	/** Send new requests to `target` on `channel` too, such as the owner's Telegram chat. */
 	notifyOn(channel: string, target: DeliveryTarget): void {
 		this.targets.push({ channel, target });
+	}
+
+	/** Send the requests a user may decide, as an approver, to `target` on `channel`. */
+	notifyUserOn(user: string, channel: string, target: DeliveryTarget): void {
+		const list = this.userTargets.get(user) ?? [];
+		list.push({ channel, target });
+		this.userTargets.set(user, list);
+	}
+
+	/**
+	 * Whether a user may decide a request: an owner always, an approver the config names for its tool unless the call
+	 * is their own. `undefined` stands for the owner of an agent without users.
+	 */
+	mayDecide(request: ApprovalRequest, user: { readonly name: string; readonly role: string } | undefined): boolean {
+		if (user === undefined || user.role === "owner") return true;
+		return request.user !== user.name && (request.approvers ?? []).includes(user.name);
 	}
 
 	/** Hear each new request, such as to print it in `gbot chat`. Returns a function that stops listening. */
@@ -283,14 +325,24 @@ export class Approvals {
 	 * with the request once decided: `approved`, `denied`, `expired`, or `cancelled`.
 	 */
 	async ask(
-		api: Pick<ToolExecutionApi, "taskId" | "commit" | "now">,
+		api: Pick<ToolExecutionApi, "taskId" | "commit" | "now"> & Partial<Pick<ToolExecutionApi, "conversationId">>,
 		call: { readonly tool: string; readonly args: JsonObject; readonly reason: string; readonly timeoutMs?: number },
 		context: Context,
 	): Promise<ApprovalRequest> {
 		const timeoutMs = call.timeoutMs ?? this.options.timeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS;
 		const reason = call.reason.trim() === "" ? "(no reason given)" : call.reason.trim();
 		const stored = await api.commit(
-			(tx) => this.request(tx, String(api.taskId), call.tool, call.args, reason, api.now(), timeoutMs),
+			(tx) =>
+				this.request(
+					tx,
+					String(api.taskId),
+					call.tool,
+					call.args,
+					reason,
+					api.now(),
+					timeoutMs,
+					this.options.userOf?.(api.conversationId),
+				),
 			context,
 		);
 		const request = stored.request;
@@ -310,6 +362,7 @@ export class Approvals {
 		reason: string,
 		now: number,
 		timeoutMs: number,
+		user?: string,
 	): Promise<{ request: ApprovalRequest; created: boolean }> {
 		const store = await tx.doc(ApprovalsDoc);
 		const existing = store.tasks[taskId];
@@ -327,12 +380,16 @@ export class Approvals {
 			expiresAt: new Date(now + timeoutMs).toISOString(),
 			status: "pending",
 		};
+		const approvers = approversOf(this.options.approvers, tool).filter((name) => name !== user);
+		if (user !== undefined) Object.assign(request, { user });
+		if (approvers.length > 0) Object.assign(request, { approvers });
 		store.requests[code] = request;
 		store.tasks[taskId] = code;
 		forget(store);
 		const delivery = this.options.delivery;
 		if (delivery !== undefined) {
-			for (const { channel, target } of this.targets) {
+			const approverTargets = approvers.flatMap((name) => this.userTargets.get(name) ?? []);
+			for (const { channel, target } of [...this.targets, ...approverTargets]) {
 				await delivery.create(tx, {
 					channel,
 					target: { ...target, approval: code, subject: `Approval needed [${code}]: ${tool}` },

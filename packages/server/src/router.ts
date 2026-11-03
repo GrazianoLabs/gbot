@@ -157,6 +157,7 @@ export class Router implements MessageRouter {
 	private readonly pending: { owner?: Pending; background?: Pending } = {};
 	private readonly running = new Set<Promise<unknown>>();
 	private readonly refuseBackground: (() => string | undefined) | undefined;
+	private readonly refuse: (() => string | undefined) | undefined;
 	private closed = false;
 
 	constructor(
@@ -165,12 +166,15 @@ export class Router implements MessageRouter {
 			readonly outbox?: Outbox;
 			/** Why background messages are refused now, such as a used-up budget; `undefined` admits them. */
 			readonly refuseBackground?: () => string | undefined;
+			/** Why every message is refused now, such as a user's used-up budget; `undefined` admits them. */
+			readonly refuse?: () => string | undefined;
 			readonly conversation?: Conversation;
 		} = {},
 	) {
 		this.host = host;
 		this.conversation = settings.conversation ?? host.root;
 		this.refuseBackground = settings.refuseBackground;
+		this.refuse = settings.refuse;
 		this.batchMs = settings.batchMs ?? 800;
 		this.maxBatch = settings.maxBatch ?? 4;
 		// Its own conversation's messages; the root's router also hears any not sent from a user's conversation.
@@ -214,7 +218,7 @@ export class Router implements MessageRouter {
 				// An observer must not stop the message.
 			}
 		}
-		const refused = priority === "background" ? this.refuseBackground?.() : undefined;
+		const refused = this.refuse?.() ?? (priority === "background" ? this.refuseBackground?.() : undefined);
 		if (refused !== undefined) {
 			this.settle(id, { id, status: "unanswered", reason: refused });
 			return id;

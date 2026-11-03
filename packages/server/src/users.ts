@@ -11,6 +11,7 @@ import {
 	defineDoc,
 	defineExtension,
 	type Extension,
+	GenerationTask,
 	type HookApi,
 	hook,
 	type SubmissionId,
@@ -21,9 +22,10 @@ import type { AgentHost } from "./agent-host.ts";
 import { HelpersDoc } from "./helpers.ts";
 import type { UserConversation } from "./rollouts.ts";
 import type { InboundMessage, MessageRouter, MessageStatus, ObservedMessage, Router, RouterEvent } from "./router.ts";
+import { dayOf } from "./usage.ts";
 
 /**
- * `owner`: everything, and answers approvals. `member`: talks to the agent and uses its tools but `schedule` and `memory_profile`; risky
+ * `owner`: everything, and answers approvals. `member`: talks to the agent and uses its tools but `schedule`; risky
  * calls wait for an owner. `guest`: talks only; no shell, files, computer, MCP or email tools.
  */
 export type Role = "owner" | "member" | "guest";
@@ -48,6 +50,8 @@ export interface UserSettings {
 	readonly token?: string;
 	/** Changes to what their role may use. */
 	readonly tools?: ToolPolicy;
+	/** Their own daily limit, in US dollars, over the model requests of their conversation and its helpers. */
+	readonly budget?: { readonly dailyUsd: number };
 }
 
 export type UsersSettings = Readonly<Record<string, UserSettings>>;
@@ -60,8 +64,8 @@ export const GUEST_TOOLS: readonly string[] = Object.freeze([
 	"skill_load",
 ]);
 
-/** What only owners may call by default: routines run in the first owner's conversation, and the core profile is theirs. */
-export const OWNER_TOOLS: readonly string[] = Object.freeze(["schedule", "memory_profile"]);
+/** What only owners may call by default: routines run in the first owner's conversation. */
+export const OWNER_TOOLS: readonly string[] = Object.freeze(["schedule"]);
 
 /** A user as gbot resolved them. */
 export interface User {
@@ -71,6 +75,7 @@ export interface User {
 	readonly telegram: readonly number[];
 	readonly tokenHash?: string;
 	readonly tools?: ToolPolicy;
+	readonly budget?: { readonly dailyUsd: number };
 }
 
 const NAME = /^[a-z][a-z0-9-]{0,30}$/;
@@ -118,6 +123,10 @@ export function validateUsers(users: UsersSettings, roles: RolesSettings | undef
 			tokens.set(user.token, name);
 		}
 		validatePolicy(user.tools, `${at}.tools`);
+		const usd = user.budget?.dailyUsd;
+		if (user.budget !== undefined && !(typeof usd === "number" && Number.isFinite(usd) && usd > 0)) {
+			throw new TypeError(`${at}.budget.dailyUsd must be a positive number of dollars`);
+		}
 	}
 	for (const [role, settings] of Object.entries(roles ?? {})) {
 		if (!ROLES.includes(role as Role)) throw new TypeError(`${where}: roles.${role} is not a role`);
@@ -163,6 +172,7 @@ export class Users {
 			telegram: [...(user.telegram ?? [])],
 			...(user.token === undefined ? {} : { tokenHash: hashToken(user.token) }),
 			...(user.tools === undefined ? {} : { tools: user.tools }),
+			...(user.budget === undefined ? {} : { budget: user.budget }),
 		}));
 		const primary = this.list.find((user) => user.role === "owner");
 		if (primary === undefined) throw new Error("users: at least one user must be an owner");
@@ -218,13 +228,15 @@ export class Users {
 type UsersStore = {
 	/** Each user's conversation, by name; the primary owner's is the root and is not listed. */
 	conversations: Record<string, number>;
+	/** Dollars each user spent, by day (`YYYY-MM-DD`) and name; the last week is kept. */
+	spent?: Record<string, Record<string, number>>;
 };
 
 export const UsersDoc = defineDoc<UsersStore>({
 	kind: "gbot.users",
 	version: 1,
 	scope: "session",
-	initial: () => ({ conversations: {} }),
+	initial: () => ({ conversations: {}, spent: {} }),
 	checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 20,
 });
 
@@ -238,14 +250,18 @@ export class UserConversations {
 	readonly extension: Extension;
 	private readonly byConversation = new Map<ConversationId, User>();
 	private readonly conversations = new Map<string, Conversation>();
+	private host: AgentHost | undefined;
+	private readonly now: () => number;
+	private spentToday: { day: string; users: Map<string, number> } = { day: "", users: new Map() };
 	/** Helpers' conversations, to the user who started each. */
 	private readonly helpers = new Map<ConversationId, User>();
 	/** Settles when `attach()` has; a run resumed before that waits, so no call slips past its user's role. */
 	private readonly attached: Promise<void>;
 	private settleAttached!: (error?: unknown) => void;
 
-	constructor(users: Users) {
+	constructor(users: Users, options: { readonly now?: () => number } = {}) {
 		this.users = users;
+		this.now = options.now ?? Date.now;
 		this.attached = new Promise<void>((resolve, reject) => {
 			this.settleAttached = (error) => (error === undefined ? resolve() : reject(error));
 		});
@@ -253,6 +269,16 @@ export class UserConversations {
 		this.extension = defineExtension({
 			name: "gbot.users",
 			hooks: [
+				hook(GenerationTask, {
+					// What each response cost, to the user whose conversation (or helper) made it.
+					afterResponse: async (message, api) => {
+						const cost = message.usage?.cost?.total ?? 0;
+						if (cost <= 0) return;
+						const user =
+							this.byConversation.get(api.conversationId) ?? (await this.helperUser(api.conversationId, api));
+						if (user !== undefined) await this.record(user, cost);
+					},
+				}),
 				hook(ToolTask, {
 					beforeTool: async (call, api) => {
 						try {
@@ -283,7 +309,11 @@ export class UserConversations {
 	}
 
 	private async open(host: AgentHost, context: Context): Promise<void> {
-		const known = (await host.harness.snapshot(UsersDoc, context))?.conversations ?? {};
+		this.host = host;
+		const stored = await host.harness.snapshot(UsersDoc, context);
+		const known = stored?.conversations ?? {};
+		const day = dayOf(this.now());
+		this.spentToday = { day, users: new Map(Object.entries(stored?.spent?.[day] ?? {})) };
 		const primary = this.users.primary;
 		for (const user of [primary, ...this.users.list.filter((other) => other !== primary)]) {
 			let conversation: Conversation | undefined;
@@ -315,6 +345,45 @@ export class UserConversations {
 		}
 	}
 
+	/** Add to what a user spent today, such as a request made for them outside their turns. */
+	async charge(user: User | string, usd: number): Promise<void> {
+		const known = typeof user === "string" ? this.users.get(user) : user;
+		if (known === undefined) throw new Error(`no user ${String(user)}`);
+		await this.record(known, usd);
+	}
+
+	private async record(user: User, usd: number): Promise<void> {
+		const day = dayOf(this.now());
+		const today = this.spentToday.day === day ? this.spentToday : { day, users: new Map<string, number>() };
+		this.spentToday = today;
+		today.users.set(user.name, (today.users.get(user.name) ?? 0) + usd);
+		const host = this.host;
+		if (host === undefined) return;
+		await host.root.commit(async (tx) => {
+			const doc = await tx.doc(UsersDoc);
+			const kept = Object.entries(doc.spent ?? {})
+				.sort(([a], [b]) => a.localeCompare(b))
+				.slice(-6)
+				.filter(([other]) => other !== day);
+			doc.spent = {
+				...Object.fromEntries(kept),
+				[day]: { ...doc.spent?.[day], [user.name]: (doc.spent?.[day]?.[user.name] ?? 0) + usd },
+			};
+		}, BACKGROUND_CONTEXT);
+	}
+
+	/** Dollars a user spent today. */
+	spent(user: string): number {
+		return this.spentToday.day === dayOf(this.now()) ? (this.spentToday.users.get(user) ?? 0) : 0;
+	}
+
+	/** Why a user's messages are refused now: their own daily budget is used up. */
+	refusal(user: string): string | undefined {
+		const limit = this.users.get(user)?.budget?.dailyUsd;
+		if (limit === undefined || this.spent(user) < limit) return undefined;
+		return `${user}'s daily budget of $${limit.toFixed(2)} is used up; ask again tomorrow`;
+	}
+
 	/** The user whose conversation started the helper with this conversation, if any. */
 	private async helperUser(id: ConversationId, api: Pick<HookApi, "snapshot">): Promise<User | undefined> {
 		const known = this.helpers.get(id);
@@ -344,6 +413,18 @@ export class UserConversations {
 	/** Every user's conversation, the first owner's (the root) first. */
 	get list(): UserConversation[] {
 		return [...this.conversations].map(([user, conversation]) => ({ user, conversation }));
+	}
+
+	/** The name of the user a conversation, or a helper's conversation seen by the tool hook, belongs to. */
+	userName(conversationId: unknown): string | undefined {
+		const id = conversationId as ConversationId;
+		return (this.byConversation.get(id) ?? this.helpers.get(id))?.name;
+	}
+
+	/** The user of a conversation other than the first owner's: for `Memory.useUsers()`. */
+	otherUser(conversationId: unknown): string | undefined {
+		const user = this.byConversation.get(conversationId as ConversationId);
+		return user === undefined || user === this.users.primary ? undefined : user.name;
 	}
 
 	/** Every user's conversation ID. */

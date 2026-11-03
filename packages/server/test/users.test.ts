@@ -25,6 +25,9 @@ const vault = defineTool({
 const ARGS: Record<string, Parameters<typeof fauxToolCall>[1]> = {
 	send_to_user: { text: "a note for you" },
 	helper: { action: "start", name: "scout", task: "call vault", wait: true },
+	memory_profile: { text: "Ann plays the cello." },
+	// The approval gate asks for a reason; the plain tool ignores it.
+	vault: { approval_reason: "to read the vault" },
 };
 
 // In an extension, so helpers get the tool too.
@@ -42,7 +45,11 @@ function scriptedModels() {
 	const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
 	const respond = (context: { messages: unknown[] }) => {
 		const messages = context.messages as { role: string; content: unknown }[];
-		const last = messages.at(-1) as { role: string; content: { type: string; text?: string }[] | string };
+		// Prompt sections arrive as system messages, so look past them.
+		const last = messages.findLast((message) => message.role !== "system") as {
+			role: string;
+			content: { type: string; text?: string }[] | string;
+		};
 		const text = (content: unknown) =>
 			typeof content === "string"
 				? content
@@ -91,7 +98,7 @@ const GUS = "gus-token-0123456789ab";
 
 const users: GbotConfig["users"] = {
 	marco: { role: "owner", email: ["marco@example.com"], token: MARCO },
-	ann: { role: "member", email: ["ann@example.com"], token: ANN },
+	ann: { role: "member", email: ["ann@example.com"], telegram: [4242], token: ANN },
 	gus: { role: "guest", token: GUS },
 };
 
@@ -226,6 +233,7 @@ describe("users and roles", () => {
 				.map((line) => (JSON.parse(line) as { gbot: { user?: string } }).gbot.user);
 		expect(await lines("")).toEqual(["marco", "ann"]);
 		expect(await lines("?user=ann")).toEqual(["ann"]);
+		expect(await lines("?exclude_user=ann")).toEqual(["marco"]);
 	});
 
 	it("takes each user's email into their conversation and answers them there", async () => {
@@ -317,5 +325,130 @@ describe("users and roles", () => {
 		expect(answer.body.text).toContain("[helper scout answered]");
 		expect(answer.body.text).toContain("vault is not available");
 		expect(ran).toEqual([]);
+	});
+
+	it("stops a user's turns once their own budget is used up, and only theirs", async () => {
+		await start({ users: { ...users, ann: { ...users?.ann, budget: { dailyUsd: 1.5 } } } });
+		expect((await ask(ANN, "one")).body.text).toMatch(/^1 messages/);
+		// The faux model costs nothing: charge Ann as two priced answers would.
+		await gbot!.users?.charge("ann", 1);
+		expect((await ask(ANN, "two")).body.text).toMatch(/^2 messages/);
+		await gbot!.users?.charge("ann", 1);
+		expect(gbot!.users?.spent("ann")).toBe(2);
+		const refused = await ask(ANN, "three");
+		expect(refused.body).toMatchObject({
+			status: "unanswered",
+			reason: "ann's daily budget of $1.50 is used up; ask again tomorrow",
+		});
+		expect((await ask(MARCO, "mine")).body.text).toMatch(/^1 messages/);
+		await gbot!.close();
+		gbot = undefined;
+		await start({ users: { ...users, ann: { ...users?.ann, budget: { dailyUsd: 1.5 } } } });
+		expect((await ask(ANN, "after a restart")).body).toMatchObject({ status: "unanswered" });
+	});
+
+	it("keeps what the agent learns about a member in their own profile", async () => {
+		await start({ memory: {} });
+		expect((await ask(ANN, "call memory_profile")).body.text).toBe("tool said: Profile of ann saved.");
+		expect((await gbot!.memory?.core())?.profile).toBe("");
+		const ann = gbot!.users!.conversation("ann").id;
+		expect(await gbot!.memory?.userProfile(ann)).toBe("Ann plays the cello.");
+		expect((await ask(MARCO, "call memory_profile")).body.text).toBe("tool said: Profile saved.");
+		expect((await gbot!.memory?.core())?.profile).toBe("Ann plays the cello.");
+	});
+
+	it("lets an approver decide a tool's requests, but never their own", async () => {
+		await start({ approvals: { tools: ["vault"], approvers: { vault: ["ann"] } } });
+		const post = (token: string, text: string) =>
+			fetch(`${gbot!.api.url}/v1/messages`, {
+				method: "POST",
+				headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+				body: JSON.stringify({ text }),
+			});
+		const pending = async (token: string) => {
+			const deadline = Date.now() + 5_000;
+			for (;;) {
+				const list = (await (await get(token, "/v1/approvals")).json()) as {
+					approvals: { code: string; status: string; user?: string; approvers?: string[] }[];
+				};
+				const found = list.approvals.filter((request) => request.status === "pending");
+				if (found.length > 0 || Date.now() > deadline) return found;
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			}
+		};
+		const decide = (token: string, code: string) =>
+			fetch(`${gbot!.api.url}/v1/approvals/${code}`, {
+				method: "POST",
+				headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+				body: JSON.stringify({ decision: "approve" }),
+			});
+
+		await post(ANN, "call vault");
+		const [own] = await pending(SERVER);
+		expect(own).toMatchObject({ user: "ann" });
+		expect(own?.approvers).toBeUndefined();
+		expect(await pending(ANN)).toEqual([]);
+		expect((await decide(ANN, own!.code)).status).toBe(404);
+		expect((await decide(MARCO, own!.code)).status).toBe(200);
+
+		await post(MARCO, "call vault");
+		const [marcos] = await pending(ANN);
+		expect(marcos).toMatchObject({ user: "marco", approvers: ["ann"] });
+		expect((await decide(ANN, marcos!.code)).status).toBe(200);
+		const deadline = Date.now() + 5_000;
+		while (ran.length < 2 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(ran).toHaveLength(2);
+	});
+
+	it("checks approvers name users", () => {
+		expect(() => resolveConfig({ agent, users, approvals: { approvers: { vault: ["zed"] } } })).toThrow(
+			"approvals.approvers.vault: zed is not a user",
+		);
+		expect(() => resolveConfig({ agent, approvals: { approvers: { vault: ["ann"] } } })).toThrow(
+			"`approvals.approvers` needs `users`",
+		);
+	});
+
+	it("takes a user's group message that mentions the bot as background work, with groups on", async () => {
+		const calls: { method: string; body: Record<string, unknown> }[] = [];
+		const fake: typeof fetch = async (url, init) => {
+			calls.push({ method: String(url).split("/").at(-1) ?? "", body: JSON.parse(String(init?.body)) });
+			return new Response('{"ok":true,"result":true}', { headers: { "content-type": "application/json" } });
+		};
+		gbot = await startGbot(
+			resolveConfig(
+				{
+					agent,
+					storage: dir,
+					http: { listen: "127.0.0.1:0", token: SERVER },
+					router: { batchMs: 0 },
+					memory: false,
+					helpers: false,
+					review: false,
+					compaction: false,
+					feedback: false,
+					users,
+					telegram: {
+						botToken: "123:abc",
+						webhookSecret: "telegram-secret-0123456789",
+						groups: true,
+						botUsername: "familybot",
+					},
+				},
+				dir,
+			),
+			{ models: scriptedModels(), telegram: { fetch: fake } },
+		);
+		const group = { id: -100, type: "supergroup", title: "Family" };
+		const say = (id: number, text: string, from = 4242) =>
+			gbot!.telegram!.receive({ update_id: id, message: { message_id: id, from: { id: from }, chat: group, text } });
+		expect(say(1, "dinner at eight?")).toEqual({ dropped: "a group message that does not mention the bot" });
+		expect(say(2, "@familybot hi", 999)).toEqual({ dropped: "user 999 is not a user of this agent" });
+		const taken = say(3, "@familybot what's on Saturday?") as { id: string };
+		await gbot.router.wait(taken.id);
+		const transcript = (await (await get(ANN, "/v1/transcript")).json()) as { items: { text: string }[] };
+		expect(transcript.items[0]?.text).toBe(`ann wrote in the Telegram group "Family":\n\nwhat's on Saturday?`);
+		// Background work: no reply in the group.
+		expect(calls.filter((call) => call.method === "sendMessage")).toEqual([]);
 	});
 });

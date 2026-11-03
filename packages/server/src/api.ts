@@ -214,8 +214,14 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		caller: { agent: ApiAgent; path: string; user: User },
 	): Promise<void> {
 		const { agent, path, user } = caller;
-		const messages = path === "/v1/messages" || path.startsWith("/v1/messages/") || path === "/v1/transcript";
-		if (!messages && user.role !== "owner") {
+		const own =
+			path === "/v1/messages" ||
+			path.startsWith("/v1/messages/") ||
+			path === "/v1/transcript" ||
+			// The requests they may decide, as an approver.
+			path === "/v1/approvals" ||
+			path.startsWith("/v1/approvals/");
+		if (!own && user.role !== "owner") {
 			return json(response, 403, { error: `${user.name} (${user.role}) may only send messages and read their own` });
 		}
 		return handleAgent(request, response, url, agent, path, user);
@@ -293,11 +299,20 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		}
 
 		if (approvals !== undefined && request.method === "GET" && path === "/v1/approvals") {
-			return json(response, 200, { approvals: await approvals.list() });
+			const all = await approvals.list();
+			return json(response, 200, {
+				approvals: user === undefined ? all : all.filter((found) => approvals.mayDecide(found, user)),
+			});
 		}
 		const approval = /^\/v1\/approvals\/([^/]+)$/.exec(path);
 		if (approvals !== undefined && approval !== null) {
 			const code = decodeURIComponent(approval[1] ?? "");
+			if (user !== undefined && user.role !== "owner") {
+				const found = await approvals.get(code);
+				if (found === undefined || !approvals.mayDecide(found, user)) {
+					return json(response, 404, { error: `no request ${code}` });
+				}
+			}
 			if (request.method === "GET") {
 				const found = await approvals.get(code);
 				return found === undefined
@@ -407,10 +422,12 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 				return json(response, 400, { error: "`since` and `until` must be dates or ISO times" });
 			}
 			const only = url.searchParams.get("user") ?? undefined;
+			const excluded = url.searchParams.getAll("exclude_user").flatMap((value) => value.split(","));
 			const result = await exportAgentRollouts(host.harness, host.root, {
 				agent: host.agent.name,
 				...(users === undefined ? {} : { users: users.list }),
 				...(only === undefined ? {} : { user: only }),
+				...(excluded.length === 0 ? {} : { excludeUsers: excluded }),
 				since,
 				until,
 				dropEmailBodies: url.searchParams.get("email_bodies") === "drop",
@@ -525,10 +542,9 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		const stop = router.subscribe((event) => {
 			if (user === undefined || event.user === user.name) send(event);
 		});
-		const stopApprovals =
-			user !== undefined && user.role !== "owner"
-				? undefined
-				: approvals?.subscribe((request) => send({ type: "approval", request }));
+		const stopApprovals = approvals?.subscribe((request) => {
+			if (user === undefined || approvals.mayDecide(request, user)) send({ type: "approval", request });
+		});
 		ws.on("close", () => {
 			stop();
 			stopApprovals?.();

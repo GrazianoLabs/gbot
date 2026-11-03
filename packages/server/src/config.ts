@@ -136,6 +136,11 @@ export interface TelemetrySettings {
 export interface ApprovalConfig {
 	readonly tools?: readonly string[];
 	readonly timeoutMs?: number;
+	/**
+	 * With `users`: users besides the owners who may decide a tool's requests, by tool name (`mcp__github__*` matches
+	 * by prefix), such as `{ send_email: ["ann"] }`. No one decides their own call's request unless they are an owner.
+	 */
+	readonly approvers?: Readonly<Record<string, readonly string[]>>;
 }
 
 /**
@@ -427,6 +432,16 @@ function validateAgent(config: AgentConfig, where: string): void {
 		throw new TypeError(`${where}: \`agent\` must be an agent made with defineAgent()`);
 	}
 	if (config.models !== undefined) validateJobModels(config.models, where);
+	if (config.approvals?.approvers !== undefined) {
+		if (config.users === undefined) throw new TypeError(`${where}: \`approvals.approvers\` needs \`users\``);
+		for (const [tool, names] of Object.entries(config.approvals.approvers)) {
+			for (const name of Array.isArray(names) ? names : [undefined]) {
+				if (typeof name !== "string" || config.users[name] === undefined) {
+					throw new TypeError(`${where}: approvals.approvers.${tool}: ${String(name)} is not a user`);
+				}
+			}
+		}
+	}
 	if (config.users !== undefined) {
 		validateUsers(config.users, config.roles, where);
 		for (const channel of ["email", "telegram"] as const) {

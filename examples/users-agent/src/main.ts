@@ -55,7 +55,7 @@ function scripted(): Models {
 			: (content as { text?: string }[]).map((block) => block.text ?? "").join("");
 	const respond = (context: { messages: unknown[] }) => {
 		const messages = context.messages as Message[];
-		const last = messages.at(-1) as Message;
+		const last = messages.findLast((message) => message.role !== "system") as Message;
 		if (last.role === "toolResult") return fauxAssistantMessage(`The tool answered: ${text(last.content)}`);
 		const use = /use (\S+)$/.exec(text(last.content).trim());
 		if (use !== null) return fauxAssistantMessage(fauxToolCall(use[1] as string, {}), { stopReason: "toolUse" });

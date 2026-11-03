@@ -94,7 +94,7 @@ describe("examples", () => {
 		expect(out).toContain("-> 1 message(s) here; my tools: family_calendar, helper, memory_log, memory_profile,");
 		expect(out).toContain("-> The tool answered: Saturday: Ann's recital at 4 pm.");
 		expect(out).toMatch(
-			/ann: Thanks!\n {2}-> 2 message\(s\) here; my tools: family_calendar, helper, memory_log, memory_search,/,
+			/ann: Thanks!\n {2}-> 2 message\(s\) here; my tools: family_calendar, helper, memory_log, memory_profile, memory_search,/,
 		);
 		expect(out).toContain("[error] Tool family_calendar is not available");
 		expect(out).toContain("ann reads the routines: 403");

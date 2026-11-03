@@ -130,6 +130,8 @@ export async function exportAgentRollouts(
 		readonly users?: readonly UserConversation[];
 		/** Only this user's turns. */
 		readonly user?: string;
+		/** Leave out these users' turns, such as someone who opted out of training data. */
+		readonly excludeUsers?: readonly string[];
 	},
 	context: Context = BACKGROUND_CONTEXT,
 ): Promise<RolloutExport> {
@@ -140,6 +142,7 @@ export async function exportAgentRollouts(
 	let skipped = 0;
 	for (const { user, conversation } of mains) {
 		if (options.user !== undefined && user !== options.user) continue;
+		if (user !== undefined && options.excludeUsers?.includes(user)) continue;
 		const result = await conversationRollouts(harness, conversation, { ...options, feedback }, context);
 		skipped += result.skipped;
 		rollouts.push(

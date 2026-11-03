@@ -3,7 +3,7 @@
 //   node packages/server/src/cli.ts serve [--config <file>] [--data <dir>] [--faux]
 //   node packages/server/src/cli.ts chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]
 //   node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]
-//   node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] | --dpo] [--include-model <ids>] [--user <name>] [--out <file>]
+//   node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] | --dpo] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--out <file>]
 //   node packages/server/src/cli.ts eval run <suite-module> [--k <n>] [--model <id>] [--concurrency <n>] [--only <ids>] [--out <dir>] [--keep] [--faux]
 //   node packages/server/src/cli.ts eval report <run-dir>
 //   node packages/server/src/cli.ts eval compare <baseline> <run> [--max-drop <share>]
@@ -91,7 +91,7 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
        gbot chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]
        gbot view [--listen <host:port>] [--vnc <host:port>] [--control]
        gbot export [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>]
-                   [--no-email-bodies] [--sft [--min-reward <r>] | --dpo] [--include-model <ids>] [--user <name>] [--out <file>]
+                   [--no-email-bodies] [--sft [--min-reward <r>] | --dpo] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--out <file>]
        gbot eval run <suite-module> [--k <n>] [--model <id>] [--variants <names>] [--concurrency <n>] [--only <ids>]
                      [--out <dir>] [--keep] [--faux] [--baseline <file>] [--save-baseline <file>] [--max-drop <share>]
        gbot eval report <run-dir>
@@ -128,6 +128,7 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
                        Anthropic's terms limit training other models on Claude's outputs); comma-separated
   --from <file>        read rollouts from a JSONL file, such as an eval run's rollouts.jsonl, instead of an agent
   --user <name>        only the turns of this user's conversation, for an agent with users
+  --exclude-user <names>  leave out these users' turns (comma-separated), such as someone who opted out of training
   --out <file>         write to a file instead of stdout
 
   eval run             run an eval suite (the module's default export or \`suite\`) and write results.jsonl,
@@ -417,8 +418,13 @@ async function exportCommand(values: Values): Promise<number> {
 	const training = values.sft || values.dpo;
 	if (values["include-model"] !== undefined && !training) throw new Error("--include-model goes with --sft or --dpo");
 	const loaded = values.from === undefined ? await loadRollouts(values) : await rolloutsFromFile(values.from);
-	if (values.from !== undefined && values.user !== undefined && typeof loaded !== "number") {
-		loaded.rollouts = loaded.rollouts.filter((rollout) => rollout.gbot.user === values.user);
+	if (values.from !== undefined && typeof loaded !== "number") {
+		const excluded = values["exclude-user"]?.split(",") ?? [];
+		loaded.rollouts = loaded.rollouts.filter(
+			(rollout) =>
+				(values.user === undefined || rollout.gbot.user === values.user) &&
+				(rollout.gbot.user === undefined || !excluded.includes(rollout.gbot.user)),
+		);
 	}
 	if (typeof loaded === "number") return loaded;
 	const { rollouts, skipped, source, name } = loaded;
@@ -521,6 +527,7 @@ async function loadRollouts(
 		...(until === undefined ? {} : { until: until.toISOString() }),
 		...(dropEmailBodies ? { email_bodies: "drop" } : {}),
 		...(values.user === undefined ? {} : { user: values.user }),
+		...(values["exclude-user"] === undefined ? {} : { exclude_user: values["exclude-user"] }),
 	});
 	const path = config.agents === undefined ? "/v1/rollouts" : `/v1/agents/${encodeURIComponent(name)}/rollouts`;
 	const token = config.http?.token ?? process.env.GBOT_TOKEN;
@@ -565,6 +572,7 @@ async function loadRollouts(
 				dropEmailBodies,
 				...(entry.users === undefined ? {} : { users: await storedUsers(harness, root, entry) }),
 				...(values.user === undefined ? {} : { user: values.user }),
+				...(values["exclude-user"] === undefined ? {} : { excludeUsers: values["exclude-user"].split(",") }),
 			});
 			rollouts = result.rollouts;
 			skipped = result.skipped;
@@ -619,6 +627,7 @@ function parseCli(argv: string[]) {
 			dpo: { type: "boolean", default: false },
 			"include-model": { type: "string" },
 			user: { type: "string" },
+			"exclude-user": { type: "string" },
 			from: { type: "string" },
 			"min-reward": { type: "string" },
 			kills: { type: "string" },

@@ -301,6 +301,10 @@ async function openAgent(
 	const secrets = entry.secrets === undefined ? undefined : new Secrets({ secrets: entry.secrets });
 	const delivery = new Delivery({ retryDelaysMs: options.retryDelaysMs, onLog });
 	const mcp = await configuredMcp(config, entry, onLog);
+	const users =
+		entry.users === undefined
+			? undefined
+			: new UserConversations(new Users(entry.users, entry.roles), { now: options.now });
 	const approvals = new Approvals({
 		agent,
 		...entry.approvals,
@@ -309,6 +313,7 @@ async function openAgent(
 		onLog,
 		now: options.now,
 		setTimer: options.setTimer,
+		...(users === undefined ? {} : { userOf: (id: unknown) => users.userName(id) }),
 	});
 	const jobs = await resolveJobModels(models, agent.model, entry.models);
 	const reviewer =
@@ -328,7 +333,7 @@ async function openAgent(
 				});
 	const memory = configuredMemory(config, entry, approvals);
 	const compaction = configuredCompaction(config, entry, onLog, jobs.compaction);
-	const users = entry.users === undefined ? undefined : new UserConversations(new Users(entry.users, entry.roles));
+	if (users !== undefined) memory?.useUsers(users);
 	// Where the owner hears about approvals, a used-up budget and replies to the agent's emails.
 	const ownerEmails = users === undefined ? (entry.email?.owners ?? []) : users.users.owners.flatMap((u) => u.email);
 	const ownerChats =
@@ -401,7 +406,11 @@ async function openAgent(
 					new Map(
 						users.users.list.map((user) => [
 							user.name,
-							new Router(host, { ...routerSettings, conversation: users.conversation(user.name) }),
+							new Router(host, {
+								...routerSettings,
+								conversation: users.conversation(user.name),
+								refuse: () => users.refusal(user.name),
+							}),
 						]),
 					),
 				);
