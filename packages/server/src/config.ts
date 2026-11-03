@@ -11,12 +11,12 @@ import type { FeedbackSettings } from "./feedback.ts";
 import type { GymSettings } from "./gym.ts";
 import type { HelperSettings } from "./helpers.ts";
 import { type JobModels, validateJobModels } from "./jobs.ts";
-import { Mcp, type McpServerSettings } from "./mcp.ts";
+import { Mcp, type McpComputer, type McpServerSettings } from "./mcp.ts";
 import { Memory, type MemoryOptions, type MemorySettings } from "./memory.ts";
 import { type ProviderSettings, validateProviders } from "./providers.ts";
 import type { ReviewSettings } from "./review.ts";
 import { type RoutineSpec, routineInput } from "./routines.ts";
-import type { SecretSettings } from "./secrets.ts";
+import type { SecretSettings, Secrets } from "./secrets.ts";
 import type { TelegramSettings } from "./telegram.ts";
 import type { OtlpOptions, TelemetryContext } from "./telemetry.ts";
 import type { BudgetOptions } from "./usage.ts";
@@ -341,6 +341,8 @@ export async function configuredMcp(
 	config: ResolvedConfig,
 	agentConfig: AgentConfig,
 	onLog?: (line: string) => void,
+	/** The agent's computer, for servers with `runOn: "computer"`, and its secrets, for their `secrets`. */
+	machine: { readonly computer?: unknown; readonly secrets?: Secrets } = {},
 ): Promise<Mcp | undefined> {
 	if (agentConfig.mcp === undefined || Object.keys(agentConfig.mcp).length === 0) return undefined;
 	const base = config.file === undefined ? process.cwd() : dirname(config.file);
@@ -350,7 +352,14 @@ export async function configuredMcp(
 			server.cwd === undefined || isAbsolute(server.cwd) ? server : { ...server, cwd: join(base, server.cwd) },
 		]),
 	);
-	return Mcp.open({ servers, cache: join(config.storage, "mcp", agentConfig.agent.name), onLog });
+	const computer = machine.computer as Partial<McpComputer> | undefined;
+	return Mcp.open({
+		servers,
+		cache: join(config.storage, "mcp", agentConfig.agent.name),
+		onLog,
+		...(typeof computer?.command === "function" ? { computer: computer as McpComputer } : {}),
+		...(machine.secrets === undefined ? {} : { secret: (name: string) => machine.secrets?.value(name) }),
+	});
 }
 
 /** The agent as configured: its model replaced by `model` when set. */

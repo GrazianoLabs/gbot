@@ -305,7 +305,9 @@ async function openAgent(
 				: options.onLog;
 	const secrets = entry.secrets === undefined ? undefined : new Secrets({ secrets: entry.secrets });
 	const delivery = new Delivery({ retryDelaysMs: options.retryDelaysMs, onLog });
-	const mcp = await configuredMcp(config, entry, onLog);
+	const agentTelemetry = telemetry.forAgent(agent.name);
+	const env = configuredComputer(config, entry, agentTelemetry);
+	const mcp = await configuredMcp(config, entry, onLog, { computer: env, secrets });
 	const users =
 		entry.users === undefined
 			? undefined
@@ -348,8 +350,6 @@ async function openAgent(
 		entry.email?.send === undefined || owner === undefined
 			? undefined
 			: new SendEmail({ ...entry.email.send, owner: address(owner), delivery, approvals, onLog });
-	const agentTelemetry = telemetry.forAgent(agent.name);
-	const env = configuredComputer(config, entry, agentTelemetry);
 	// Users' own machines, with computerPerUser "vm": closed with the agent.
 	const userEnvs: NonNullable<ReturnType<typeof configuredComputer>>[] = [];
 	const perUserEnv =

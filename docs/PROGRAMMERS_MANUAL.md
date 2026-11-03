@@ -1552,6 +1552,8 @@ export default defineConfig({
 		},
 		// A server on the host, over stdio: a child process of gbot.
 		recipes: { command: process.execPath, args: ["src/recipes-server.ts"], cwd: "." },
+		// A server on the agent's machine, over SSH: Playwright's, on the desktop image's Chrome.
+		browser: { runOn: "computer", command: "gbot-playwright-mcp", approval: "none" },
 		// A token that expires: a function value is called for every request.
 		tickets: {
 			url: "https://mcp.example.com/mcp",
@@ -1574,7 +1576,10 @@ export default defineConfig({
 | --- | --- | --- |
 | `url` | | A remote server's Streamable HTTP endpoint. Give `url` or `command` |
 | `headers` | none | Sent with every request to `url`. Read tokens from the environment; a function value is called for each request, so it can hand out a fresh token |
-| `command`, `args`, `env`, `cwd` | | Run the server on the host. It gets `PATH` and `env` only, not gbot's environment; `cwd` is relative to the config file |
+| `command`, `args`, `env`, `cwd` | | Run the server over stdio. On the host it gets `PATH` and `env` only, not gbot's environment; `cwd` is relative to the config file. On the machine `cwd` is a path there |
+| `runOn` | `"host"` | `"computer"`: run `command` on the agent's machine, as root, over SSH; see [On the agent's machine](#on-the-agents-machine) |
+| `install` | none | With `runOn: "computer"`: a shell command that installs the server there, run once and again only when it changes |
+| `secrets` | none | With `runOn: "computer"`: the agent's [secrets](#secrets) to give the server, as environment variables: `{ GITHUB_TOKEN: "github" }` |
 | `tools` | all | Offer only these tools, by the server's names |
 | `approval` | `"writes"` | `"writes"`: calls to tools the server does not mark read-only (`readOnlyHint`) wait for the owner's approval, as in [Approvals](#approvals); `"all"`; `"none"` |
 | `timeoutMs` | 120000 | How long one call may take |
@@ -1593,8 +1598,36 @@ How it behaves:
 - **Auth** is a token in a header. `refreshingToken({ clientId, clientSecret?, refreshToken, tokenUrl? })` keeps an
   OAuth access token fresh from a refresh token, for servers whose tokens expire. gbot does not run OAuth sign-in
   flows itself yet.
-- **In the VM.** Servers that act on the agent's computer (a filesystem or browser server) will run inside the microVM
-  later; for now run them on the host only if you trust them with the host.
+
+#### On the agent's machine
+
+A server that acts on the agent's computer, such as a browser or filesystem server, or one you do not trust with the
+host, runs on the machine with `runOn: "computer"`. It needs a computer that runs programs: `firecrackerComputer()` or
+`microvmComputer(testVm())`, not `"local"`.
+
+- **Start.** gbot runs `command` in the machine over the same SSH connection its tools use, at the server's first
+  call; with no tool list kept yet, it starts it at gbot's start instead, to list its tools. Its stdout is the MCP
+  channel; its stderr is dropped.
+- **Install once.** `install` runs before the first start, its output on stderr, and a marker in `/root/.gbot-mcp`
+  records it, so it runs again only when the command changes. The machine's disk keeps what it installed, so pin a
+  version (`npm install -g some-mcp@1.2.3`).
+- **No secrets by default.** The server gets its `env` and the secrets `secrets` names, nothing of gbot's
+  environment. They reach the machine in a file only root reads, which the shell deletes before the server starts, so
+  no value is on a command line. Tool results are redacted as for any tool.
+- **Saved and restored.** The machine is kept up while a call runs. When it is saved or stopped the server ends with
+  it, and the next call restores the machine and starts the server again. A server that keeps state in memory, such as
+  a browser session, starts fresh; what it wrote to disk is kept.
+- **Tool lists** are kept as for other servers; one listed before is not started at gbot's start, so the machine does
+  not boot for it, and its list is refreshed once it runs, for the next start.
+- **Users.** It runs as root on the first owner's machine, whatever `computerPerUser` says; deny its tools to roles that
+  should not have them.
+
+The desktop image (`setup.sh desktop`) has Playwright's MCP server, `@playwright/mcp` pinned in
+`infra/firecracker/versions.env`, as `gbot-playwright-mcp`: it opens the desktop's Chrome if it is closed and drives
+it over DevTools, so `gbot view` shows what it does. Arguments after the command go to the server.
+
+Example: [vm-mcp](../examples/vm-mcp/src/main.ts) runs a server on the machine, installed once and given one secret,
+and calls it again after a save; with `GBOT_FC=1` it uses Playwright's on the desktop image.
 
 #### GitHub
 
@@ -2921,7 +2954,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `Memory` | `new Memory({ skills?, logDays?, scratchpadDays?, timezone?, ownSkills?, approvals? })` | An agent's memory: `extension`, `attach(host)`, `core()`, `setProfile(text)`, `notes()`, `search(query, limit?)`, `listSkills()`; `gbot.memory` is the server's. See [Memory](#memory) |
 | `configuredMemory` | `(config, agentConfig, approvals?) => Memory \| undefined` | The memory a config gives an agent |
 | `Compaction` | `new Compaction({ outputs, at?, keepTurns?, model?, keepRecentTokens?, reserveTokens?, offloadBytes?, onLog? })` | An agent's context management: `extension` (the hooks and `output_read`), `settings(model, models)` (pi-durable's `compaction` settings), `attach(host)`, `compact(instructions?)`; `gbot.compaction` is the server's. See [Context and compaction](#context-and-compaction) |
-| `Mcp` | `await Mcp.open({ servers, cache, connectTimeoutMs?, onLog? })` | An agent's MCP servers: `extension` (their tools and the `mcp` section), `gated` (tools that need approval), `tools` (names by server), `close()`; `gbot.mcp` is the server's. See [MCP servers](#mcp-servers) |
+| `Mcp` | `await Mcp.open({ servers, cache, connectTimeoutMs?, onLog?, computer?, secret? })` | An agent's MCP servers: `extension` (their tools and the `mcp` section), `gated` (tools that need approval), `tools` (names by server), `close()`; `gbot.mcp` is the server's. See [MCP servers](#mcp-servers) |
 | `configuredMcp` | `(config, agentConfig, onLog?) => Promise<Mcp \| undefined>` | The MCP servers a config gives an agent, connected |
 | `refreshingToken` | `({ clientId, clientSecret?, refreshToken, tokenUrl?, marginMs? }) => () => Promise<string>` | `Bearer <token>`, renewed before it expires; a header value |
 | `exportRollouts` | `(conversation, { agent, since?, until?, dropEmailBodies? }, context?) => Promise<{ rollouts, skipped }>` | The rollouts of a conversation, such as `gbot.host.root`; see [Exporting rollouts](#exporting-rollouts) |
@@ -3004,7 +3037,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `firecrackerHostProblem` | `({ home?, tap?, image?, jailer? }?) => Promise<string \| undefined>` | Why this host cannot boot the VM, or `undefined` |
 | `firecrackerVm` | `(options) => MicroVm` | The Firecracker machine on its own |
 | `microvmComputer` | `(vm, { idleTimeoutMs?, idle?, onLog? }?) => MicrovmComputer` | Boot on first use, save or stop when idle, one directory per conversation |
-| `MicrovmComputer` | `(target) => Promise<RemoteExecutionEnv>` plus `start()`, `suspend()`, `stop()`, `close()`, `running`, `suspended`, `vm`, `forAccount(account)` | Pass it as `AgentHost.open({ env })`. `forAccount` is the same machine as a Linux account, made if missing, for a `MicroVm` with `accountCommand()` and `accountWorkspace()` (Firecracker's and `testVm()`'s) |
+| `MicrovmComputer` | `(target) => Promise<RemoteExecutionEnv>` plus `start()`, `suspend()`, `stop()`, `close()`, `running`, `suspended`, `vm`, `forAccount(account)`, `command(script, { env? })`, `hold(work)`, `onShutdown(listener)` | Pass it as `AgentHost.open({ env })`. `command` is the host command that runs a program in the machine, for `runOn: "computer"` MCP servers (a `MicroVm` with `shellCommand()`). `forAccount` is the same machine as a Linux account, made if missing, for a `MicroVm` with `accountCommand()` and `accountWorkspace()` (Firecracker's and `testVm()`'s) |
 | `testVm` | `({ root, name?, snapshots? }) => TestVm` | A `MicroVm` stand-in on this machine for tests; counts `starts`, `stops`, `suspends` and `restores`; `failNextSuspend()`, `failNextRestore()` |
 | `microvmConfig`, `guestMac` | | Firecracker's config file and the guest MAC, exported for tests |
 | `tapPool`, `claimTap`, `DEFAULT_TAP` | `(home, { sysNet?, uid? }?) => Promise<TapLink[]>`; `(home, stateDir, pool, prefer?) => Promise<TapLink>` | The tap devices in `<home>/taps` this user owns, and the one a machine holds; see [Tap devices](#tap-devices) |

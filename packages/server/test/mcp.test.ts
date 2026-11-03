@@ -1,10 +1,11 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { type JsonObject, MemoryStorage } from "@earendil-works/pi-durable";
+import { type MicrovmComputer, microvmComputer, testVm } from "@gbot/computer";
 import { defineAgent } from "@gbot/sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -143,6 +144,60 @@ describe("mcp", () => {
 		expect(gbot!.mcp?.tools.local).toEqual(["mcp__local__create_note"]);
 		expect(gbot!.approvals.tools).not.toContain("mcp__local__create_note");
 		expect(await ask("Note hi")).toContain("Saved note 1.");
+	});
+
+	it("runs a server on the agent's machine: installed once, given only the secrets it names, started again after a save", async () => {
+		process.env.GBOT_TEST_NOTES_TOKEN = "s3cret-notes-token";
+		const root = join(dir, "machine");
+		let computer: MicrovmComputer | undefined;
+		const mcp = {
+			vm: {
+				runOn: "computer" as const,
+				command: process.execPath,
+				args: [fixture],
+				install: "printenv NOTES_TOKEN > token.txt; printenv OTHER >> token.txt; echo ran >> installs.txt",
+				env: { PLAIN: "yes" },
+				secrets: { NOTES_TOKEN: "notes" },
+				approval: "none" as const,
+			},
+		};
+		const config = {
+			computer: () => {
+				computer = microvmComputer(testVm({ root }), { idleTimeoutMs: 0 });
+				return computer;
+			},
+			secrets: { notes: { env: "GBOT_TEST_NOTES_TOKEN" }, other: { env: "GBOT_TEST_NOTES_TOKEN" } },
+			mcp,
+		};
+		const note = { tool: "mcp__vm__create_note", args: { text: "hi" } };
+		await start(scripted([note, note]).models, config);
+		// No list yet: the server was started at start to list its tools.
+		expect(gbot!.mcp?.tools.vm).toHaveLength(3);
+		expect(await ask("Note hi")).toContain("Saved note 1.");
+		expect(await readFile(join(root, "token.txt"), "utf8")).toBe("s3cret-notes-token\n");
+		await computer!.suspend();
+		expect(await ask("Note hi again")).toContain("Saved note 1."); // A new process: the old one ended with the save.
+		expect(await readFile(join(root, "installs.txt"), "utf8")).toBe("ran\n");
+		await gbot!.close();
+		gbot = undefined;
+		await computer!.stop();
+
+		// With a list kept, gbot starts without booting the machine.
+		await start(scripted([note]).models, config);
+		expect(gbot!.mcp?.tools.vm).toHaveLength(3);
+		expect(computer!.running).toBe(false);
+		expect(await ask("Note")).toContain("Saved note 1.");
+		expect(computer!.running).toBe(true);
+		delete process.env.GBOT_TEST_NOTES_TOKEN;
+	});
+
+	it("refuses a server on the machine without a computer that runs programs", async () => {
+		await expect(Mcp.open({ servers: { vm: { runOn: "computer", command: "x" } }, cache: dir })).rejects.toThrow(
+			/needs a computer that runs programs/,
+		);
+		await expect(Mcp.open({ servers: { host: { command: "x", install: "true" } }, cache: dir })).rejects.toThrow(
+			/for runOn "computer"/,
+		);
 	});
 
 	it("keeps a server's last tool list when it is down at start", async () => {

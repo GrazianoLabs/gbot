@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { EnvTarget } from "@earendil-works/pi-durable";
 import { Connection, type ConnectionOptions, RemoteExecutionEnv, type RequestOptions } from "@earendil-works/pi-env";
@@ -37,6 +38,20 @@ export interface MicroVm {
 	accountCommand?(command: readonly string[], account: string): readonly string[];
 	/** The directory inside the machine that holds `account`'s working directories, in its home. */
 	accountWorkspace?(account: string): string;
+	/**
+	 * The host command that runs `script` with the machine's shell, its stdin and stdout joined to the command's, from
+	 * the command `start()` returned. Optional: a machine without it runs no programs of its own, such as MCP servers.
+	 */
+	shellCommand?(command: readonly string[], script: string): readonly string[];
+}
+
+/** What `MicrovmComputer.command()` takes. */
+export interface ProcessOptions {
+	/**
+	 * Environment variables for the program. They reach the machine in a file only root can read, which the shell
+	 * reads and deletes before the program starts, so they appear in no command line on the host or in the machine.
+	 */
+	readonly env?: Readonly<Record<string, string>>;
 }
 
 /** A Linux account name: lower case letters, digits, `-` and `_`, starting with a letter, at most 32 characters. */
@@ -93,6 +108,17 @@ export interface MicrovmComputer {
 	stop(): Promise<void>;
 	/** Save or stop the machine, as `idle` says, and stop the idle timer, for shutdown. */
 	close(): Promise<void>;
+	/**
+	 * Boot the machine if it is not running, and return the host command that runs `script`, a shell script, in it,
+	 * as root: a long-lived program such as an MCP server over stdio. The program ends when the machine is saved or
+	 * stopped (see `onShutdown()`), and a new command brings the machine back. Throws for a machine without
+	 * `shellCommand()`.
+	 */
+	command(script: string, options?: ProcessOptions): Promise<readonly string[]>;
+	/** Run `work` with the machine kept from idling, such as a call to a program `command()` started. */
+	hold<T>(work: () => Promise<T>): Promise<T>;
+	/** Call `listener` before the machine is saved or stopped. Returns a function that stops listening. */
+	onShutdown(listener: () => void | Promise<void>): () => void;
 }
 
 const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
@@ -114,6 +140,7 @@ export function microvmComputer(vm: MicroVm, options: MicrovmComputerOptions = {
 	let suspended = false;
 	let inFlight = 0;
 	let idleTimer: NodeJS.Timeout | undefined;
+	const shutdownListeners = new Set<() => void | Promise<void>>();
 	// Boots and shutdowns run one at a time, in the order asked.
 	let lifecycle: Promise<unknown> = Promise.resolve();
 	const serially = <T>(step: () => Promise<T>): Promise<T> => {
@@ -148,6 +175,15 @@ export function microvmComputer(vm: MicroVm, options: MicrovmComputerOptions = {
 		serially(async () => {
 			clearTimeout(idleTimer);
 			idleTimer = undefined;
+			if (running) {
+				for (const listener of shutdownListeners) {
+					try {
+						await listener();
+					} catch {
+						// A listener must not keep the machine up.
+					}
+				}
+			}
 			for (const open of connections.values()) open.close();
 			connections.clear();
 			if (how === "suspend" && vm.suspend !== undefined) {
@@ -238,8 +274,54 @@ export function microvmComputer(vm: MicroVm, options: MicrovmComputerOptions = {
 			environment(account, workspace, target, context);
 	};
 
+	const hold = async <T>(work: () => Promise<T>): Promise<T> => {
+		hooks.begin();
+		try {
+			return await work();
+		} finally {
+			hooks.end();
+		}
+	};
+
+	const command = async (script: string, process: ProcessOptions = {}): Promise<readonly string[]> => {
+		if (vm.shellCommand === undefined) throw new Error(`${vm.name} cannot run programs of its own`);
+		const shell = vm.shellCommand.bind(vm);
+		return hold(async () => {
+			const env = Object.entries(process.env ?? {});
+			for (const [name] of env) {
+				if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error(`${name} is not an environment variable name`);
+			}
+			let prefix = "";
+			if (env.length > 0) {
+				// Written through the daemon, so no value is ever on a command line.
+				const remote = new RemoteExecutionEnv({
+					connection: current(),
+					id: `gbot-vm:${vm.name}`,
+					cwd: vm.workspace,
+				});
+				const dir = `${vm.workspace}/.gbot-env`;
+				const file = `${dir}/${randomUUID()}`;
+				const made = await remote.exec(`mkdir -p ${dir} && chmod 700 ${dir}`, {}, BACKGROUND_CONTEXT);
+				if (!made.ok || made.value.exitCode !== 0) throw new Error(`${vm.name}: could not make ${dir}`);
+				const body = env.map(([name, value]) => `export ${name}=${quote(value)}\n`).join("");
+				const written = await remote.writeFile(file, body, BACKGROUND_CONTEXT);
+				if (!written.ok) throw written.error;
+				prefix = `. ${file} && rm -f ${file} && `;
+			}
+			return shell(await boot(), `${prefix}${script}`);
+		});
+	};
+
+	const onShutdown = (listener: () => void | Promise<void>) => {
+		shutdownListeners.add(listener);
+		return () => void shutdownListeners.delete(listener);
+	};
+
 	return Object.defineProperties(computer, {
 		vm: { value: vm },
+		command: { value: command },
+		hold: { value: hold },
+		onShutdown: { value: onShutdown },
 		forAccount: { value: forAccount },
 		running: { get: () => running },
 		suspended: { get: () => suspended },
@@ -280,4 +362,9 @@ class TrackedConnection extends Connection {
 
 export function safeSegment(id: string): string {
 	return id.replace(/[^A-Za-z0-9._-]/g, "_");
+}
+
+/** `text` as one POSIX shell word. */
+export function quote(text: string): string {
+	return `'${text.replaceAll("'", `'\\''`)}'`;
 }

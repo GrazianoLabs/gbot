@@ -71,6 +71,9 @@ export function testVm(options: TestVmOptions): TestVm {
 		accountWorkspace(account: string) {
 			return `${workspace}/home/${account}/conversations`;
 		},
+		shellCommand(_command: readonly string[], script: string) {
+			return ["sh", "-c", `cd ${JSON.stringify(workspace)} && ${script}`];
+		},
 		async start() {
 			await mkdir(workspace, { recursive: true });
 			starts++;

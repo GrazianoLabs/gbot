@@ -1,7 +1,8 @@
 // MCP servers as the agent's tools. gbot is the MCP client: each tool of a configured server becomes a durable tool
-// named `mcp__<server>__<tool>`. Servers are remote (Streamable HTTP) or, when the config gives a `command`, child
-// processes on the host (stdio). Their output reaches the model marked as untrusted. See "MCP servers" in
+// named `mcp__<server>__<tool>`. Servers are remote (Streamable HTTP) or, when the config gives a `command`, programs
+// over stdio: child processes on the host, or with `runOn: "computer"`, programs on the agent's machine over SSH. Their output reaches the model marked as untrusted. See "MCP servers" in
 // docs/PROGRAMMERS_MANUAL.md.
+import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -30,6 +31,24 @@ export interface McpServerSettings {
 	readonly args?: readonly string[];
 	readonly env?: Readonly<Record<string, string>>;
 	readonly cwd?: string;
+	/**
+	 * Where `command` runs: `"host"` (default), next to gbot; or `"computer"`, on the agent's machine (a VM), as root,
+	 * over SSH, for a server that acts on the machine, such as Playwright's on the desktop's Chrome. Such a server
+	 * starts at its first call, ends when the machine is saved or stopped, and starts again at the next. It gets no
+	 * secrets unless `secrets` names them.
+	 */
+	readonly runOn?: "host" | "computer";
+	/**
+	 * With `runOn: "computer"`: a shell command that installs the server on the machine, such as
+	 * `npm install -g some-mcp@1.2.3`. It runs once, before the first start, and again only when it changes; the
+	 * machine's disk keeps what it installed.
+	 */
+	readonly install?: string;
+	/**
+	 * With `runOn: "computer"`: the agent's `secrets` to give the server, as environment variables:
+	 * `{ GITHUB_TOKEN: "github" }`. Without it the machine gets none of them.
+	 */
+	readonly secrets?: Readonly<Record<string, string>>;
 	/** Offer only these tools, by the server's names. Default: all. */
 	readonly tools?: readonly string[];
 	/**
@@ -48,6 +67,17 @@ export interface McpOptions {
 	/** How long to wait for a server at start, in ms. Default 15000. */
 	readonly connectTimeoutMs?: number;
 	readonly onLog?: (line: string) => void;
+	/** The agent's machine, for servers with `runOn: "computer"`: a `MicrovmComputer`. */
+	readonly computer?: McpComputer;
+	/** A secret's value by name, for servers' `secrets`. */
+	readonly secret?: (name: string) => string | undefined;
+}
+
+/** What `runOn: "computer"` needs of the agent's machine; a `MicrovmComputer` has it. */
+export interface McpComputer {
+	command(script: string, options?: { readonly env?: Readonly<Record<string, string>> }): Promise<readonly string[]>;
+	hold<T>(work: () => Promise<T>): Promise<T>;
+	onShutdown(listener: () => void | Promise<void>): () => void;
 }
 
 /** A tool as an MCP server lists it. */
@@ -98,33 +128,54 @@ export class Mcp {
 		await Promise.all(
 			Object.entries(options.servers).map(async ([server, settings]) => {
 				validateServer(server, settings);
-				const connection = new Connection(server, settings, options.onLog);
-				connections.set(server, connection);
-				const cacheFile = join(options.cache, `${server}.json`);
-				let listed: McpTool[] | undefined;
-				try {
-					listed = await withTimeout(
-						connection.listTools(),
-						options.connectTimeoutMs ?? 15_000,
-						`${server}: no answer`,
-					);
-					await mkdir(options.cache, { recursive: true });
-					await writeFile(cacheFile, `${JSON.stringify(listed, null, 2)}\n`, { mode: 0o600 });
-					options.onLog?.(
-						`mcp: ${server} connected, ${listed.length} tools` +
-							(settings.tools === undefined
-								? ""
-								: `, offering ${listed.filter((tool) => settings.tools?.includes(tool.name)).length}`),
-					);
-				} catch (error) {
-					listed = await readFile(cacheFile, "utf8")
-						.then((text) => JSON.parse(text) as McpTool[])
-						.catch(() => undefined);
-					options.onLog?.(
-						`mcp: ${server} is not reachable (${(error as Error).message}); ` +
-							(listed === undefined ? "it has no tools until it is" : `using its last ${listed.length} tools`),
+				const onComputer = settings.runOn === "computer";
+				if (onComputer && options.computer === undefined) {
+					throw new TypeError(
+						`mcp.${server}: runOn "computer" needs a computer that runs programs, such as firecrackerComputer()`,
 					);
 				}
+				const env = onComputer ? computerEnv(server, settings, options.secret) : undefined;
+				const connection = new Connection(server, settings, options.onLog, options.computer, env);
+				connections.set(server, connection);
+				const cacheFile = join(options.cache, `${server}.json`);
+				const cached = () =>
+					readFile(cacheFile, "utf8")
+						.then((text) => JSON.parse(text) as McpTool[])
+						.catch(() => undefined);
+				let listed: McpTool[] | undefined;
+				// A server on the machine starts at its first call, so the machine does not boot for gbot's start.
+				if (onComputer) listed = await cached();
+				if (listed !== undefined) {
+					options.onLog?.(`mcp: ${server} runs on the computer; ${listed.length} tools, as last listed`);
+					// Its list as it is now, once it runs, for the next start.
+					connection.afterConnect = async (client) => {
+						const now = await listAll(client);
+						await writeFile(cacheFile, `${JSON.stringify(now, null, 2)}\n`, { mode: 0o600 });
+					};
+				} else
+					try {
+						listed = await withTimeout(
+							connection.listTools(),
+							options.connectTimeoutMs ?? 15_000,
+							`${server}: no answer`,
+						);
+						await mkdir(options.cache, { recursive: true });
+						await writeFile(cacheFile, `${JSON.stringify(listed, null, 2)}\n`, { mode: 0o600 });
+						options.onLog?.(
+							`mcp: ${server} connected, ${listed.length} tools` +
+								(settings.tools === undefined
+									? ""
+									: `, offering ${listed.filter((tool) => settings.tools?.includes(tool.name)).length}`),
+						);
+					} catch (error) {
+						listed = await cached();
+						options.onLog?.(
+							`mcp: ${server} is not reachable (${(error as Error).message}); ` +
+								(listed === undefined
+									? "it has no tools until it is"
+									: `using its last ${listed.length} tools`),
+						);
+					}
 				const offered = (listed ?? []).filter(
 					(tool) => settings.tools === undefined || settings.tools.includes(tool.name),
 				);
@@ -185,23 +236,42 @@ class Connection {
 	readonly server: string;
 	private readonly settings: McpServerSettings;
 	private readonly onLog?: (line: string) => void;
+	/** The agent's machine, for a server that runs there. */
+	private readonly computer?: McpComputer;
+	private readonly env?: Readonly<Record<string, string>>;
 
-	constructor(server: string, settings: McpServerSettings, onLog?: (line: string) => void) {
+	constructor(
+		server: string,
+		settings: McpServerSettings,
+		onLog?: (line: string) => void,
+		computer?: McpComputer,
+		env?: Readonly<Record<string, string>>,
+	) {
 		this.server = server;
 		this.settings = settings;
 		this.onLog = onLog;
+		if (settings.runOn === "computer" && computer !== undefined) {
+			this.computer = computer;
+			this.env = env;
+			// The server's process ends with the machine; let it go first, so the next call starts it again.
+			computer.onShutdown(() => this.reset());
+		}
+	}
+
+	/** Called once, after the first connection succeeds. */
+	afterConnect?: (client: Client) => Promise<void>;
+
+	/** Run `work` with the machine kept up, for a server that runs there. */
+	private held<T>(work: () => Promise<T>): Promise<T> {
+		return this.computer === undefined ? work() : this.computer.hold(work);
 	}
 
 	async listTools(): Promise<McpTool[]> {
-		const client = await this.connect();
-		const tools: McpTool[] = [];
-		let cursor: string | undefined;
-		do {
-			const page = await client.listTools(cursor === undefined ? {} : { cursor });
-			tools.push(...(page.tools as McpTool[]));
-			cursor = page.nextCursor;
-		} while (cursor !== undefined);
-		return tools;
+		return this.held(() => this.list());
+	}
+
+	private async list(): Promise<McpTool[]> {
+		return listAll(await this.connect());
 	}
 
 	async call(
@@ -216,16 +286,18 @@ class Connection {
 				timeout: options.timeoutMs,
 			})) as { content?: Content[]; structuredContent?: unknown; isError?: boolean };
 		};
-		try {
-			return await attempt();
-		} catch (error) {
-			if (options.signal?.aborted) throw error;
-			// The server may have restarted or dropped the session: connect again. Only a read-only call is sent twice.
-			await this.reset();
-			if (!options.retry) throw error;
-			this.onLog?.(`mcp: ${this.server} failed (${(error as Error).message}); connecting again`);
-			return attempt();
-		}
+		return this.held(async () => {
+			try {
+				return await attempt();
+			} catch (error) {
+				if (options.signal?.aborted) throw error;
+				// The server may have restarted or dropped the session: connect again. Only a read-only call is sent twice.
+				await this.reset();
+				if (!options.retry) throw error;
+				this.onLog?.(`mcp: ${this.server} failed (${(error as Error).message}); connecting again`);
+				return attempt();
+			}
+		});
 	}
 
 	async close(): Promise<void> {
@@ -235,7 +307,16 @@ class Connection {
 	private connect(): Promise<Client> {
 		if (this.client === undefined) {
 			const client = new Client({ name: "gbot", version: "0.0.0" });
-			const promise = client.connect(transport(this.settings)).then(() => client);
+			const promise = transport(this.settings, this.computer, this.env)
+				.then((made) => client.connect(made))
+				.then(() => {
+					const after = this.afterConnect;
+					this.afterConnect = undefined;
+					after?.(client).catch((error: unknown) =>
+						this.onLog?.(`mcp: ${this.server}: could not list its tools again (${(error as Error).message})`),
+					);
+					return client;
+				});
 			client.onclose = () => {
 				if (this.client === promise) this.client = undefined;
 			};
@@ -254,7 +335,32 @@ class Connection {
 	}
 }
 
-function transport(settings: McpServerSettings) {
+async function listAll(client: Client): Promise<McpTool[]> {
+	const tools: McpTool[] = [];
+	let cursor: string | undefined;
+	do {
+		const page = await client.listTools(cursor === undefined ? {} : { cursor });
+		tools.push(...(page.tools as McpTool[]));
+		cursor = page.nextCursor;
+	} while (cursor !== undefined);
+	return tools;
+}
+
+async function transport(
+	settings: McpServerSettings,
+	computer?: McpComputer,
+	env?: Readonly<Record<string, string>>,
+): Promise<StdioClientTransport | StreamableHTTPClientTransport> {
+	if (settings.command !== undefined && computer !== undefined) {
+		const [command, ...args] = await computer.command(computerScript(settings), { env });
+		return new StdioClientTransport({
+			command: command as string,
+			args,
+			// For ssh on the host; the machine gets only what `env` and `secrets` give it.
+			env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" },
+			stderr: "ignore",
+		});
+	}
 	if (settings.command !== undefined) {
 		return new StdioClientTransport({
 			command: settings.command,
@@ -277,6 +383,45 @@ function transport(settings: McpServerSettings) {
 	});
 }
 
+/** `text` as one POSIX shell word. */
+function shellWord(text: string): string {
+	return `'${text.replaceAll("'", `'\\''`)}'`;
+}
+
+/**
+ * The script that starts a server on the machine: its install, once per install command (a marker in
+ * `.gbot-mcp/` of the shell's start directory records it), then the server in its `cwd`. Install output goes to
+ * stderr, since stdout is the MCP channel.
+ */
+export function computerScript(settings: McpServerSettings): string {
+	const steps: string[] = [];
+	if (settings.install !== undefined) {
+		const marker = `.gbot-mcp/${createHash("sha256").update(settings.install).digest("hex").slice(0, 16)}`;
+		steps.push(
+			`if [ ! -e ${marker} ]; then { ${settings.install} ; } >&2 && mkdir -p .gbot-mcp && touch ${marker} || exit 1; fi`,
+		);
+	}
+	if (settings.cwd !== undefined) steps.push(`cd ${shellWord(settings.cwd)}`);
+	steps.push(`exec ${[settings.command as string, ...(settings.args ?? [])].map(shellWord).join(" ")}`);
+	return steps.join(" && ");
+}
+
+/** The environment of a server on the machine: its `env`, and the values of the secrets it names. */
+function computerEnv(
+	server: string,
+	settings: McpServerSettings,
+	secret: ((name: string) => string | undefined) | undefined,
+): Record<string, string> {
+	const env: Record<string, string> = { ...settings.env };
+	for (const [variable, name] of Object.entries(settings.secrets ?? {})) {
+		const value = secret?.(name);
+		if (value === undefined)
+			throw new TypeError(`mcp.${server}.secrets.${variable}: the agent has no secret ${name}`);
+		env[variable] = value;
+	}
+	return env;
+}
+
 function validateServer(server: string, settings: McpServerSettings): void {
 	if (!/^[A-Za-z0-9_-]+$/.test(server)) {
 		throw new TypeError(`mcp: server name ${JSON.stringify(server)} may use only letters, digits, - and _`);
@@ -286,6 +431,17 @@ function validateServer(server: string, settings: McpServerSettings): void {
 	}
 	if (settings.url !== undefined && !/^https?:\/\//.test(settings.url)) {
 		throw new TypeError(`mcp.${server}: \`url\` must be an http(s) URL`);
+	}
+	if (settings.runOn !== undefined && settings.runOn !== "host" && settings.runOn !== "computer") {
+		throw new TypeError(`mcp.${server}: \`runOn\` must be "host" or "computer"`);
+	}
+	if (settings.runOn === "computer" && settings.command === undefined) {
+		throw new TypeError(`mcp.${server}: runOn "computer" needs \`command\`, a program on the machine`);
+	}
+	if (settings.runOn !== "computer" && (settings.install !== undefined || settings.secrets !== undefined)) {
+		throw new TypeError(
+			`mcp.${server}: \`install\` and \`secrets\` are for runOn "computer"; give a host server \`env\``,
+		);
 	}
 	if (settings.approval !== undefined && !["writes", "all", "none"].includes(settings.approval)) {
 		throw new TypeError(`mcp.${server}: \`approval\` must be "writes", "all" or "none"`);

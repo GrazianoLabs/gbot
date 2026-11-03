@@ -687,8 +687,8 @@ desktop_stamp() {
 	local files
 	files=$(cd "$DESKTOP_DIR" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
 	cat "$TOOLS_IMAGE.stamp"
-	printf 'chrome %s %s\ndesktop-packages %s\nscreen %s\ndesktop-files %s\n' \
-		"$CHROME_VERSION" "$CHROME_ZIP_SHA256" "$DESKTOP_PACKAGES" "$SCREEN" "$files"
+	printf 'chrome %s %s\ndesktop-packages %s\nscreen %s\ndesktop-files %s\nplaywright-mcp %s\n' \
+		"$CHROME_VERSION" "$CHROME_ZIP_SHA256" "$DESKTOP_PACKAGES" "$SCREEN" "$files" "$PLAYWRIGHT_MCP_VERSION"
 }
 
 cmd_desktop() {
@@ -719,10 +719,11 @@ cmd_desktop() {
 	ssh_vm "cat >$work/chrome-linux64.zip" <"$zip"
 	note "installing $DESKTOP_PACKAGES, Chrome and the desktop services (output in $log)"
 	# shellcheck disable=SC2086 # one argument per package
-	ssh_vm bash "$work/install.sh" "$SCREEN" $DESKTOP_PACKAGES >"$log" 2>&1 ||
+	ssh_vm env PLAYWRIGHT_MCP_VERSION="$PLAYWRIGHT_MCP_VERSION" bash "$work/install.sh" "$SCREEN" $DESKTOP_PACKAGES >"$log" 2>&1 ||
 		die "building the desktop failed; the end of $log says why"
 	ok "installed $(grep -c '^Setting up ' "$log") packages, with dependencies"
 	ok "$(ssh_vm '/opt/chrome/chrome --version' | sed 's/ *$//') in /opt/chrome, for user agent"
+	ok "Playwright MCP $(ssh_vm 'playwright-mcp --version' | sed 's/ *$//'), as gbot-playwright-mcp"
 
 	local manifest="$RUN/manifest"
 	{
@@ -730,6 +731,7 @@ cmd_desktop() {
 		printf '\ngbot desktop image, built %s by infra/firecracker/setup.sh desktop\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 		printf 'chrome: Chrome for Testing %s (sha256 %s), in /opt/chrome\n' "$CHROME_VERSION" "$CHROME_ZIP_SHA256"
 		printf 'screen: %s\n' "$SCREEN"
+		printf 'playwright-mcp: @playwright/mcp %s, as /usr/local/bin/gbot-playwright-mcp\n' "$PLAYWRIGHT_MCP_VERSION"
 		printf 'desktop packages:\n'
 		ssh_vm "dpkg-query -W -f='  \${Package} \${Version}\n' $DESKTOP_PACKAGES"
 	} >"$manifest"
