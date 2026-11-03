@@ -261,7 +261,7 @@ export default defineConfig({
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `agent` | required, unless `agents` | The agent this server hosts |
-| `agents` | none | Several agents, each `{ agent, model?, computer?, router?, routines?, email?, telegram?, approvals? }`; see [Several agents on one server](#several-agents-on-one-server). Give either `agents` or the one agent's fields at the top level |
+| `agents` | none | Several agents, each `{ agent, model?, computer?, router?, routines?, email?, telegram?, approvals?, memory?, compaction? }`; see [Several agents on one server](#several-agents-on-one-server). Give either `agents` or the one agent's fields at the top level |
 | `model` | the agent's | Replaces the agent's model, for example to run it on Haiku 5.5 or Sonnet 5.5 |
 | `storage` | `.data` | Storage directory. Relative paths in the config are relative to the config file |
 | `computer` | `"local"` | `"local"` (a directory per conversation under `<storage>/computer`), or a function that returns a computer, such as `({ storage }) => firecrackerComputer({ stateDir: storage, image: "desktop" })`. The server closes it on exit |
@@ -274,6 +274,7 @@ export default defineConfig({
 | `telegram` | off | `{ owners, botToken?, webhookSecret?, webhookUrl?, notify? }`; see [Telegram](#telegram) |
 | `approvals.tools` | none | Tools that need the owner's approval besides those marked with `requireApproval()`, by name, such as `["bash"]`; see [Approvals](#approvals) |
 | `memory` | on | `{ skills?, logDays?, scratchpadDays?, timezone? }`, or `false` for none; see [Memory](#memory) |
+| `compaction` | on | `{ at?, keepTurns?, model?, keepRecentTokens?, reserveTokens?, offloadBytes? }`, or `false` to turn off automatic compaction and offloading; see [Context and compaction](#context-and-compaction) |
 | `approvals.timeoutMs` | 24 hours | How long the owner has to answer a request before the call is denied, unless the tool says otherwise |
 | `view` | off | `{ listen?, vnc?, control?, token? }`: serve the live view next to the API, as `gbot view` does |
 
@@ -414,6 +415,7 @@ WebSocket at `/v1/agents/researcher/events`.
 | `PUT /v1/memory/profile` | Body `{ text }`: replace the agent's core profile |
 | `GET /v1/memory/search?q=` | `{ hits: [{ kind, id, title, snippet }] }`: full-text search over notes and logs |
 | `GET /v1/memory/notes/:id` | One note `{ id, title, text, createdAt, updatedAt }`, or `404` |
+| `POST /v1/compact` | Body `{ instructions? }` (optional). `202 { taskId }`: summarize the older context now; see [Context and compaction](#context-and-compaction) |
 | `GET /v1/approvals` | `{ approvals: [request] }`: pending requests, oldest first, then the last 200 decided ones; see [Approvals](#approvals) |
 | `GET /v1/approvals/:code` | One request, or `404` |
 | `POST /v1/approvals/:code` | Body `{ decision: "approve" \| "deny" }`. `200` with the request, `404` for an unknown code, `409` for a request already decided or expired |
@@ -945,6 +947,50 @@ The owner reads and edits memory through the API: `GET /v1/memory`, `PUT /v1/mem
 
 Example: [memory-agent](../examples/memory-agent/src/main.ts) saves a profile, a log line and a note, restarts, and
 finds them again.
+
+### Context and compaction
+
+A long-lived agent's conversation outgrows any context window. gbot keeps it in bounds in two ways, both on unless the
+config says `compaction: false`, and the full history always stays in the agent's storage.
+
+**Long tool output goes to a file.** A tool result whose text is over 8 KB is written to
+`<storage>/outputs/<agent name>/<id>.txt`, and the model gets its first 1500 and last 500 characters, its size, and its
+output id instead. The agent reads the rest with the `output_read` tool, by line (`from_line`, `lines`) or by regular
+expression (`grep`). Images in a result are kept. A result that a tool's code gets back from a nested call is left
+alone, since the model never sees it.
+
+**Older turns are summarized.** When a request would put the context past 70% of the model's window, pi-durable starts
+a compaction in the background: the agent keeps working on its warm prompt cache, and the summary replaces the older
+entries at the next turn boundary. If the context reaches the window less `reserveTokens` before a summary is ready,
+the next request waits for one. The summary is written by Claude Haiku 5.5 unless `model` names another (`null` uses
+the agent's own model; when the summary model fails, the agent's model is tried, then pi-durable's own summarizer).
+What stays:
+
+| Kept | How |
+| --- | --- |
+| The system prompt, with memory and skills | Sections are not part of the history; they are always sent |
+| The latest context, roughly `keepRecentTokens` | Verbatim, tool calls and results included |
+| The last `keepTurns` turns (default 10) | Those not in the verbatim part are added to the summary word for word: what the owner said and what the agent answered, without tool calls, each cut to 2000 characters |
+| Everything older | The summary, which folds in any earlier summary |
+
+```typescript
+export default defineConfig({
+	agent,
+	compaction: {
+		at: 0.7,                                                       // share of the window that starts a compaction
+		keepTurns: 10,                                                 // turns that always stay word for word
+		model: { provider: "anthropic", modelId: "claude-haiku-5-5" }, // writes the summary; null: the agent's model
+		offloadBytes: 8192,                                            // tool output over this goes to a file; 0: never
+		// keepRecentTokens: a tenth of the window, at most 20000; reserveTokens: 16384
+	},
+});
+```
+
+The owner can compact now, with optional instructions for the summary, with `POST /v1/compact` or by typing
+`/compact keep the order numbers` in `gbot chat`. The summarizer's spend counts in the agent's usage.
+
+Example: [context-agent](../examples/context-agent/src/main.ts) offloads a 27 KB log, finds its error with
+`output_read`, and compacts a long conversation.
 
 ## 8. Durable tasks
 
@@ -1798,7 +1844,7 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `loadConfig`, `resolveConfig` | `(path?) => Promise<ResolvedConfig>`; `(config, base?, file?) => ResolvedConfig` | Import a config file; make a config's paths absolute |
 | `agentConfigs` | `(config) => AgentConfig[]` | The config's agents: `agents`, or the one at its top level |
 | `configuredAgent`, `configuredComputer` | `(agentConfig) => AgentDefinition`; `(config, agentConfig?) => env` | The agent with `model` applied; the computer the config names for it |
-| `startGbot` | `(config, { models?, storage?, onReport?, onLog?, now?, setTimer?, retryDelaysMs?, sendgrid?, telegram? }?) => Promise<Gbot>` | What `gbot serve` runs; `Gbot` is `{ agents, agent(name), host, router, routines, approvals, email?, telegram?, api, view?, close() }`. With several agents, `storage` is a function of the agent's name |
+| `startGbot` | `(config, { models?, storage?, onReport?, onLog?, now?, setTimer?, retryDelaysMs?, sendgrid?, telegram? }?) => Promise<Gbot>` | What `gbot serve` runs; `Gbot` is `{ agents, agent(name), host, router, routines, approvals, sendEmail?, memory?, compaction?, email?, telegram?, api, view?, close() }`. With several agents, `storage` is a function of the agent's name |
 | `Router` | `new Router(host, { batchMs?, maxBatch?, outbox? })` | `accept(message)`, `status(id)`, `wait(id)`, `subscribe(listener)`, `close()`; see [The router](#the-router) |
 | `EmailChannel` | `new EmailChannel({ ...settings, router, agentName, outbox?, apiBase?, fetch?, onLog? })` | `webhook`, `receive(email)`, `send(email)`, `close()`; `gbot.email` is the server's. See [Email](#email) |
 | `Delivery` | `new Delivery({ retryDelaysMs?, onLog? })` | Durable sends for an agent's channels: `extension`, `attach(host)`, `register(channel, send)`, `deliver({ channel, target, key?, submissionId? \| text })`, `wait(id)`. See [Delivery](#delivery) |
@@ -1806,6 +1852,10 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `Approvals` | `new Approvals({ agent, tools?, timeoutMs?, delivery?, onLog? })` | An agent's approval gates: `extension`, `attach(host)`, `notifyOn(channel, target)`, `subscribe(listener)`, `list()`, `get(code)`, `decide(code, "approve" \| "deny", by)`, `tools`; `gbot.approvals` is the server's. See [Approvals](#approvals) |
 | `Memory` | `new Memory({ skills?, logDays?, scratchpadDays?, timezone?, ownSkills?, approvals? })` | An agent's memory: `extension`, `attach(host)`, `core()`, `setProfile(text)`, `notes()`, `search(query, limit?)`, `listSkills()`; `gbot.memory` is the server's. See [Memory](#memory) |
 | `configuredMemory` | `(config, agentConfig, approvals?) => Memory \| undefined` | The memory a config gives an agent |
+| `Compaction` | `new Compaction({ outputs, at?, keepTurns?, model?, keepRecentTokens?, reserveTokens?, offloadBytes?, onLog? })` | An agent's context management: `extension` (the hooks and `output_read`), `settings(model, models)` (pi-durable's `compaction` settings), `attach(host)`, `compact(instructions?)`; `gbot.compaction` is the server's. See [Context and compaction](#context-and-compaction) |
+| `configuredCompaction` | `(config, agentConfig, onLog?) => Compaction \| undefined` | The context management a config gives an agent |
+| `carriedTurns`, `transcriptText`, `outputId`, `DEFAULT_SUMMARY_MODEL` | | The summary's helpers, exported for tests |
+| `AgentHostOptions.settings` | pi-durable `HarnessSettings` | Run policy, such as `compaction` thresholds |
 | `renderMemory`, `parseSkill`, `dateIn` | | The memory section's text, a skill file, a local date; exported for tests |
 | `SendEmail` | `new SendEmail({ ...settings, owner, delivery, approvals?, onLog? })` | The `send_email` tool and its record: `extension`, `attach(host)`, `list()`, `thread(sender, subject)`, `allowed(address)`; `gbot.sendEmail` is the server's |
 | `approvals.ask` | `(api, { tool, args, reason, timeoutMs? }, context) => Promise<ApprovalRequest>` | Ask the owner from inside a replay-safe tool, for a call that needs approval only sometimes |
@@ -1867,6 +1917,6 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 
 | Feature | Milestone |
 | --- | --- |
-| Compaction while the cache is warm, MCP, NeMo Gym rollout export | 5 (approval gates, `send_email` and layered memory have landed) |
+| MCP, NeMo Gym rollout export | 5 (approval gates, `send_email`, layered memory and compaction have landed) |
 | Postgres storage, helpers, shell-command auto-review, telemetry | 6 |
 | Eval runner, graders, simulated world | 7 |

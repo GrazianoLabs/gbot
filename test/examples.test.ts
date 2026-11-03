@@ -277,6 +277,19 @@ describe("examples", () => {
 		expect(out).toContain("# Packing list");
 	});
 
+	it("context-agent offloads a long log and compacts a long conversation", async () => {
+		const out = await example("context-agent");
+		expect(out).toContain("compaction: offloaded 27036 bytes of fetch_logs output as <id>");
+		expect(out).toContain("agent: One error: 438: 09:43:42 web-3 ERROR upstream payments.internal timed out");
+		expect(out).toMatch(/compaction: summarized \d+ messages with faux-summary/);
+		expect(out).toContain("compacted: true");
+		expect(out).toContain("the model sees a summary: true");
+		expect(out).toContain("the model sees note 1 word for word: false");
+		expect(out).toContain("the model sees note 16 word for word: true");
+		expect(out).toContain("storage keeps note 1: true");
+		expect(out).toContain("agent: web-3 is in rack C; it logged the payments timeout.");
+	});
+
 	it("gbot serve runs the example's config until it is stopped", async () => {
 		const data = await mkdtemp(join(tmpdir(), "gbot-serve-"));
 		const token = "test-token-0123456789";

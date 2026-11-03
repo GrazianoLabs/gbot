@@ -7,6 +7,7 @@ import type { EntryId, EntryRecord } from "@earendil-works/pi-durable";
 import { type WebSocket, WebSocketServer } from "ws";
 import type { AgentHost } from "./agent-host.ts";
 import type { ApprovalRequest, Approvals } from "./approvals.ts";
+import type { Compaction } from "./compaction.ts";
 import type { Memory } from "./memory.ts";
 import type { Router, RouterEvent } from "./router.ts";
 import type { RoutineSpec, Routines } from "./routines.ts";
@@ -25,6 +26,8 @@ export interface ApiAgent {
 	readonly sendEmail?: SendEmail;
 	/** Serves its `/memory` when given. */
 	readonly memory?: Memory;
+	/** Serves `POST /compact` when given. */
+	readonly compaction?: Compaction;
 }
 
 export interface ApiServerOptions {
@@ -124,7 +127,7 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		if (request.method === "GET" && url.pathname === "/v1/agents") return json(response, 200, { agents: names });
 		const routed = route(url.pathname);
 		if ("error" in routed) return json(response, 404, { error: routed.error });
-		const { host, router, routines, approvals, sendEmail, memory } = routed.agent;
+		const { host, router, routines, approvals, sendEmail, memory, compaction } = routed.agent;
 		const path = routed.path;
 
 		if (request.method === "POST" && path === "/v1/messages") {
@@ -251,6 +254,21 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 					? json(response, 404, { error: `no note ${id}` })
 					: json(response, 200, { id, ...found });
 			}
+		}
+
+		if (compaction !== undefined && request.method === "POST" && path === "/v1/compact") {
+			let body: { instructions?: unknown } = {};
+			try {
+				const text = await readBody(request);
+				if (text.trim() !== "") body = JSON.parse(text) as typeof body;
+			} catch (error) {
+				return json(response, 400, { error: `the body must be JSON: ${(error as Error).message}` });
+			}
+			if (body.instructions !== undefined && typeof body.instructions !== "string") {
+				return json(response, 400, { error: "`instructions` must be a string" });
+			}
+			const taskId = await compaction.compact(body.instructions, BACKGROUND_CONTEXT);
+			return json(response, 202, { taskId });
 		}
 
 		if (request.method === "GET" && path === "/v1/transcript") {

@@ -32,6 +32,8 @@ export interface AgentHostOptions {
 	/** The Harness clock, for tests on a fake clock: pass both, as pi-durable's `HarnessOptions` explains. */
 	readonly now?: HarnessOptions["now"];
 	readonly setTimer?: HarnessOptions["setTimer"];
+	/** pi-durable's run policy, such as `compaction` thresholds. */
+	readonly settings?: HarnessOptions["settings"];
 	/** Extra extensions to install and select next to the agent's own, such as the server's `send_to_user`. */
 	readonly extensions?: readonly Extension[];
 }
@@ -85,6 +87,7 @@ export class AgentHost {
 				onReport: options.onReport,
 				now: options.now,
 				setTimer: options.setTimer,
+				...(options.settings === undefined ? {} : { settings: options.settings }),
 			},
 			context,
 		);

@@ -61,7 +61,7 @@ From the lecture transcript, details the server must get right:
 | Router | Dedups inbound events, batches rapid messages into one turn, lets the owner steer, queues background events behind | gbot `Router` feeding `submit()` | Built (M4) |
 | Messaging | Channel adapters in and out; the agent's only user-facing tool is `send_to_user`; replies are durable deliveries, retried across restarts | HTTP and WebSocket, SendGrid email, Telegram webhooks | Built (M4) |
 | Scheduling | Cron routines and one-off reminders as sleeping tasks; the agent's `schedule` tool; catch-up for missed runs | `sleepUntil` tasks, `croner` | Built (M4) |
-| Context manager | Stable, ordered prompt sections; long tool output offloaded to files; compaction while cache is warm | pi-durable sections and compaction | Planned (M5) |
+| Context manager | Stable, ordered prompt sections; tool output over 8 KB offloaded to files and read back with `output_read`; background compaction at 70% of the window, Haiku summary, last 10 turns kept word for word | pi-durable sections, `CompactionTask` `beforeCompact` and `ToolTask` `afterTool` hooks, compaction settings | Built (M5) |
 | Memory | Core profile in every prompt, dated logs, scratchpad, searchable notes, Markdown skills | `defineDoc` session documents, prompt sections, an in-memory SQLite FTS5 index rebuilt at start, skill files | Built (M5) |
 | Tool gateway | Approval gates for irreversible actions, shell-command reviewer, secrets kept out of context | `wrapTool` wrappers (replay-safe, waiting on a session document), `beforeTool` / `afterTool` hooks | Approval gates built (M5); reviewer and secrets planned (M6) |
 | Computer manager | Boots, snapshots and restores the agent's Firecracker microVM, optionally under the jailer; live view | Firecracker and its jailer, pi-env `RemoteExecutionEnv` over SSH | Built (M3) |
@@ -167,7 +167,9 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
    or `gbot chat`; a request is stored with a four-character code and denied after 24 hours by default; no standing
    approvals *(PR (a))*; `send_email` (`email.send`: allowlist of addresses and domains, 20 a day and 5 per recipient
    without asking, owner copied, every email recorded, recipients' replies taken in as untrusted mail) *(PR (b))*; layered memory (profile, dated logs, expiring scratchpad, FTS5-searched notes and logs,
-   Markdown skills; agent-written skills need approval; per agent, on by default) *(PR (c))*.
+   Markdown skills; agent-written skills need approval; per agent, on by default) *(PR (c))*; compaction (background at
+   70% of the window, summary by Haiku, last 10 turns kept word for word, full history kept) and tool output over 8 KB
+   offloaded to a file *(PR (d))*.
 6. **Hardening:** Postgres storage, helpers as child conversations, shell-command auto-review, telemetry.
 7. **Evaluation:** eval runner, graders, simulated world; then the Gym agent endpoint and online evaluation.
 

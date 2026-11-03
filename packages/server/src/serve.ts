@@ -8,10 +8,12 @@ import type { HarnessOptions, Storage } from "@earendil-works/pi-durable";
 import { AgentHost } from "./agent-host.ts";
 import { type ApiServer, startApiServer, type Webhook } from "./api.ts";
 import { Approvals } from "./approvals.ts";
+import type { Compaction } from "./compaction.ts";
 import {
 	type AgentConfig,
 	agentConfigs,
 	configuredAgent,
+	configuredCompaction,
 	configuredComputer,
 	configuredMemory,
 	type ResolvedConfig,
@@ -59,6 +61,8 @@ export interface GbotAgent {
 	readonly sendEmail?: SendEmail;
 	/** The agent's memory, unless `memory: false`. */
 	readonly memory?: Memory;
+	/** Context management, unless `compaction: false`. */
+	readonly compaction?: Compaction;
 	readonly email?: EmailChannel;
 	readonly telegram?: TelegramChannel;
 }
@@ -73,6 +77,8 @@ export interface Gbot {
 	readonly approvals: Approvals;
 	readonly sendEmail?: SendEmail;
 	readonly memory?: Memory;
+	/** Context management, unless `compaction: false`. */
+	readonly compaction?: Compaction;
 	readonly email?: EmailChannel;
 	readonly telegram?: TelegramChannel;
 	readonly api: ApiServer;
@@ -162,6 +168,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 		approvals: first.approvals,
 		sendEmail: first.sendEmail,
 		memory: first.memory,
+		compaction: first.compaction,
 		email: first.email,
 		telegram: first.telegram,
 		api: started,
@@ -195,6 +202,7 @@ async function openAgent(
 	const delivery = new Delivery({ retryDelaysMs: options.retryDelaysMs, onLog });
 	const approvals = new Approvals({ agent, ...entry.approvals, delivery, onLog });
 	const memory = configuredMemory(config, entry, approvals);
+	const compaction = configuredCompaction(config, entry, onLog);
 	const owner = entry.email?.owners[0]?.trim().toLowerCase();
 	const sendEmail =
 		entry.email?.send === undefined || owner === undefined
@@ -210,6 +218,7 @@ async function openAgent(
 		storage,
 		models,
 		env,
+		settings: { compaction: compaction?.settings(agent.model, models) ?? { enabled: false } },
 		onReport: options.onReport,
 		now: options.now,
 		setTimer: options.setTimer,
@@ -220,6 +229,7 @@ async function openAgent(
 			approvals.extension,
 			...(sendEmail === undefined ? [] : [sendEmail.extension]),
 			...(memory === undefined ? [] : [memory.extension]),
+			...(compaction === undefined ? [] : [compaction.extension]),
 		],
 	});
 	routines.attach(host.harness, host.root);
@@ -227,6 +237,7 @@ async function openAgent(
 	approvals.attach(host);
 	await sendEmail?.attach(host);
 	await memory?.attach(host);
+	compaction?.attach(host);
 	const router = new Router(host, { ...entry.router, outbox });
 	let email: EmailChannel | undefined;
 	let telegram: TelegramChannel | undefined;
@@ -264,7 +275,7 @@ async function openAgent(
 		await host.close();
 		throw error;
 	}
-	return { name: agent.name, host, router, routines, approvals, sendEmail, memory, email, telegram, env };
+	return { name: agent.name, host, router, routines, approvals, sendEmail, memory, compaction, email, telegram, env };
 }
 
 /** Claude, with the key from `ANTHROPIC_API_KEY`. */
