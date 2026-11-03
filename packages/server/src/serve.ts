@@ -24,6 +24,7 @@ import { address, EmailChannel, emailWebhook } from "./email.ts";
 import type { Mcp } from "./mcp.ts";
 import type { Memory } from "./memory.ts";
 import { agentSchema, openPostgres } from "./postgres.ts";
+import { Reviewer } from "./review.ts";
 import { Outbox, Router } from "./router.ts";
 import { Routines } from "./routines.ts";
 import { SendEmail } from "./send-email.ts";
@@ -70,6 +71,8 @@ export interface GbotAgent {
 	readonly memory?: Memory;
 	/** Context management, unless `compaction: false`. */
 	readonly compaction?: Compaction;
+	/** The auto-review of `bash` and marked tools, unless `review: false`. */
+	readonly reviewer?: Reviewer;
 	/** The agent's MCP servers, when `mcp` is set. */
 	readonly mcp?: Mcp;
 	readonly email?: EmailChannel;
@@ -90,6 +93,8 @@ export interface Gbot {
 	readonly memory?: Memory;
 	/** Context management, unless `compaction: false`. */
 	readonly compaction?: Compaction;
+	/** The auto-review of `bash` and marked tools, unless `review: false`. */
+	readonly reviewer?: Reviewer;
 	/** The agent's MCP servers, when `mcp` is set. */
 	readonly mcp?: Mcp;
 	readonly email?: EmailChannel;
@@ -211,6 +216,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 		sendEmail: first.sendEmail,
 		memory: first.memory,
 		compaction: first.compaction,
+		reviewer: first.reviewer,
 		mcp: first.mcp,
 		email: first.email,
 		telegram: first.telegram,
@@ -255,6 +261,7 @@ async function openAgent(
 		delivery,
 		onLog,
 	});
+	const reviewer = entry.review === false ? undefined : new Reviewer({ ...entry.review, agent, approvals, onLog });
 	const memory = configuredMemory(config, entry, approvals);
 	const compaction = configuredCompaction(config, entry, onLog);
 	const owner = entry.email?.owners[0]?.trim().toLowerCase();
@@ -286,6 +293,7 @@ async function openAgent(
 			// Before the approval gates, which wrap the tools installed ahead of them.
 			...(mcp === undefined ? [] : [mcp.extension]),
 			approvals.extension,
+			...(reviewer === undefined ? [] : [reviewer.extension]),
 			...(sendEmail === undefined ? [] : [sendEmail.extension]),
 			...(memory === undefined ? [] : [memory.extension]),
 			...(compaction === undefined ? [] : [compaction.extension]),
@@ -294,6 +302,7 @@ async function openAgent(
 	routines.attach(host.harness, host.root);
 	delivery.attach(host);
 	approvals.attach(host);
+	reviewer?.attach(host);
 	await sendEmail?.attach(host);
 	await memory?.attach(host);
 	compaction?.attach(host);
@@ -356,6 +365,7 @@ async function openAgent(
 		sendEmail,
 		memory,
 		compaction,
+		reviewer,
 		mcp,
 		email,
 		telegram,

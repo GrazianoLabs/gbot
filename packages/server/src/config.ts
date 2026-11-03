@@ -9,6 +9,7 @@ import { Compaction, type CompactionSettings } from "./compaction.ts";
 import type { EmailSettings } from "./email.ts";
 import { Mcp, type McpServerSettings } from "./mcp.ts";
 import { Memory, type MemoryOptions, type MemorySettings } from "./memory.ts";
+import type { ReviewSettings } from "./review.ts";
 import { type RoutineSpec, routineInput } from "./routines.ts";
 import type { TelegramSettings } from "./telegram.ts";
 import type { OtlpOptions, TelemetryContext } from "./telemetry.ts";
@@ -70,6 +71,11 @@ export interface AgentConfig {
 	 * `command`. Tools a server does not mark read-only need the owner's approval unless `approval: "none"`.
 	 */
 	readonly mcp?: Readonly<Record<string, McpServerSettings>>;
+	/**
+	 * Auto-review of `bash` and of tools marked with `requireReview()`: static rules, then a small model that allows,
+	 * denies or asks the owner. On unless `false`.
+	 */
+	readonly review?: ReviewSettings | false;
 	/**
 	 * A daily spending limit. Once the agent's model requests reach it, the agent skips routines and background
 	 * messages until the next day (in the server's time zone), keeps answering the owner, and tells the owner once.
@@ -174,9 +180,24 @@ export function resolveConfig(config: GbotConfig, base = process.cwd(), file?: s
 export function agentConfigs(config: GbotConfig): readonly AgentConfig[] {
 	if (config.agents !== undefined) return config.agents;
 	if (config.agent === undefined) return [];
-	const { agent, model, computer, router, routines, email, telegram, approvals, memory, compaction, mcp, budget } =
-		config;
-	return [{ agent, model, computer, router, routines, email, telegram, approvals, memory, compaction, mcp, budget }];
+	const {
+		agent,
+		model,
+		computer,
+		router,
+		routines,
+		email,
+		telegram,
+		approvals,
+		memory,
+		compaction,
+		mcp,
+		review,
+		budget,
+	} = config;
+	return [
+		{ agent, model, computer, router, routines, email, telegram, approvals, memory, compaction, mcp, review, budget },
+	];
 }
 
 /**
@@ -279,6 +300,7 @@ function validate(config: GbotConfig, where: string): void {
 				"memory",
 				"compaction",
 				"mcp",
+				"review",
 				"budget",
 			] as const
 		).filter((field) => config[field] !== undefined);

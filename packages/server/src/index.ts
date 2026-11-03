@@ -92,6 +92,17 @@ export {
 export { type RefreshingTokenOptions, refreshingToken } from "./oauth.ts";
 export { agentSchema, openPostgres, PostgresDatabase, type PostgresStorageOptions, translate } from "./postgres.ts";
 export {
+	DEFAULT_REVIEW_MODEL,
+	DEFAULT_REVIEW_TIMEOUT_MS,
+	parseReview,
+	type Review,
+	Reviewer,
+	type ReviewerOptions,
+	type ReviewSettings,
+	type ReviewVerdict,
+	staticReview,
+} from "./review.ts";
+export {
 	exportRollouts,
 	ROLLOUT_SCHEMA,
 	type Rollout,

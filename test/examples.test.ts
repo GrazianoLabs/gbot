@@ -366,6 +366,20 @@ describe("examples", () => {
 		expect(out).toContain("redacted export keeps the subject: true");
 	});
 
+	it("reviewed-shell allows, denies and asks the owner about commands", async () => {
+		const out = await example("reviewed-shell");
+		expect(out).toContain("reviewed tools: bash");
+		expect(out).toContain("review: bash allow (rule: it only reads)");
+		expect(out).toContain("review: bash deny (rule: it touches a .env file of secrets)");
+		expect(out).toContain("review: bash allow (model: Creates a file in the workspace.)");
+		expect(out).toContain("review: bash deny (model: Force-pushing is not part of the request.)");
+		expect(out).toContain(
+			'owner is asked: bash "rm -rf old-logs" (Clear the old logs. Reviewer: It deletes a directory.)',
+		);
+		expect(out).toContain("owner: approved");
+		expect(out).toContain("workspace now: .env, notes.txt");
+	});
+
 	it("postgres-agent keeps the agent across a restart, in Postgres when a database is set", async () => {
 		const url = process.env.GBOT_TEST_POSTGRES_URL;
 		const out = await example("postgres-agent", { GBOT_DATABASE_URL: url ?? "" });
