@@ -98,7 +98,9 @@ log probabilities are not available from Anthropic's API and are left out.
 2. **Graders:** exact match, regex, JSON schema, tool-call assertions, state checks on the computer, LLM-as-judge
    rubrics, and NeMo Gym resources servers through `/verify`. *(M7 (a): answer, JSON, tool-call, budget and command
    graders, the last in any language, such as Python; scores from 0 to 1, weighted, with required graders; M7 (b):
-   `computerCheck()` state checks on the sample's machine)*
+   `computerCheck()` state checks on the sample's machine; M7 (c): graders of the simulated world; M7 (d): `judge()`, a
+   rubric of weighted criteria scored by Claude Sonnet 5.5 with its cost reported apart, and `gymVerify()`, a NeMo Gym
+   resources server's `/verify`)*
 3. **Simulated world:** fake clock for routines, simulated users, mocked connectors, policy-answered approvals.
    *(M7 (c): a suite `world` hosts each sample as `gbot serve` does, on a fake clock that `wait` steps move, with fake
    SendGrid and Telegram, an approval policy, a Haiku simulated user, and graders of emails, approvals, routines and

@@ -9,6 +9,8 @@ export interface GradeResult {
 	/** From 0 (worst) to 1 (best). */
 	readonly score: number;
 	readonly reason?: string;
+	/** What the grader spent on a model, such as a judge's; reported apart from the agent's cost. */
+	readonly costUsd?: number;
 }
 
 export interface GraderOptions {
@@ -324,6 +326,7 @@ export function command(
 				metrics: run.metrics,
 				workdir: run.workdir,
 				rollouts: run.rollouts,
+				world: run.world ?? null,
 			});
 			const { code, stdout, stderr } = await runCommand(argv, input, {
 				cwd: options.cwd,
