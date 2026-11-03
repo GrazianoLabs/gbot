@@ -94,6 +94,11 @@ const api = async (path: string, body?: unknown) => {
 	return (await response.json()) as Record<string, unknown>;
 };
 
+/** The answer's text, or why there is none (such as a model error). */
+function answerOf(body: Record<string, unknown>): string {
+	return typeof body.text === "string" ? body.text : `unanswered (${String(body.reason ?? JSON.stringify(body))})`;
+}
+
 let reports = 0;
 gbot.helpers?.subscribe((event) => {
 	if (event.type === "started") console.log(`  helper ${event.name} started (${event.profile})`);
@@ -112,12 +117,18 @@ try {
 		text: "Two questions: the largest city and the longest river in Italy.",
 		wait: true,
 	});
-	console.log(`agent: ${first.text}`);
-	for (let i = 0; i < 1000 && (reports < 2 || told.length < 2); i++) await new Promise((r) => setTimeout(r, 10));
+	console.log(`agent: ${answerOf(first)}`);
+	// Claude takes longer than the script: wait up to two minutes live, ten seconds offline.
+	for (
+		let i = 0;
+		typeof first.text === "string" && i < (live ? 12_000 : 1000) && (reports < 2 || told.length < 2);
+		i++
+	)
+		await new Promise((r) => setTimeout(r, 10));
 	for (const text of told.sort()) console.log(`agent to the user: ${text}`);
 
 	const quick = await api("/v1/messages", { text: "Quick: what is 6 times 7?", wait: true });
-	console.log(`agent: ${quick.text}`);
+	console.log(`agent: ${answerOf(quick)}`);
 
 	const { helpers } = (await api("/v1/helpers")) as { helpers: { name: string; profile: string; status: string }[] };
 	console.log(`helpers: ${helpers.map((h) => `${h.name} (${h.profile}, ${h.status})`).join(", ")}`);
