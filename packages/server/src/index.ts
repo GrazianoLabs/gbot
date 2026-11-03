@@ -69,6 +69,7 @@ export {
 	RoutineTask,
 	routineInput,
 } from "./routines.ts";
+export { baseSubject, SendEmail, type SendEmailOptions, type SendEmailSettings, type SentEmail } from "./send-email.ts";
 export {
 	anthropicModels,
 	echoModels,

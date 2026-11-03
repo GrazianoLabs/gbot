@@ -254,6 +254,19 @@ describe("examples", () => {
 		expect(out).toContain("posts published: 1");
 	});
 
+	it("outreach-agent emails an allowlisted address at once and another after the owner's yes", async () => {
+		const out = await example("outreach-agent");
+		expect(out).toContain('sendgrid: to ann@friends.example.org (cc owner@example.com): "Lunch on Friday?"');
+		expect(out).toMatch(/sendgrid: to owner@example.com: "Approval needed \[[A-Z0-9]{4}\]: send_email"/);
+		expect(out).toContain('sendgrid: to bob@elsewhere.example (cc owner@example.com): "Lunch on Friday?"');
+		expect(out).toContain(
+			'sendgrid: to owner@example.com: "Reply from ann@friends.example.org: Re: Lunch on Friday?"',
+		);
+		expect(out).toContain("email: dropped: eve@stranger.example is not an owner");
+		expect(out).toContain("the agent got Ann's reply as untrusted: true");
+		expect(out).toContain("recorded: ann@friends.example.org (allowlisted), bob@elsewhere.example (approved)");
+	});
+
 	it("gbot serve runs the example's config until it is stopped", async () => {
 		const data = await mkdtemp(join(tmpdir(), "gbot-serve-"));
 		const token = "test-token-0123456789";

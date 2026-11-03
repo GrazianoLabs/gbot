@@ -165,7 +165,8 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
    the details on 2026-11-03 (PR order: gates, `send_email`, memory, compaction, MCP, rollout export). Approval gates:
    `requireApproval()` or `approvals.tools` gates a tool; the owner alone answers, by Telegram button, email reply, API
    or `gbot chat`; a request is stored with a four-character code and denied after 24 hours by default; no standing
-   approvals *(PR (a))*.
+   approvals *(PR (a))*; `send_email` (`email.send`: allowlist of addresses and domains, 20 a day and 5 per recipient
+   without asking, owner copied, every email recorded, recipients' replies taken in as untrusted mail) *(PR (b))*.
 6. **Hardening:** Postgres storage, helpers as child conversations, shell-command auto-review, telemetry.
 7. **Evaluation:** eval runner, graders, simulated world; then the Gym agent endpoint and online evaluation.
 

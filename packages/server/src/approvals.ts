@@ -9,6 +9,7 @@ import {
 	defineExtension,
 	type Extension,
 	type JsonObject,
+	type ToolExecutionApi,
 	type ToolExecutionResult,
 	type ToolRegistration,
 	type Tx,
@@ -231,18 +232,11 @@ export class Approvals {
 			execute: async (args, api, context) => {
 				const { [REASON]: given, ...rest } = args as Record<string, unknown>;
 				const callArgs = rest as JsonObject;
-				const reason = typeof given === "string" && given.trim() !== "" ? given.trim() : "(no reason given)";
-				const taskId = String(api.taskId);
-				const stored = await api.commit(
-					(tx) => this.request(tx, taskId, tool.name, callArgs, reason, api.now(), timeoutMs),
+				const request = await this.ask(
+					api,
+					{ tool: tool.name, args: callArgs, reason: typeof given === "string" ? given : "", timeoutMs },
 					context,
 				);
-				let request = stored.request;
-				if (stored.created) {
-					this.options.onLog?.(`approvals: ${request.code} asks the owner to approve ${tool.name}`);
-					for (const listener of this.listeners) listener(request);
-				}
-				if (request.status === "pending") request = await this.waitFor(request, context);
 				if (request.status !== "approved") return refused(request);
 				if (request.run !== undefined) {
 					return errorResult(
@@ -257,6 +251,30 @@ export class Approvals {
 				return result;
 			},
 		};
+	}
+
+	/**
+	 * Ask the owner to approve one call of a tool, from inside that tool, and wait for the answer. The tool must be
+	 * replay-safe: after a restart its rerun finds the same request (one per tool call) and waits again. Resolves
+	 * with the request once decided: `approved`, `denied`, `expired`, or `cancelled`.
+	 */
+	async ask(
+		api: Pick<ToolExecutionApi, "taskId" | "commit" | "now">,
+		call: { readonly tool: string; readonly args: JsonObject; readonly reason: string; readonly timeoutMs?: number },
+		context: Context,
+	): Promise<ApprovalRequest> {
+		const timeoutMs = call.timeoutMs ?? this.options.timeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS;
+		const reason = call.reason.trim() === "" ? "(no reason given)" : call.reason.trim();
+		const stored = await api.commit(
+			(tx) => this.request(tx, String(api.taskId), call.tool, call.args, reason, api.now(), timeoutMs),
+			context,
+		);
+		const request = stored.request;
+		if (stored.created) {
+			this.options.onLog?.(`approvals: ${request.code} asks the owner to approve ${call.tool}`);
+			for (const listener of this.listeners) listener(request);
+		}
+		return request.status === "pending" ? this.waitFor(request, context) : request;
 	}
 
 	/** The call's stored request, or a new one, sent to the owner in the same commit. */
@@ -408,7 +426,8 @@ export function requestText(request: ApprovalRequest, channel: string): string {
 	].join("\n\n");
 }
 
-function refused(request: ApprovalRequest): ToolExecutionResult {
+/** The error result a refused call gives the model. */
+export function refused(request: ApprovalRequest): ToolExecutionResult {
 	const why =
 		request.status === "denied"
 			? "The owner denied it"

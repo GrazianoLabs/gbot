@@ -36,8 +36,10 @@ import {
 	resolveConfig,
 } from "./config.ts";
 import { Delivery } from "./delivery.ts";
+import { address } from "./email.ts";
 import { Outbox } from "./router.ts";
 import { Routines } from "./routines.ts";
+import { SendEmail } from "./send-email.ts";
 import { anthropicModels, echoModels, hostPort, openSqlite, startGbot } from "./serve.ts";
 import { type HostPort, startViewServer, viewUrl } from "./view.ts";
 
@@ -163,16 +165,31 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 	const routines = new Routines();
 	// Approval requests are printed here, and answered by typing `approve <code>` or `deny <code>`.
 	const approvals = new Approvals({ agent, ...entry.approvals });
+	// With email.send, the agent keeps its send_email tool here; what it sends goes out when the server runs again.
+	const delivery = new Delivery();
+	const owner = entry.email?.owners[0];
+	const sendEmail =
+		entry.email?.send === undefined || owner === undefined
+			? undefined
+			: new SendEmail({ ...entry.email.send, owner: address(owner), delivery, approvals });
 	const host = await AgentHost.open({
 		agent,
 		storage: await openSqlite(storagePath),
 		models: chosen.models,
 		env,
 		// Deliveries the server stored wait here for their channel, and go out when the server runs again.
-		extensions: [new Outbox().extension, routines.extension, new Delivery().extension, approvals.extension],
+		extensions: [
+			new Outbox().extension,
+			routines.extension,
+			delivery.extension,
+			approvals.extension,
+			...(sendEmail === undefined ? [] : [sendEmail.extension]),
+		],
 	});
 	routines.attach(host.harness, host.root);
 	approvals.attach(host);
+	delivery.attach(host);
+	await sendEmail?.attach(host);
 	approvals.subscribe((request) => console.log(`approval> ${requestText(request, "chat")}`));
 	console.error(`gbot: ${agent.name} ready, storage ${storagePath}. Type a message; Ctrl-D to quit.`);
 

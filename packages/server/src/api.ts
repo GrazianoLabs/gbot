@@ -9,6 +9,7 @@ import type { AgentHost } from "./agent-host.ts";
 import type { ApprovalRequest, Approvals } from "./approvals.ts";
 import type { Router, RouterEvent } from "./router.ts";
 import type { RoutineSpec, Routines } from "./routines.ts";
+import type { SendEmail } from "./send-email.ts";
 import type { HostPort } from "./view.ts";
 
 /** One agent the API serves. */
@@ -19,6 +20,8 @@ export interface ApiAgent {
 	readonly routines?: Routines;
 	/** Serves its `/approvals` when given. */
 	readonly approvals?: Approvals;
+	/** Serves its `/sent` when given. */
+	readonly sendEmail?: SendEmail;
 }
 
 export interface ApiServerOptions {
@@ -118,7 +121,7 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		if (request.method === "GET" && url.pathname === "/v1/agents") return json(response, 200, { agents: names });
 		const routed = route(url.pathname);
 		if ("error" in routed) return json(response, 404, { error: routed.error });
-		const { host, router, routines, approvals } = routed.agent;
+		const { host, router, routines, approvals, sendEmail } = routed.agent;
 		const path = routed.path;
 
 		if (request.method === "POST" && path === "/v1/messages") {
@@ -201,6 +204,10 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 					...(result.request === undefined ? {} : { request: result.request }),
 				});
 			}
+		}
+
+		if (sendEmail !== undefined && request.method === "GET" && path === "/v1/sent") {
+			return json(response, 200, { sent: await sendEmail.list() });
 		}
 
 		if (request.method === "GET" && path === "/v1/transcript") {
