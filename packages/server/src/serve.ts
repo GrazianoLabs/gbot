@@ -10,9 +10,10 @@ import { type ApiServer, startApiServer, type Webhook } from "./api.ts";
 import { Approvals } from "./approvals.ts";
 import { type AgentConfig, agentConfigs, configuredAgent, configuredComputer, type ResolvedConfig } from "./config.ts";
 import { Delivery } from "./delivery.ts";
-import { EmailChannel, emailWebhook } from "./email.ts";
+import { address, EmailChannel, emailWebhook } from "./email.ts";
 import { Outbox, Router } from "./router.ts";
 import { Routines } from "./routines.ts";
+import { SendEmail } from "./send-email.ts";
 import { TelegramChannel } from "./telegram.ts";
 import { type HostPort, startViewServer, type ViewServer } from "./view.ts";
 
@@ -46,6 +47,8 @@ export interface GbotAgent {
 	readonly routines: Routines;
 	/** The agent's approval gates: its pending and decided requests. */
 	readonly approvals: Approvals;
+	/** The `send_email` tool and its record, when `email.send` is set. */
+	readonly sendEmail?: SendEmail;
 	readonly email?: EmailChannel;
 	readonly telegram?: TelegramChannel;
 }
@@ -58,6 +61,7 @@ export interface Gbot {
 	readonly router: Router;
 	readonly routines: Routines;
 	readonly approvals: Approvals;
+	readonly sendEmail?: SendEmail;
 	readonly email?: EmailChannel;
 	readonly telegram?: TelegramChannel;
 	readonly api: ApiServer;
@@ -145,6 +149,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 		router: first.router,
 		routines: first.routines,
 		approvals: first.approvals,
+		sendEmail: first.sendEmail,
 		email: first.email,
 		telegram: first.telegram,
 		api: started,
@@ -177,6 +182,11 @@ async function openAgent(
 				: options.onLog;
 	const delivery = new Delivery({ retryDelaysMs: options.retryDelaysMs, onLog });
 	const approvals = new Approvals({ agent, ...entry.approvals, delivery, onLog });
+	const owner = entry.email?.owners[0]?.trim().toLowerCase();
+	const sendEmail =
+		entry.email?.send === undefined || owner === undefined
+			? undefined
+			: new SendEmail({ ...entry.email.send, owner: address(owner), delivery, approvals, onLog });
 	const env = configuredComputer(config, entry);
 	const storage =
 		typeof options.storage === "function"
@@ -190,11 +200,18 @@ async function openAgent(
 		onReport: options.onReport,
 		now: options.now,
 		setTimer: options.setTimer,
-		extensions: [outbox.extension, routines.extension, delivery.extension, approvals.extension],
+		extensions: [
+			outbox.extension,
+			routines.extension,
+			delivery.extension,
+			approvals.extension,
+			...(sendEmail === undefined ? [] : [sendEmail.extension]),
+		],
 	});
 	routines.attach(host.harness, host.root);
 	delivery.attach(host);
 	approvals.attach(host);
+	await sendEmail?.attach(host);
 	const router = new Router(host, { ...entry.router, outbox });
 	let email: EmailChannel | undefined;
 	let telegram: TelegramChannel | undefined;
@@ -206,6 +223,7 @@ async function openAgent(
 				outbox,
 				delivery,
 				approvals,
+				sendEmail,
 				agentName: agent.name,
 				...options.sendgrid,
 				onLog,
@@ -231,7 +249,7 @@ async function openAgent(
 		await host.close();
 		throw error;
 	}
-	return { name: agent.name, host, router, routines, approvals, email, telegram, env };
+	return { name: agent.name, host, router, routines, approvals, sendEmail, email, telegram, env };
 }
 
 /** Claude, with the key from `ANTHROPIC_API_KEY`. */

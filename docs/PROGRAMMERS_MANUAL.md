@@ -270,7 +270,7 @@ export default defineConfig({
 | `router.batchMs` | `800` | How long the router waits for more messages before submitting a batch; `0` submits each at once |
 | `router.maxBatch` | `4` | A batch this full is submitted at once |
 | `routines` | none | Routines the server keeps in step with this list; see [Routines](#routines) |
-| `email` | off | `{ from, owners, fromName?, apiKey?, inboundSecret?, notify?, requireAuth? }`; see [Email](#email) |
+| `email` | off | `{ from, owners, fromName?, apiKey?, inboundSecret?, notify?, requireAuth?, send? }`; see [Email](#email). `send` turns on the `send_email` tool: see [Emailing other people](#emailing-other-people) |
 | `telegram` | off | `{ owners, botToken?, webhookSecret?, webhookUrl?, notify? }`; see [Telegram](#telegram) |
 | `approvals.tools` | none | Tools that need the owner's approval besides those marked with `requireApproval()`, by name, such as `["bash"]`; see [Approvals](#approvals) |
 | `approvals.timeoutMs` | 24 hours | How long the owner has to answer a request before the call is denied, unless the tool says otherwise |
@@ -408,6 +408,7 @@ WebSocket at `/v1/agents/researcher/events`.
 | `POST /v1/messages` | Body `{ text, id?, wait? }`. Answers `202 { id, status }` at once, or with `wait: true` (or `?wait=true`) `200 { id, status: "done", text }` once answered |
 | `GET /v1/messages/:id` | The message's status: `waiting` (batching), `submitted`, `done` with `text`, or `unanswered` with `reason`. `?wait=true` waits. `404` for a message this process has not seen |
 | `GET /v1/transcript` | `{ items: [{ entryId, role, text }] }`: the active transcript's inputs (`user`), answers (`assistant`) and `send_to_user` messages |
+| `GET /v1/sent` | `{ sent: [{ to, cc, subject, text, at, approval }] }`: emails the agent sent with `send_email`, newest first, when `email.send` is set |
 | `GET /v1/approvals` | `{ approvals: [request] }`: pending requests, oldest first, then the last 200 decided ones; see [Approvals](#approvals) |
 | `GET /v1/approvals/:code` | One request, or `404` |
 | `POST /v1/approvals/:code` | Body `{ decision: "approve" \| "deny" }`. `200` with the request, `404` for an unknown code, `409` for a request already decided or expired |
@@ -583,6 +584,43 @@ dropped mail and failed sends, so a reply that went out leaves no line; SendGrid
 
 Example: [email-agent](../examples/email-agent/src/main.ts) plays SendGrid and the owner offline; its
 [gbot.config.ts](../examples/email-agent/gbot.config.ts) runs the agent for real.
+
+#### Emailing other people
+
+`email.send` gives the agent a `send_email` tool, for writing to people other than the owner:
+
+```typescript
+email: {
+	from: "bot@agent.example.com",
+	owners: ["you@example.com"],
+	send: {
+		allow: ["friends.example.org", "ann@example.com"], // domains (with their subdomains) and addresses
+		perDay: 20,              // default 20: emails in any 24 hours sent without asking
+		perRecipientPerDay: 5,   // default 5: the same, for one recipient
+		ccOwner: true,           // default true: the owner is copied on every email
+		replies: true,           // default true: recipients' replies reach the agent, marked untrusted
+	},
+},
+```
+
+The tool takes `to` (one address), `subject`, `text` and `approval_reason`. An email to an allowlisted address within
+the caps goes out at once. Anything else (an address off the list, or beyond either cap) waits for the owner's
+approval as described in [Approvals](#approvals). The request shows the recipient, the subject, the full text and why
+it needs approval. Denied or unanswered, nothing is sent and the agent is told. With no allowlist, every email needs
+approval. The owner's own address is refused: the agent answers the owner directly.
+
+Each email is sent as a [durable delivery](#delivery) from the agent's address, and recorded with how it was allowed
+(`allowlisted`, or the approval's code). `GET /v1/sent` lists the last 1000, newest first. The tool is replay-safe: a
+call cut off by a restart finds its stored request or email instead of sending twice.
+
+A recipient's reply comes back through the same Inbound Parse webhook. An email from someone the agent wrote to in the
+last 30 days, under the same subject (`Re:` and `Fwd:` aside), that passed DKIM or SPF, is taken in as a background
+message. The agent sees it wrapped in `<untrusted-email>`, with the instruction to treat it as data and ask the owner
+before acting on it. Its answer is not mailed to anyone. The owner gets a copy titled `Reply from <sender>: <subject>`.
+Mail from any other stranger is still dropped.
+
+Example: [outreach-agent](../examples/outreach-agent/src/main.ts) emails an allowlisted address, asks the owner before
+emailing another, and takes the first one's reply in as untrusted.
 
 ### Telegram
 
@@ -1707,6 +1745,8 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `Delivery` | `new Delivery({ retryDelaysMs?, onLog? })` | Durable sends for an agent's channels: `extension`, `attach(host)`, `register(channel, send)`, `deliver({ channel, target, key?, submissionId? \| text })`, `wait(id)`. See [Delivery](#delivery) |
 | `RETRY_DELAYS_MS` | | The default waits between attempts |
 | `Approvals` | `new Approvals({ agent, tools?, timeoutMs?, delivery?, onLog? })` | An agent's approval gates: `extension`, `attach(host)`, `notifyOn(channel, target)`, `subscribe(listener)`, `list()`, `get(code)`, `decide(code, "approve" \| "deny", by)`, `tools`; `gbot.approvals` is the server's. See [Approvals](#approvals) |
+| `SendEmail` | `new SendEmail({ ...settings, owner, delivery, approvals?, onLog? })` | The `send_email` tool and its record: `extension`, `attach(host)`, `list()`, `thread(sender, subject)`, `allowed(address)`; `gbot.sendEmail` is the server's |
+| `approvals.ask` | `(api, { tool, args, reason, timeoutMs? }, context) => Promise<ApprovalRequest>` | Ask the owner from inside a replay-safe tool, for a call that needs approval only sometimes |
 | `ApprovalRequest` | `{ code, agent, tool, args, reason, createdAt, expiresAt, status, decidedAt?, decidedBy?, run? }` | `status` is `pending`, `approved`, `denied`, `expired` or `cancelled` |
 | `approvalAnswer`, `requestText` | | Reads `approve K7Q2` or a `yes` under a request's subject; the text that asks the owner |
 | `emailWebhook` | `(secret, channels, onLog?) => Webhook` | One Inbound Parse webhook for several agents' email channels, routing by recipient |
@@ -1765,6 +1805,6 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 
 | Feature | Milestone |
 | --- | --- |
-| Layered memory, compaction while the cache is warm, MCP, a `send_email` tool for third parties (allowlist plus owner approval), NeMo Gym rollout export | 5 (approval gates have landed) |
+| Layered memory, compaction while the cache is warm, MCP, NeMo Gym rollout export | 5 (approval gates and `send_email` have landed) |
 | Postgres storage, helpers, shell-command auto-review, telemetry | 6 |
 | Eval runner, graders, simulated world | 7 |
