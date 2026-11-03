@@ -268,6 +268,32 @@ export function budget(
 }
 
 /**
+ * A check of the computer's state after the run: the command runs in the sample's working directory, on the agent's
+ * computer (the sample's microVM with a `machine`), and passes when it exits with `exitCode` (default 0) and, with
+ * `output`, prints that text or matches that pattern.
+ */
+export function computerCheck(
+	shell: string,
+	options: GraderOptions & { readonly exitCode?: number; readonly output?: string | RegExp } = {},
+): Grader {
+	const exitCode = options.exitCode ?? 0;
+	return grader(
+		options.name ?? shell,
+		async (run) => {
+			const { code, output } = await run.exec(shell);
+			if (code !== exitCode) return pass(false, `exit ${code}, wanted ${exitCode}: ${shorten(output)}`);
+			if (options.output === undefined) return pass(true, `exit ${code}`);
+			const ok =
+				typeof options.output === "string"
+					? output.includes(options.output)
+					: new RegExp(options.output.source, options.output.flags.replace("g", "")).test(output);
+			return pass(ok, ok ? `exit ${code}, output as wanted` : `output ${shorten(output)}`);
+		},
+		options,
+	);
+}
+
+/**
  * A grader in any language: gbot runs the command (for example `["python3", "grade.py"]`), writes the sample as JSON
  * on its stdin, and reads `{"score": <0..1>, "reason": "..."}` from the last line of its stdout. The JSON has
  * `suite`, `case`, `sample`, `inputs`, `answers`, `answer`, `unanswered`, `toolCalls`, `metrics`, `workdir` and

@@ -27,8 +27,8 @@ The system has three parts:
 > agent's `schedule` tool, email through SendGrid, Telegram, several agents per server, and durable delivery of
 > replies. Milestone 5: approval gates, `send_email`, layered memory, compaction and tool-output offload, MCP servers,
 > and NeMo Gym rollout export. Milestone 6, hardening: telemetry and budgets, shell-command review, secrets kept out of
-> context, helpers, Postgres storage. Milestone 7, evaluation, is under way: eval suites, graders (in any language) and
-> `gbot eval` so far. The API will change.
+> context, helpers, Postgres storage. Milestone 7, evaluation, is under way: eval suites, graders (in any language),
+> `gbot eval`, and a clean machine per sample so far. The API will change.
 
 ## Layout
 

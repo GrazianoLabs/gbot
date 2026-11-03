@@ -2291,6 +2291,49 @@ Each sample gets its own SQLite storage and working directory under a temporary 
 sent one after another, each after the previous answer. Samples run four at a time (`--concurrency`, `suite.concurrency`);
 a sample that runs longer than its case's `timeoutMs` (default 10 minutes) is an error.
 
+**Clean computers.** Give the suite a `machine` and each sample runs on a machine of its own, made from one
+prepared once per run, and stopped and deleted after the sample:
+
+```typescript
+import { computerCheck, defineSuite, firecrackerMachine, testMachine } from "@gbot/server";
+
+export default defineSuite({
+	name: "engineer",
+	agent,
+	machine: process.env.GBOT_FC === "1"
+		? firecrackerMachine({ memMib: 1024, setup })   // a microVM per sample, from a copy of the prepared disk
+		: testMachine({ setup }),                       // the same daemon on this machine, for CI
+	cases: [
+		{
+			id: "fix-duration",
+			input: "The tests in ./project fail. Find out why, fix it, and commit the fix.",
+			setup: async ({ exec }) => void (await exec("git clone -q ../durations project")),
+			graders: [
+				computerCheck("cd project && npm test", { required: true }),
+				computerCheck("cd project && git status --porcelain", { output: /^$/ }),
+			],
+		},
+	],
+});
+```
+
+- The machine's `setup({ env, exec })` runs once, in the directory that holds the samples' working directories, so
+  what it makes is at `..` from each sample. Use it for what every case needs: a repository, packages, data.
+- `firecrackerMachine(options)` takes `firecrackerComputer()`'s options without `stateDir`. The prepared VM is shut
+  down, which flushes its disk, and each sample boots its own VM from a copy of that disk (`cp --reflink=auto`, so a
+  copy-on-write file system copies nothing; about 2 s to boot, as a cold start). Without `setup`, each sample's disk is
+  a fresh copy of the image. Samples run at most as many at once as there are tap devices (four after
+  `setup.sh network`). A copied snapshot is not used: a snapshot names its disk's path and its guest's address, which
+  differ per sample.
+- `testMachine(options)` does the same with `testVm()`: the prepared directory is copied for each sample. It is what
+  the offline example and CI use.
+- A case's `setup({ workdir, env, exec })` runs in the sample's working directory before the first input, on the
+  sample's own machine, with or without `machine`.
+- Graders run before the machine stops. `computerCheck(command, { exitCode?, output? })` runs a command in the sample's
+  working directory and passes when it exits with `exitCode` (default 0) and its output contains the text or matches
+  the pattern; `run.exec(command)` does the same in a grader of your own. On a machine, `workdir` is a path inside it,
+  so a `command()` grader on the host cannot read it there: check the machine's state with `computerCheck()`.
+
 **Graders.** Each returns a score from 0 to 1 and a reason. Options for all: `name`, `weight` (default 1), `required`,
 `passAt` (the score that passes, default 1).
 
@@ -2303,9 +2346,10 @@ a sample that runs longer than its case's `timeoutMs` (default 10 minutes) is an
 | `toolCalled(name, { args?, min?, max? })` | The tool was called with arguments that contain `args` (strings may be regular expressions), `min` (default 1) to `max` times |
 | `toolNotCalled(name)`, `toolOrder(names)` | Never called; called in this order, other calls between allowed |
 | `noToolErrors()`, `answered()` | No tool call failed; every input got a final text answer |
+| `computerCheck(command, { exitCode?, output? })` | The command, run on the sample's computer in its working directory after the agent is done, exits with `exitCode` (default 0) and prints the text or matches the pattern |
 | `budget({ toolCalls?, requests?, tokens?, costUsd?, durationMs? })` | The sample stayed within each limit |
 | `command(argv, { cwd?, env?, timeoutMs? })` | A program in any language: it gets the sample as JSON on stdin and prints `{"score": 0..1, "reason": "..."}` as its last line |
-| `grader(name, (run) => ({ score, reason }))` | Your function: `run` has `inputs`, `answers`, `answer`, `unanswered`, `toolCalls`, `rollouts`, `metrics` and `workdir` |
+| `grader(name, (run) => ({ score, reason }))` | Your function: `run` has `inputs`, `answers`, `answer`, `unanswered`, `toolCalls`, `rollouts`, `metrics`, `workdir` and `exec(command)` |
 
 A command grader's JSON has `suite`, `case`, `sample`, `inputs`, `answers`, `answer`, `unanswered`, `toolCalls` (name,
 arguments, output, error, turn), `metrics`, `workdir` and `rollouts`; `GBOT_EVAL_WORKDIR` is set too. A Python grader:
@@ -2337,7 +2381,9 @@ case's messages as user messages), `expected_answer` from the case's `expected`,
 system messages are left out (the agent has its own instructions), and `expected_answer` is graded with
 `answerIncludes()` unless `{ graders: (line) => [...] }` says otherwise.
 
-Example: [eval-basics](../examples/eval-basics/src/suite.ts) grades a shop assistant on four cases, including a JSON
+Examples: [eval-vm](../examples/eval-vm/src/suite.ts) runs the bug fix from `bugfix-agent` and a small Python script
+on clean machines, graded by checking each machine, on Firecracker with `GBOT_FC=1`;
+[eval-basics](../examples/eval-basics/src/suite.ts) grades a shop assistant on four cases, including a JSON
 schema, a Python grader that checks a file the agent wrote, and a budget; offline its scripted model gets one basket
 wrong, so pass@2 is 100% and pass^2 75%.
 
@@ -2412,10 +2458,13 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `refreshingToken` | `({ clientId, clientSecret?, refreshToken, tokenUrl?, marginMs? }) => () => Promise<string>` | `Bearer <token>`, renewed before it expires; a header value |
 | `exportRollouts` | `(conversation, { agent, since?, until?, dropEmailBodies? }, context?) => Promise<{ rollouts, skipped }>` | The rollouts of a conversation, such as `gbot.host.root`; see [Exporting rollouts](#exporting-rollouts) |
 | `rolloutLines`, `ROLLOUT_SCHEMA`, `redactEmail` | | JSONL text; `gbot-rollout/1`; the email redaction |
-| `defineSuite` | `(suite: Suite) => Suite` | `{ name, agent, cases, graders?, k?, concurrency?, extensions?, computer? }`, checked; see [Evaluating agents](#evaluating-agents) |
-| `EvalCase` | `{ id, input, graders?, setup?, tags?, expected?, timeoutMs? }` | `input` is a message or several; `setup({ workdir, case, sample })` runs first |
+| `defineSuite` | `(suite: Suite) => Suite` | `{ name, agent, cases, graders?, k?, concurrency?, extensions?, computer?, machine? }`, checked; see [Evaluating agents](#evaluating-agents) |
+| `EvalCase` | `{ id, input, graders?, setup?, tags?, expected?, timeoutMs? }` | `input` is a message or several; `setup({ workdir, env, exec, case, sample })` runs first |
 | `runSuite` | `(suite, { models, model?, k?, concurrency?, only?, outDir?, keep?, onResult? }) => Promise<SuiteRun>` | `{ summary, results, dir? }`; what `gbot eval run` does |
 | `answerEquals`, `answerIncludes`, `answerMatches`, `answerJson`, `toolCalled`, `toolNotCalled`, `toolOrder`, `noToolErrors`, `answered`, `budget`, `command`, `grader` | `(..., { name?, weight?, required?, passAt? }) => Grader` | The graders; see [Evaluating agents](#evaluating-agents) |
+| `firecrackerMachine`, `testMachine` | `(options & { setup? }) => EvalMachine` | Clean machines for a suite's `machine`; an `EvalMachine` is `{ name, slots?(), prepare(dir), copy(dir) }` |
+| `computerCheck` | `(command, { exitCode?, output?, ... }) => Grader` | A check of the sample's computer after the run |
+| `execIn` | `(env, command) => Promise<{ code, output }>` | Run a command in a pi-durable environment |
 | `casesFromGym`, `gymLines` | `({ path } \| { text }, { graders? }?) => Promise<EvalCase[]>`; `(suite) => string` | NeMo Gym input JSONL in and out |
 | `summarize`, `report`, `toolCallsOf`, `jsonIn`, `partialMatch`, `EVAL_RESULT_SCHEMA` | | The summary and report of results, a sample's tool calls, the JSON in a text, argument matching, `gbot-eval/1` |
 | `mcpToolName`, `mcpToolResult` | | How a tool is named, and how its result reaches the model; exported for tests |
@@ -2493,4 +2542,4 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 | Feature | Milestone |
 | --- | --- |
 | MCP servers inside the microVM, OAuth sign-in for MCP servers | Later |
-| Clean VMs per eval case, simulated world, LLM judge, regression gates, feedback rewards, NeMo Gym endpoint | 7 |
+| Simulated world, LLM judge, regression gates, feedback rewards, NeMo Gym endpoint | 7 |

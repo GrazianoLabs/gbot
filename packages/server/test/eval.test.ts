@@ -5,6 +5,7 @@ import type { Context } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { defineTool } from "@earendil-works/pi-durable";
+import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { defineAgent } from "@gbot/sdk";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -17,6 +18,7 @@ import {
 	type CaseRun,
 	casesFromGym,
 	command,
+	computerCheck,
 	defineSuite,
 	grader,
 	gymLines,
@@ -24,6 +26,7 @@ import {
 	partialMatch,
 	runSuite,
 	summarize,
+	testMachine,
 	toolCalled,
 	toolNotCalled,
 	toolOrder,
@@ -109,6 +112,7 @@ function fakeRun(partial: Partial<CaseRun>): CaseRun {
 			compactions: 0,
 		},
 		workdir: "/tmp",
+		exec: async () => ({ code: 0, output: "" }),
 		...partial,
 	};
 }
@@ -307,6 +311,52 @@ describe("suites", () => {
 		const run = await runSuite(suite, { models: slow });
 		expect(run.results[0]?.status).toBe("error");
 		expect(run.results[0]?.error).toContain("timed out after 50 ms");
+	});
+
+	it("give each sample a clean copy of a prepared machine and check its state", async () => {
+		// Each sample appends to notes.txt; on a shared computer the second would see the first's line.
+		const coder = defineAgent({ ...agent, name: "coder", tools: [], extensions: [CodingTools] });
+		const shell = scripted((context) =>
+			context.messages.at(-1)?.role === "toolResult"
+				? fauxAssistantMessage("done")
+				: fauxAssistantMessage(
+						fauxToolCall("bash", { command: "echo sample >> ../shared/notes.txt; cat seed.txt" }),
+						{
+							stopReason: "toolUse",
+						},
+					),
+		);
+		let prepared = 0;
+		const suite = defineSuite({
+			name: "machines",
+			agent: coder,
+			k: 3,
+			machine: testMachine({
+				setup: async ({ exec }) => {
+					prepared++;
+					await exec("mkdir -p shared && echo base > shared/notes.txt");
+				},
+			}),
+			cases: [
+				{
+					id: "append",
+					input: "go",
+					setup: async ({ exec }) => {
+						await exec("echo seeded > seed.txt");
+					},
+					graders: [
+						computerCheck("cat ../shared/notes.txt", { output: /^base\nsample$/, required: true }),
+						computerCheck("test -f missing.txt", { exitCode: 1 }),
+						toolCalled("bash"),
+					],
+				},
+			],
+		});
+		const run = await runSuite(suite, { models: shell });
+		expect(prepared).toBe(1);
+		expect(run.results.map((result) => result.status)).toEqual(["pass", "pass", "pass"]);
+		expect(run.results[0]?.grades[0]?.reason).toBe("exit 0, output as wanted");
+		expect(() => defineSuite({ ...suite, computer: () => undefined })).toThrow("not both");
 	});
 
 	it("summarize with no graded samples", () => {

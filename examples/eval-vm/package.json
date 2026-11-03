@@ -1,0 +1,17 @@
+{
+	"name": "@gbot/example-eval-vm",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"start": "node src/main.ts",
+		"eval": "node ../../packages/server/src/cli.ts eval run src/suite.ts"
+	},
+	"dependencies": {
+		"@earendil-works/pi-ai": "1.4.0",
+		"@earendil-works/pi-durable": "1.4.0",
+		"@gbot/computer": "workspace:*",
+		"@gbot/sdk": "workspace:*",
+		"@gbot/server": "workspace:*"
+	}
+}
