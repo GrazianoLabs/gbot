@@ -1064,23 +1064,27 @@ export default defineConfig({
 	agent,
 	mcp: {
 		// A remote server, over Streamable HTTP. Header values are text, or a function called for every request.
-		drive: {
-			url: "https://drivemcp.googleapis.com/mcp/v1",
+		github: {
+			url: "https://api.githubcopilot.com/mcp/",
 			headers: {
-				authorization: refreshingToken({
-					clientId: process.env.GOOGLE_CLIENT_ID ?? "",
-					clientSecret: process.env.GOOGLE_CLIENT_SECRET,
-					refreshToken: process.env.GOOGLE_REFRESH_TOKEN ?? "",
-				}),
+				authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
+				"x-mcp-toolsets": "repos,issues,pull_requests", // GitHub's own header: which tool groups to offer
 			},
 		},
 		// A server on the host, over stdio: a child process of gbot.
 		recipes: { command: process.execPath, args: ["src/recipes-server.ts"], cwd: "." },
-		// Only two of GitHub's tools, and no approvals.
-		github: {
-			url: "https://api.githubcopilot.com/mcp/",
-			headers: { authorization: `Bearer ${process.env.GITHUB_TOKEN}` },
-			tools: ["get_issue", "list_issues"],
+		// A token that expires: a function value is called for every request.
+		tickets: {
+			url: "https://mcp.example.com/mcp",
+			headers: {
+				authorization: refreshingToken({
+					tokenUrl: "https://auth.example.com/oauth/token",
+					clientId: process.env.TICKETS_CLIENT_ID ?? "",
+					clientSecret: process.env.TICKETS_CLIENT_SECRET,
+					refreshToken: process.env.TICKETS_REFRESH_TOKEN ?? "",
+				}),
+			},
+			tools: ["get_ticket", "list_tickets"], // offer only these
 			approval: "none",
 		},
 	},
@@ -1108,26 +1112,28 @@ How it behaves:
   answered has no tools until the next start. A dropped connection is opened again on the next call.
 - **Tool changes** on a server take effect at the next start, so the tool list never changes mid-conversation.
 - **Auth** is a token in a header. `refreshingToken({ clientId, clientSecret?, refreshToken, tokenUrl? })` keeps an
-  OAuth access token fresh from a refresh token (Google's token endpoint by default). gbot does not run OAuth sign-in
+  OAuth access token fresh from a refresh token, for servers whose tokens expire. gbot does not run OAuth sign-in
   flows itself yet.
 - **In the VM.** Servers that act on the agent's computer (a filesystem or browser server) will run inside the microVM
   later; for now run them on the host only if you trust them with the host.
 
-#### Google Drive
+#### GitHub
 
-Google's remote Drive server (`https://drivemcp.googleapis.com/mcp/v1`, tools such as `search_files`,
-`read_file_content`, `create_file`) is in Google's Workspace Developer Preview. To use it:
+GitHub runs a remote MCP server at `https://api.githubcopilot.com/mcp/` (issues, pull requests, files, code search).
+To use it:
 
-1. In a Google Cloud project, enable the APIs: `gcloud services enable drive.googleapis.com drivemcp.googleapis.com
-   --project=PROJECT_ID`.
-2. Create an OAuth client (type Web application) and add the scopes `https://www.googleapis.com/auth/drive.readonly`
-   and `https://www.googleapis.com/auth/drive.file` to the consent screen.
-3. Get a refresh token for your account once, for example with the OAuth 2.0 Playground using your own client.
-4. Put `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `GOOGLE_REFRESH_TOKEN` in the server's environment and add the
-   `drive` entry above. `create_file` and `copy_file` then ask for approval; searches and reads do not.
+1. Create a fine-grained personal access token at
+   [github.com/settings/personal-access-tokens](https://github.com/settings/personal-access-tokens/new) for the
+   repositories the agent may see. For reading, give it read access to Contents, Issues, Pull requests and Metadata.
+2. Put it in the server's environment as `GITHUB_TOKEN` and add the `github` entry above.
+3. Choose its tools with GitHub's `x-mcp-toolsets` header (for example `repos,issues,pull_requests`). The header
+   `x-mcp-readonly: true` hides every tool that writes. Without it, tools such as `create_issue` ask for the owner's
+   approval, since GitHub marks only its reading tools read-only.
+
+The token decides what the agent can reach, so give it the fewest repositories and permissions that do the job.
 
 Example: [mcp-agent](../examples/mcp-agent/src/main.ts) uses a recipes server over HTTP and over stdio; its
-`gbot.config.ts` adds Drive when `GOOGLE_REFRESH_TOKEN` is set.
+`gbot.config.ts` adds GitHub, read-only, when `GITHUB_TOKEN` is set.
 
 ## 8. Durable tasks
 
