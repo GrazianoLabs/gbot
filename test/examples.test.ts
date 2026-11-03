@@ -17,10 +17,10 @@ function offlineEnv(): NodeJS.ProcessEnv {
 	return env;
 }
 
-async function example(name: string): Promise<string> {
+async function example(name: string, env: NodeJS.ProcessEnv = {}): Promise<string> {
 	const { stdout } = await run(process.execPath, ["src/main.ts"], {
 		cwd: join(root, name),
-		env: offlineEnv(),
+		env: { ...offlineEnv(), ...env },
 		timeout: 30_000,
 	});
 	return stdout;
@@ -364,6 +364,22 @@ describe("examples", () => {
 		expect(out).toContain("full export has the email body: true");
 		expect(out).toContain("redacted export has the email body: false");
 		expect(out).toContain("redacted export keeps the subject: true");
+	});
+
+	it("postgres-agent keeps the agent across a restart, in Postgres when a database is set", async () => {
+		const url = process.env.GBOT_TEST_POSTGRES_URL;
+		const out = await example("postgres-agent", { GBOT_DATABASE_URL: url ?? "" });
+		if (url === undefined) {
+			expect(out).toContain("GBOT_DATABASE_URL is not set: using SQLite");
+		} else {
+			expect(out).toContain("storage: Postgres schema gbot_example_pg_notes");
+			expect(out).toContain(
+				"second open: postgres: another process holds the storage in schema gbot_example_pg_notes",
+			);
+		}
+		expect(out).toContain("answer: echo: Remember this: the demo is on Friday");
+		expect(out).toMatch(/after restart: \d+ stored messages/);
+		expect(out).toContain("same request ID: stored answer");
 	});
 
 	it("telemetry sends spans, serves metrics and usage, and enforces the daily budget", async () => {

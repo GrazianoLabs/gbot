@@ -103,6 +103,16 @@ export interface GbotConfig extends Partial<AgentConfig> {
 	readonly agents?: readonly AgentConfig[];
 	/** Storage directory, shared by the agents: each lives in `<storage>/<agent name>.sqlite`. Default `.data`. */
 	readonly storage?: string;
+	/**
+	 * Keep the agents in Postgres instead of SQLite files: each in its own schema, `<schemaPrefix>_<agent name>`.
+	 * The storage directory still holds files such as offloaded tool output and skills.
+	 */
+	readonly postgres?: {
+		/** A `postgres://` connection string. Read it from the environment, such as `process.env.GBOT_DATABASE_URL`. */
+		readonly url: string;
+		/** Default `gbot`. */
+		readonly schemaPrefix?: string;
+	};
 	/** The HTTP and WebSocket API of `gbot serve`, for every agent on the server. */
 	readonly http?: {
 		/** `host:port`. Default `127.0.0.1:8080`. */

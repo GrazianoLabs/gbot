@@ -23,6 +23,7 @@ import { Delivery } from "./delivery.ts";
 import { address, EmailChannel, emailWebhook } from "./email.ts";
 import type { Mcp } from "./mcp.ts";
 import type { Memory } from "./memory.ts";
+import { agentSchema, openPostgres } from "./postgres.ts";
 import { Outbox, Router } from "./router.ts";
 import { Routines } from "./routines.ts";
 import { SendEmail } from "./send-email.ts";
@@ -267,7 +268,7 @@ async function openAgent(
 	const storage =
 		typeof options.storage === "function"
 			? await options.storage(agent.name)
-			: (options.storage ?? (await openSqlite(join(config.storage, `${agent.name}.sqlite`))));
+			: (options.storage ?? (await openAgentStorage(config, agent.name)));
 	const host = await AgentHost.open({
 		agent,
 		storage,
@@ -414,6 +415,24 @@ export function hostPort(value: string, name: string): HostPort {
 		throw new Error(`${name} wants host:port, such as 127.0.0.1:8080, not ${JSON.stringify(value)}`);
 	}
 	return { host: match[1] ?? match[2] ?? "", port };
+}
+
+/** An agent's storage as the config says: its Postgres schema with `postgres`, else `<storage>/<name>.sqlite`. */
+export async function openAgentStorage(config: ResolvedConfig, agent: string): Promise<Storage> {
+	if (config.postgres !== undefined) {
+		return await openPostgres({
+			url: config.postgres.url,
+			schema: agentSchema(agent, config.postgres.schemaPrefix),
+		});
+	}
+	return await openSqlite(join(config.storage, `${agent}.sqlite`));
+}
+
+/** Where an agent's storage is, for messages: its Postgres schema or its SQLite file. */
+export function agentStorageName(config: ResolvedConfig, agent: string): string {
+	return config.postgres === undefined
+		? join(config.storage, `${agent}.sqlite`)
+		: `Postgres schema ${agentSchema(agent, config.postgres.schemaPrefix)}`;
 }
 
 /** Imported when needed, so that commands without storage do not print Node's warning that SQLite is experimental. */

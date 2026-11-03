@@ -264,6 +264,7 @@ export default defineConfig({
 | `agents` | none | Several agents, each `{ agent, model?, computer?, router?, routines?, email?, telegram?, approvals?, memory?, compaction?, mcp? }`; see [Several agents on one server](#several-agents-on-one-server). Give either `agents` or the one agent's fields at the top level |
 | `model` | the agent's | Replaces the agent's model, for example to run it on Haiku 5.5 or Sonnet 5.5 |
 | `storage` | `.data` | Storage directory. Relative paths in the config are relative to the config file |
+| `postgres` | off | `{ url, schemaPrefix? }`: keep each agent in a Postgres schema instead of a SQLite file; see [Postgres storage](#postgres-storage) |
 | `computer` | `"local"` | `"local"` (a directory per conversation under `<storage>/computer`), or a function that returns a computer, such as `({ storage }) => firecrackerComputer({ stateDir: storage, image: "desktop" })`. The server closes it on exit |
 | `http.listen` | `127.0.0.1:8080` | Where the API listens. Use `0.0.0.0:8080` only behind a tunnel or on a trusted network |
 | `http.token` | `GBOT_TOKEN`, else random | The bearer token. A random one is printed at start; a configured one never is |
@@ -745,6 +746,40 @@ Each line has the fields NeMo Gym reads, in OpenAI Responses API shape, plus gbo
 Rollouts hold whatever the owner and the agent said. Keep them on the host unless you have checked them.
 
 Example: [rollout-export](../examples/rollout-export/src/main.ts) exports two turns, with and without email bodies.
+
+### Postgres storage
+
+By default each agent lives in a SQLite file, `<storage>/<agent name>.sqlite`. With `postgres` in the config, the
+server keeps each agent in a Postgres schema instead, `<schemaPrefix>_<agent name>` (dashes become underscores;
+default prefix `gbot`), created on first start:
+
+```ts
+export default defineConfig({
+	agents: [/* ... */],
+	storage: ".data", // still holds files: offloaded tool output, skills
+	postgres: { url: process.env.GBOT_DATABASE_URL ?? "" },
+});
+```
+
+It is the same storage as SQLite: pi-durable's SQL storage, run over one Postgres connection per agent. gbot
+translates the few SQLite-only parts of its SQL (strict tables, JSON checks, `INSERT OR IGNORE`, placeholders), so
+the agent behaves the same either way and the same conformance tests pass on both. What changes:
+
+- **One process per agent still.** On open the server takes a Postgres advisory lock for the schema; a second
+  server, `gbot chat` or `gbot export` on the same agent fails with `postgres: another process holds the storage in
+  schema <schema>` until the first one stops. The lock goes with the connection, so a crashed server frees it.
+- **A lost connection stops the agent.** Operations fail with `postgres: the connection was lost`; restart the
+  server (systemd does it for you, as in [Running gbot on a server](#running-gbot-on-a-server)). Nothing is lost:
+  every commit was durable before it returned.
+- **Backups** are `pg_dump --schema=gbot_<agent>`, while the server runs.
+- `gbot chat` and `gbot export` with `--config` read the agent from Postgres too.
+
+There is no migration from an existing SQLite file: a new schema starts a new agent. The test suite runs the
+Postgres tests when `GBOT_TEST_POSTGRES_URL` names a database (CI runs a Postgres service), and skips them otherwise.
+
+The [postgres-agent](../examples/postgres-agent/src/main.ts) example asks a question, shows a second open refused,
+restarts the server and finds the conversation; with `GBOT_DATABASE_URL` unset it runs the same steps on SQLite.
+To run Postgres on a server without root, see [Postgres without root](../README.md#postgres-without-root) in the README.
 
 ### Telemetry, cost and budgets
 
@@ -2082,6 +2117,10 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `loadConfig`, `resolveConfig` | `(path?) => Promise<ResolvedConfig>`; `(config, base?, file?) => ResolvedConfig` | Import a config file; make a config's paths absolute |
 | `agentConfigs` | `(config) => AgentConfig[]` | The config's agents: `agents`, or the one at its top level |
 | `configuredAgent`, `configuredComputer` | `(agentConfig) => AgentDefinition`; `(config, agentConfig?) => env` | The agent with `model` applied; the computer the config names for it |
+| `openPostgres` | `({ url, schema }) => Promise<Storage>` | An agent's storage in a Postgres schema; fails if another process holds it. See [Postgres storage](#postgres-storage) |
+| `agentSchema` | `(agent, prefix = "gbot") => string` | The schema `gbot serve` uses for an agent |
+| `openAgentStorage`, `agentStorageName` | `(config, agent) => Promise<Storage>`, `(config, agent) => string` | An agent's storage as the config says (Postgres or SQLite), and where it is, for messages |
+| `PostgresDatabase`, `translate` | | The SQL facade over one `pg` connection, and SQLite-to-Postgres SQL translation |
 | `startGbot` | `(config, { models?, storage?, onReport?, onLog?, now?, setTimer?, retryDelaysMs?, sendgrid?, telegram?, telemetry? }?) => Promise<Gbot>` | What `gbot serve` runs; `Gbot` is `{ agents, agent(name), host, router, routines, approvals, sendEmail?, memory?, compaction?, mcp?, email?, telegram?, usage, telemetry, api, view?, close() }`. With several agents, `storage` is a function of the agent's name. `telemetry` replaces the one `config.telemetry` makes; the caller closes it |
 | `GbotTelemetry` | `new GbotTelemetry({ otlp?, serviceName?, spanIntervalMs?, metricIntervalMs?, maxQueuedSpans?, onLog? })` | gbot's OpenTelemetry adapter: `root`, `forAgent(name)` (the context for `AgentHostOptions.telemetry`), `onMeasure(listener)`, `prometheus()`, `flush()`, `close()`, `droppedSpans`. See [Telemetry, cost and budgets](#telemetry-cost-and-budgets) |
 | `honeycomb` | `({ apiKey?, dataset?, endpoint? }?) => OtlpOptions` | OTLP settings for Honeycomb, the key from `HONEYCOMB_API_KEY` |
@@ -2169,5 +2208,5 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 | Feature | Milestone |
 | --- | --- |
 | MCP servers inside the microVM, OAuth sign-in for MCP servers | Later |
-| Postgres storage, helpers, shell-command auto-review, secrets out of context | 6 |
+| Helpers, shell-command auto-review, secrets out of context | 6 |
 | Eval runner, graders, simulated world | 7 |
