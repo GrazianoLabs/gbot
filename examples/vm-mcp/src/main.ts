@@ -102,8 +102,10 @@ const gbot = await startGbot(
 
 async function ask(text: string): Promise<void> {
 	const id = gbot.router.accept({ channel: "http", text });
-	const status = (await gbot.router.wait(id)) as { text?: string; reason?: string };
-	console.log(`> ${text}\n${status.text ?? status.reason}`);
+	const status = (await gbot.router.wait(id)) as { text?: string; reason?: string; detail?: string };
+	console.log(
+		`> ${text}\n${status.text ?? `${status.reason}${status.detail === undefined ? "" : ` (${status.detail})`}`}`,
+	);
 }
 
 try {
