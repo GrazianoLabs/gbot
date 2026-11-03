@@ -2402,6 +2402,7 @@ export default defineSuite({
 | `budget({ toolCalls?, requests?, tokens?, costUsd?, durationMs? })` | The sample stayed within each limit |
 | `command(argv, { cwd?, env?, timeoutMs? })` | A program in any language: it gets the sample as JSON on stdin and prints `{"score": 0..1, "reason": "..."}` as its last line |
 | `userHeard`, `emailSent`, `approvalAsked`, `routineScheduled` | What the simulated world saw; see [A simulated world](#evaluating-agents) above |
+| `effectsOnce({ min? })` | In a durability eval, no effect recorded with `recordEffect()` happened twice, and at least `min` did |
 | `judge(rubric, { model?, context? })` | A model scores the sample on each criterion; the grade is their weighted mean |
 | `gymVerify(url, { fields?, scale? })` | A NeMo Gym resources server's `/verify` answers a `reward` from 0 to 1 for the last turn |
 | `grader(name, (run) => ({ score, reason }))` | Your function: `run` has `inputs`, `answers`, `answer`, `unanswered`, `toolCalls`, `rollouts`, `metrics`, `workdir`, `exec(command)`, `models` and, with a world, `world` |
@@ -2459,6 +2460,40 @@ never reads as a worse agent.
 | `rollouts.jsonl` | Each sample's turns as rollouts (as in [Exporting rollouts](#exporting-rollouts)) with `reward` set to the sample's reward and `gbot.eval` naming suite, case and sample |
 | `summary.json` | Mean reward, pass rate, pass@k (a case passed at least once in k), pass^k (all k passed), errors, cost, judges' cost (`graderCostUsd`), tokens, cache hit rate, tool calls and errors, compactions, mean time, and a row per case |
 | `report.md` | The summary and per-case table, and why each failed or errored sample did |
+
+**Durability evals.** Check that an agent's work survives its process dying at any moment, and that nothing it did
+in the world happens twice:
+
+```typescript
+import { effectRecorded, effectsOnce, recordEffect, runChaos } from "@gbot/server";
+
+// In a tool: name each side effect, so the eval can count it. Outside an eval this does nothing.
+execute: async ({ customer, cents }, api) => {
+	const key = `charge:${api.taskId}`;          // the same task ID when the call runs again after a crash
+	if (effectRecorded(key)) return text("charged already");
+	recordEffect(key);
+	...
+},
+
+// The suite grades with effectsOnce({ min: 1 }); run it from its module, which a child process loads too:
+const run = await runChaos("src/suite.ts", { kills: 3, events: 30, seed: 12, faux: true });
+```
+
+```bash
+gbot eval chaos src/suite.ts --kills 3 --seed 12 --faux
+```
+
+- Each sample's messages run in a child process that SIGKILLs itself right after a random event: a storage commit, or
+  a `recordEffect()` (the point where a tool did something but its result is not stored yet). The kill points come
+  from 1 to `events` (default 30) after each start, `kills` times (default 3); a point past the end lets the run
+  finish. The runner restarts the process on the same storage until the run finishes, then reads the answers back by
+  request ID and grades the sample as usual. `seed` (printed in the summary's `chaos` and the report) repeats the kill
+  points; with the faux model the whole run repeats.
+- `recordEffect(key)` appends to the sample's ledger with a synchronous write, so the record survives the kill that
+  follows. `effectRecorded(key)` tells a tool it ran already. `run.effects` holds the keys and `run.kills` the kills;
+  `effectsOnce({ min? })` fails when a key appears twice and names it.
+- Cases send `input` messages (not `steps` or a `user`); suites with `world`, `machine` or `computer` are not supported
+  yet. The suite module must export the suite (default or `suite`), and `fauxModels()` for `faux`.
 
 **Baselines and variants.** Gate a suite on a saved run, and compare versions of the agent side by side:
 
@@ -2578,6 +2613,9 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `runSuite` | `(suite, { models, model?, variant?, k?, concurrency?, only?, outDir?, keep?, onResult? }) => Promise<SuiteRun>` | `{ summary, results, dir? }`; what `gbot eval run` does |
 | `runVariants` | `(suite, names, options) => Promise<MatrixRun>` | A run per variant and `report` side by side (`matrix.md`); see [Evaluating agents](#evaluating-agents) |
 | `compareSummaries`, `loadSummary` | `(baseline, summary, { maxDrop? }) => Comparison`; `(path) => Promise<SuiteSummary>` | `{ ok, drops, report }`, the gate; a summary from a file or run directory |
+| `runChaos` | `(suiteModule, { kills?, events?, seed?, faux?, ...runSuite options }) => Promise<ChaosRun>` | A durability eval; `{ ...SuiteRun, seed, kills }`; what `gbot eval chaos` does |
+| `recordEffect`, `effectRecorded`, `readEffects`, `LEDGER_ENV` | `(key) => void`; `(key) => boolean`; `(path) => string[]` | A tool's side effects, counted in a durability eval |
+| `RunSuiteOptions.drive`, `SampleDrive` | | How `runChaos()` runs a sample's messages in other processes |
 | `Variant`, `resolveVariant`, `applyVariant`, `matrixReport` | | A variant's changes, one by name (or a model), the agent with them, the side-by-side report |
 | `answerEquals`, `answerIncludes`, `answerMatches`, `answerJson`, `toolCalled`, `toolNotCalled`, `toolOrder`, `noToolErrors`, `answered`, `budget`, `command`, `grader` | `(..., { name?, weight?, required?, passAt? }) => Grader` | The graders; see [Evaluating agents](#evaluating-agents) |
 | `firecrackerMachine`, `testMachine` | `(options & { setup? }) => EvalMachine` | Clean machines for a suite's `machine`; an `EvalMachine` is `{ name, slots?(), prepare(dir), copy(dir) }` |

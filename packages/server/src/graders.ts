@@ -388,6 +388,31 @@ function runCommand(
 	});
 }
 
+/**
+ * In a durability eval: no side effect recorded with `recordEffect()` happened twice, and at least `min` (default 0)
+ * happened. Each key names one effect, so a key recorded twice is an effect done twice.
+ */
+export function effectsOnce(options: GraderOptions & { readonly min?: number } = {}): Grader {
+	const min = options.min ?? 0;
+	return grader(
+		options.name ?? "effects once",
+		(run) => {
+			const counts = new Map<string, number>();
+			for (const key of run.effects) counts.set(key, (counts.get(key) ?? 0) + 1);
+			const twice = [...counts].filter(([, count]) => count > 1);
+			if (twice.length > 0) {
+				return {
+					score: 0,
+					reason: `done more than once: ${twice.map(([key, count]) => `${key} ×${count}`).join(", ")} (${run.kills} kills)`,
+				};
+			}
+			if (counts.size < min) return { score: 0, reason: `${counts.size} effects, wanted at least ${min}` };
+			return { score: 1, reason: `${counts.size} effects, each once (${run.kills} kills)` };
+		},
+		options,
+	);
+}
+
 // Graders of the simulated world (a suite with `world`): what the user heard, the emails sent, the approvals asked,
 // and the routines left. They throw on a suite without a world, which marks the sample `error`.
 

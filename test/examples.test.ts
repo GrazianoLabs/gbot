@@ -21,7 +21,7 @@ async function example(name: string, env: NodeJS.ProcessEnv = {}): Promise<strin
 	const { stdout } = await run(process.execPath, ["src/main.ts"], {
 		cwd: join(root, name),
 		env: { ...offlineEnv(), ...env },
-		timeout: 30_000,
+		timeout: 90_000,
 	});
 	return stdout;
 }
@@ -569,6 +569,16 @@ describe("examples", () => {
 			await rm(outDir, { recursive: true, force: true });
 		}
 	});
+
+	it("eval-chaos kills samples at seeded points and catches the tool that sends twice", async () => {
+		const out = await example("eval-chaos");
+		expect(out).toContain("model: faux, scripted; seed 12");
+		expect(out).toMatch(/fail invoice #\d: done more than once: invoice:Ann:1200 ×\d/);
+		expect(out).toMatch(/pass charge #\d: 1 effects, each once \(\d kills\)/);
+		expect(out).toContain("invoice: 0/2 passed");
+		expect(out).toContain("charge: 2/2 passed");
+		expect(out).toMatch(/kills [1-9]\d*, pass rate 0\.5, errors 0/);
+	}, 120_000);
 
 	it("durable-reminder fires after a server restart", async () => {
 		const out = await example("durable-reminder");
