@@ -34,6 +34,7 @@ import {
 	type ResolvedConfig,
 	resolveConfig,
 } from "./config.ts";
+import { Delivery } from "./delivery.ts";
 import { Outbox } from "./router.ts";
 import { Routines } from "./routines.ts";
 import { anthropicModels, echoModels, hostPort, openSqlite, startGbot } from "./serve.ts";
@@ -164,7 +165,8 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 		storage: await openSqlite(storagePath),
 		models: chosen.models,
 		env,
-		extensions: [new Outbox().extension, routines.extension],
+		// Deliveries the server stored wait here for their channel, and go out when the server runs again.
+		extensions: [new Outbox().extension, routines.extension, new Delivery().extension],
 	});
 	routines.attach(host.harness, host.root);
 	console.error(`gbot: ${agent.name} ready, storage ${storagePath}. Type a message; Ctrl-D to quit.`);

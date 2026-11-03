@@ -23,6 +23,15 @@ export {
 	resolveConfig,
 } from "./config.ts";
 export {
+	Delivery,
+	type DeliveryInput,
+	type DeliveryOptions,
+	type DeliveryResult,
+	type DeliverySender,
+	type DeliveryTarget,
+	RETRY_DELAYS_MS,
+} from "./delivery.ts";
+export {
 	address,
 	authenticated,
 	EmailChannel,

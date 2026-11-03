@@ -101,6 +101,7 @@ interface Pending {
 
 interface Record {
 	status: MessageStatus;
+	submissionId?: SubmissionId;
 	readonly settled: Promise<MessageStatus>;
 	settle(status: MessageStatus): void;
 	/** Resolves once pi-durable has stored the message's input, or it failed. */
@@ -177,6 +178,11 @@ export class Router {
 		return this.records.get(id)?.stored;
 	}
 
+	/** The input a message was submitted as, once it is stored; messages of one batch share it. */
+	submission(id: string): SubmissionId | undefined {
+		return this.records.get(id)?.submissionId;
+	}
+
 	/** Wait until a message is answered or cannot be. */
 	async wait(id: string): Promise<MessageStatus | undefined> {
 		return this.records.get(id)?.settled;
@@ -221,7 +227,11 @@ export class Router {
 			},
 			BACKGROUND_CONTEXT,
 		);
-		for (const id of batch.ids) this.update(id, { id, status: "submitted" });
+		for (const id of batch.ids) {
+			const record = this.records.get(id);
+			if (record !== undefined) record.submissionId = submission.id;
+			this.update(id, { id, status: "submitted" });
+		}
 		return submission.id;
 	}
 

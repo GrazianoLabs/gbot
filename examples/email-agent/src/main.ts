@@ -14,8 +14,9 @@ const live = Boolean(process.env.ANTHROPIC_API_KEY);
 const owner = "owner@example.com";
 const secret = "example-inbound-secret-0123";
 
-// The fake SendGrid: print each email the server sends.
+// The fake SendGrid: print each email the server sends. Its first answer is an outage, so the reply is retried.
 let sent = 0;
+let down = 1;
 const sendgrid = createServer((request, response) => {
 	let body = "";
 	request.on("data", (chunk: Buffer) => {
@@ -28,6 +29,11 @@ const sendgrid = createServer((request, response) => {
 			content: { value: string }[];
 			headers?: Record<string, string>;
 		};
+		if (down > 0) {
+			down--;
+			response.writeHead(503).end("try again later");
+			return;
+		}
 		const to = mail.personalizations[0]?.to[0]?.email;
 		const thread = mail.headers?.["In-Reply-To"] ? ` (in reply to ${mail.headers["In-Reply-To"]})` : "";
 		console.log(`sendgrid: to ${to}, "${mail.subject}"${thread}: ${JSON.stringify(mail.content[0]?.value)}`);
@@ -52,6 +58,8 @@ const gbot = await startGbot(
 	}),
 	{
 		...(live ? {} : { models: echo.models }),
+		// Retry a failed send after 200 ms here; a real server waits 10 s, then longer each time.
+		retryDelaysMs: [200],
 		sendgrid: { apiBase: `http://127.0.0.1:${(sendgrid.address() as AddressInfo).port}` },
 		onLog: (line) => console.log(line),
 	},
