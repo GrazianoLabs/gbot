@@ -14,6 +14,8 @@ import { exportAgentRollouts, rolloutLines } from "./rollouts.ts";
 import type { Router, RouterEvent } from "./router.ts";
 import type { RoutineSpec, Routines } from "./routines.ts";
 import type { SendEmail } from "./send-email.ts";
+import type { TelemetryContext } from "./telemetry.ts";
+import type { Usage } from "./usage.ts";
 import type { HostPort } from "./view.ts";
 
 /** One agent the API serves. */
@@ -32,6 +34,8 @@ export interface ApiAgent {
 	readonly compaction?: Compaction;
 	/** Serves its `/helpers` when given. */
 	readonly helpers?: Helpers;
+	/** Serves its `/usage` when given. */
+	readonly usage?: Usage;
 }
 
 export interface ApiServerOptions {
@@ -53,6 +57,10 @@ export interface ApiServerOptions {
 	readonly listen?: Partial<HostPort>;
 	/** The bearer token clients send. Default: 128 random bits. */
 	readonly token?: string;
+	/** Each request becomes a `gbot.http` span here, with its route and status. */
+	readonly telemetry?: TelemetryContext;
+	/** Serves `GET /metrics`, behind the bearer token, with this Prometheus text. */
+	readonly metrics?: () => string;
 }
 
 /** A route that checks its own credentials, such as a channel's webhook. */
@@ -110,13 +118,41 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 	}
 	const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_BODY });
 
+	const telemetry = options.telemetry;
 	const server = createServer((request, response) => {
-		handle(request, response).catch((error: unknown) => {
-			if (!response.headersSent)
-				json(response, 500, { error: error instanceof Error ? error.message : String(error) });
-			else response.destroy();
-		});
+		const respond = () =>
+			handle(request, response).catch((error: unknown) => {
+				if (!response.headersSent)
+					json(response, 500, { error: error instanceof Error ? error.message : String(error) });
+				else response.destroy();
+			});
+		if (telemetry === undefined) return void respond();
+		void telemetry.startSpan(
+			{
+				name: "gbot.http",
+				attributes: { "http.request.method": request.method ?? "", "http.route": routeOf(request) },
+			},
+			async (span) => {
+				await respond();
+				const status = response.statusCode;
+				span.setAttributes({ "http.response.status_code": status });
+				if (status >= 500)
+					span.setStatus({ status: "error", error: { name: "HttpError", message: String(status) } });
+				span.metrics
+					?.counter("gbot.http.requests", { description: "API and webhook requests" })
+					.add(1, { route: routeOf(request), status: String(status) });
+			},
+		);
 	});
+
+	/** A path with no IDs or secrets in it, for telemetry: a webhook's own path, else the first two segments. */
+	function routeOf(request: IncomingMessage): string {
+		const path = new URL(request.url ?? "/", "http://gbot").pathname;
+		const webhook = options.webhooks?.find((c) => path === c.path || path.startsWith(`${c.path}/`));
+		if (webhook !== undefined) return webhook.path;
+		const unscoped = path.replace(/^\/v1\/agents\/[^/]+/, "/v1");
+		return `/${unscoped.split("/").slice(1, 3).join("/")}`;
+	}
 
 	async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
 		const url = new URL(request.url ?? "/", "http://gbot");
@@ -129,9 +165,14 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		if (webhook !== undefined) return webhook.handle(request, response);
 		if (!sameToken(bearer(request), token)) return json(response, 401, { error: "missing or wrong bearer token" });
 		if (request.method === "GET" && url.pathname === "/v1/agents") return json(response, 200, { agents: names });
+		if (options.metrics !== undefined && request.method === "GET" && url.pathname === "/metrics") {
+			response.writeHead(200, { "content-type": "text/plain; version=0.0.4", "cache-control": "no-store" });
+			response.end(options.metrics());
+			return;
+		}
 		const routed = route(url.pathname);
 		if ("error" in routed) return json(response, 404, { error: routed.error });
-		const { host, router, routines, approvals, sendEmail, memory, compaction, helpers } = routed.agent;
+		const { host, router, routines, approvals, sendEmail, memory, compaction, helpers, usage } = routed.agent;
 		const path = routed.path;
 
 		if (request.method === "POST" && path === "/v1/messages") {
@@ -314,6 +355,13 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			return;
 		}
 
+		if (usage !== undefined && request.method === "GET" && path === "/v1/usage") {
+			const days = Number(url.searchParams.get("days") ?? 7);
+			if (!Number.isInteger(days) || days < 1 || days > 92) {
+				return json(response, 400, { error: "days must be a whole number from 1 to 92" });
+			}
+			return json(response, 200, await usage.report(days));
+		}
 		if (request.method === "GET" && path === "/v1/transcript") {
 			return json(response, 200, { items: await transcript(host) });
 		}

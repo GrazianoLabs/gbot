@@ -1,0 +1,13 @@
+{
+	"name": "@gbot/example-telemetry",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"start": "node src/main.ts"
+	},
+	"dependencies": {
+		"@gbot/sdk": "workspace:*",
+		"@gbot/server": "workspace:*"
+	}
+}

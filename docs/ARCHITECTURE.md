@@ -56,16 +56,17 @@ From the lecture transcript, details the server must get right:
 | Subsystem | What it does | Built on | Status |
 | --- | --- | --- | --- |
 | Durable runtime | Commits, entries, documents, phased tasks, durable sleep, child tasks, restart limits, recovery on open | pi-durable `Harness`, `defineTask`, `defineDoc` | Built (M2) |
-| Store | One Harness and one SQLite file per agent; Postgres later | pi-durable SQLite storage | SQLite built (M2); Postgres M6 |
+| Store | One Harness and one SQLite file or Postgres schema per agent | pi-durable SQLite storage | SQLite built (M2); Postgres built (M6) |
 | Agent loop | Generation and tool tasks; submissions with `requestId` dedup; inbox queue while busy | pi-durable built-in tasks, pi-ai models | Built (M2) |
 | Router | Dedups inbound events, batches rapid messages into one turn, lets the owner steer, queues background events behind | gbot `Router` feeding `submit()` | Built (M4) |
 | Messaging | Channel adapters in and out; the agent's only user-facing tool is `send_to_user`; replies are durable deliveries, retried across restarts | HTTP and WebSocket, SendGrid email, Telegram webhooks | Built (M4) |
 | Scheduling | Cron routines and one-off reminders as sleeping tasks; the agent's `schedule` tool; catch-up for missed runs | `sleepUntil` tasks, `croner` | Built (M4) |
 | Context manager | Stable, ordered prompt sections; tool output over 8 KB offloaded to files and read back with `output_read`; background compaction at 70% of the window, Haiku summary, last 10 turns kept word for word | pi-durable sections, `CompactionTask` `beforeCompact` and `ToolTask` `afterTool` hooks, compaction settings | Built (M5) |
 | Memory | Core profile in every prompt, dated logs, scratchpad, searchable notes, Markdown skills | `defineDoc` session documents, prompt sections, an in-memory SQLite FTS5 index rebuilt at start, skill files | Built (M5) |
-| Tool gateway | Approval gates for irreversible actions, shell-command reviewer, secrets kept out of context | `wrapTool` wrappers (replay-safe, waiting on a session document), `beforeTool` / `afterTool` hooks | Approval gates built (M5); reviewer and secrets planned (M6) |
+| Tool gateway | Approval gates for irreversible actions, shell-command reviewer, secrets kept out of context | `wrapTool` wrappers (replay-safe, waiting on a session document), `beforeTool` / `afterTool` hooks | Approval gates built (M5); reviewer and secrets built (M6) |
 | Computer manager | Boots, snapshots and restores the agent's Firecracker microVM, optionally under the jailer; live view | Firecracker and its jailer, pi-env `RemoteExecutionEnv` over SSH | Built (M3) |
 | Helpers | Sub-agents the agent starts with one `helper` tool: named profiles plus `general` on Haiku, background with reports back or `wait: true`, one level deep, at most 3 working, a token budget per message, listed in the API and exported as linked rollouts | pi-durable task-owned child conversations under a background anchor task, reporter tasks, a `gbot.helpers` document, a `GenerationTask` `afterResponse` hook | Built (M6) |
+| Telemetry | Spans and metrics for turns, model requests, API requests, routines, deliveries and the computer; cost per agent and day; a daily budget that stops background work | pi-telemetry contract, gbot's own OTLP/HTTP JSON exporter (Honeycomb), Prometheus text on `/metrics`, a `gbot.usage` session document | Built (M6) |
 | API | Send input, stream a conversation, read the transcript, manage routines; later approve drafts and inspect the task graph | `node:http` and `ws` on Node 22 | Built (M4); approvals built (M5); task graph later |
 
 ## Trajectory export (NeMo Gym rollouts)
