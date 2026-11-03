@@ -42,7 +42,9 @@ if (live) {
 
 const agent = defineAgent({
 	name: "calculator",
-	model: live ? { provider: "anthropic", modelId: "claude-opus-5-5" } : { provider: "faux", modelId: "faux-1" },
+	model: live
+		? { provider: "anthropic", modelId: process.env.GBOT_MODEL ?? "claude-haiku-5-5" }
+		: { provider: "faux", modelId: "faux-1" },
 	instructions: "Use the add tool for arithmetic. Reply with the equation and its result.",
 	tools: [add],
 });

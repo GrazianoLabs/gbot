@@ -87,6 +87,17 @@ describe.skipIf(process.platform !== "linux")("infra/firecracker/setup.sh", () =
 		expect(out).toContain("must be two addresses in one /30");
 	});
 
+	it("network rejects a bad number or name of tap devices before changing anything", async () => {
+		for (const taps of ["0", "100", "four", "1;id"]) {
+			const { code, out } = await setup(["network"], { GBOT_FC_TAPS: taps });
+			expect(code).toBe(1);
+			expect(out).toContain("GBOT_FC_TAPS must be a number from 1 to 99");
+		}
+		const { code, out } = await setup(["network"], { GBOT_FC_TAP_PREFIX: "../tap" });
+		expect(code).toBe(1);
+		expect(out).toContain("GBOT_FC_TAP_PREFIX must be a short lowercase name");
+	});
+
 	it("passes shellcheck", async (context) => {
 		const found = await run("shellcheck", ["--version"]).then(
 			() => true,

@@ -9,7 +9,7 @@
 #   - in a fresh chroot, /srv/gbot/firecracker/ID/root, which holds only that binary, the devices it needs, and one
 #     directory the caller owns, mounted at /vm;
 #   - in new mount and PID namespaces;
-#   - in the cgroup /sys/fs/cgroup/gbot/ID, which caps its memory at its guest memory plus 256 MiB.
+#   - in the cgroup /sys/fs/cgroup/gbot/ID, which caps its memory at its guest memory plus 512 MiB.
 #
 # Commands:
 #   gbot-jail check
@@ -19,6 +19,11 @@
 #       at /run/firecracker.socket in the jail, and its pid in /srv/gbot/firecracker/ID/root/firecracker.pid. `boot`
 #       boots from /vm/vm.json, and `restore` waits for a snapshot load through the API. Firecracker's console goes to
 #       this command's standard output.
+#   gbot-jail cleanup ID
+#       Remove the jail and the empty cgroup of machine ID once its Firecracker has exited. gbot calls it when it stops
+#       or saves a jailed machine.
+#   gbot-jail sweep
+#       Remove the jails and empty cgroups of every gbot machine that is not running. `setup.sh jailer` calls it.
 set -euo pipefail
 umask 022
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -26,7 +31,8 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 LIB=/usr/local/lib/gbot-jail
 BASE=/srv/gbot
 CGROUP_PARENT=gbot
-OVERHEAD_MIB=256
+# Room above the guest's memory for Firecracker itself and for the page cache a snapshot's writes fill.
+OVERHEAD_MIB=512
 
 die() {
 	echo "gbot-jail: $*" >&2
@@ -34,7 +40,7 @@ die() {
 }
 
 usage() {
-	die "usage: gbot-jail check | gbot-jail start ID DIR MEM_MIB boot|restore"
+	die "usage: gbot-jail check | start ID DIR MEM_MIB boot|restore | cleanup ID | sweep"
 }
 
 require_root() {
@@ -57,6 +63,47 @@ cmd_check() {
 	"$LIB/firecracker" --version | head -n 1
 }
 
+# running ID: whether machine ID's jailed Firecracker is alive, by the pid file in its jail and its command line.
+running() {
+	local id=$1 pid
+	pid=$(cat -- "$BASE/firecracker/$id/root/firecracker.pid" 2>/dev/null || true)
+	[[ $pid =~ ^[0-9]+$ ]] && tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | grep -qxF -- "$id"
+}
+
+# remove ID: the jail and the cgroup of a machine that is not running. rmdir leaves a cgroup that still has processes.
+remove() {
+	local id=$1
+	rm -rf --one-file-system -- "${BASE:?}/firecracker/$id"
+	rmdir -- "/sys/fs/cgroup/$CGROUP_PARENT/$id" 2>/dev/null || true
+}
+
+cmd_cleanup() {
+	[ $# -eq 1 ] || usage
+	local id=$1
+	[[ $id =~ ^gbot-[0-9a-f]{12}$ ]] || die "not a gbot machine ID: $id"
+	require_root
+	if running "$id"; then die "$id is still running"; fi
+	remove "$id"
+}
+
+cmd_sweep() {
+	[ $# -eq 0 ] || usage
+	require_root
+	local path id removed=0
+	local -A seen=()
+	for path in "$BASE"/firecracker/gbot-* /sys/fs/cgroup/"$CGROUP_PARENT"/gbot-*; do
+		[ -d "$path" ] || continue
+		id=${path##*/}
+		[[ $id =~ ^gbot-[0-9a-f]{12}$ ]] || continue
+		[ -z "${seen[$id]:-}" ] || continue
+		seen[$id]=1
+		if running "$id"; then continue; fi
+		remove "$id"
+		removed=$((removed + 1))
+	done
+	echo "cleaned up after $removed stopped machine(s)"
+}
+
 cmd_start() {
 	[ $# -eq 4 ] || usage
 	local id=$1 dir=$2 mem=$3 mode=$4
@@ -70,12 +117,9 @@ cmd_start() {
 	[ "$(stat -c %u -- "$dir")" = "$SUDO_UID" ] || die "$dir is not owned by the user who called sudo"
 
 	local jail=$BASE/firecracker/$id
-	local root=$jail/root pid
+	local root=$jail/root
 	# Never take the jail of a machine that is still running.
-	pid=$(cat -- "$root/firecracker.pid" 2>/dev/null || true)
-	if [[ $pid =~ ^[0-9]+$ ]] && tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | grep -qxF -- "$id"; then
-		die "$id is already running as pid $pid"
-	fi
+	if running "$id"; then die "$id is already running as pid $(cat -- "$root/firecracker.pid")"; fi
 	# The jailer will not reuse a jail, so each start gets a fresh one. Until the jailer hands it to the caller, the jail
 	# is root's, so the caller cannot change it while root works in it.
 	rm -rf --one-file-system -- "$jail"
@@ -102,6 +146,14 @@ check)
 start)
 	shift
 	cmd_start "$@"
+	;;
+cleanup)
+	shift
+	cmd_cleanup "$@"
+	;;
+sweep)
+	shift
+	cmd_sweep "$@"
 	;;
 *) usage ;;
 esac

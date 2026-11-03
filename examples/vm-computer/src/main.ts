@@ -5,7 +5,8 @@
 // With GBOT_FC=1 on a host prepared by infra/firecracker/setup.sh, the machine is a Firecracker microVM. Otherwise it is
 // testVm(): the same daemon and environment on this machine, with no isolation, so the example runs anywhere.
 // GBOT_FC_IMAGE=desktop boots the image that `setup.sh desktop` builds, with a screen and Chrome, instead of the tools
-// image. GBOT_FC_JAILER=1 runs Firecracker under its jailer, once `setup.sh jailer` has set that up.
+// image. GBOT_FC_JAILER=1 runs Firecracker under its jailer, once `setup.sh jailer` has set that up. Several of these
+// can run at once, one per tap device.
 // Uses Anthropic when ANTHROPIC_API_KEY is set, otherwise a faux model scripted to write a file and run a command.
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -69,7 +70,9 @@ if (live) {
 
 const agent = defineAgent({
 	name: "builder",
-	model: live ? { provider: "anthropic", modelId: "claude-opus-5-5" } : { provider: "faux", modelId: "faux-1" },
+	model: live
+		? { provider: "anthropic", modelId: process.env.GBOT_MODEL ?? "claude-haiku-5-5" }
+		: { provider: "faux", modelId: "faux-1" },
 	instructions:
 		"You have a Linux computer. Write hello.txt containing a greeting, then run `cat hello.txt && uname -s && pwd` " +
 		"and report its output.",
@@ -80,6 +83,8 @@ const host = await AgentHost.open({ agent, storage: new MemoryStorage(), models,
 try {
 	const result = await host.ask("Show me that your computer works.");
 	console.log(result.status === "done" ? result.text : `Unanswered: ${result.reason}`);
+	// A Firecracker machine took a tap device of its own at its first boot (setup.sh network makes four), and keeps it.
+	console.log(`address: ${computer.vm.address ?? "this machine"}`);
 
 	// What the idle timer does after 10 minutes without tool calls, done now.
 	await computer.suspend();

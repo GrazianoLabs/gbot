@@ -122,7 +122,9 @@ if (vm) {
 
 const agent = defineAgent({
 	name: "browser",
-	model: live ? { provider: "anthropic", modelId: "claude-opus-5-5" } : { provider: "faux", modelId: "faux-1" },
+	model: live
+		? { provider: "anthropic", modelId: process.env.GBOT_MODEL ?? "claude-haiku-5-5" }
+		: { provider: "faux", modelId: "faux-1" },
 	instructions: "You have a web browser. Use the browser tools to read pages and work them. Be brief.",
 	extensions: [browserUse({ browser })],
 });

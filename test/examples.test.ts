@@ -95,6 +95,7 @@ describe("examples", () => {
 		const out = await example("vm-computer");
 		expect(out).toContain("machine: testVm");
 		expect(out).toContain("The computer printed:\nhello from the agent's computer\nLinux\n");
+		expect(out).toContain("address: this machine\n");
 		expect(out).toMatch(
 			/\[computer\] test-vm: suspending \(asked to suspend\)\n\[computer\] test-vm: saved in \d+ ms\n/,
 		);

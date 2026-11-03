@@ -9,7 +9,12 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 FC_HOME="${GBOT_FC_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/gbot/firecracker}"
 KVM_DEVICE="${GBOT_FC_KVM_DEVICE:-/dev/kvm}"
-TAP="${GBOT_FC_TAP:-gbot-tap0}"
+# 'network' makes TAPS tap devices, TAP_PREFIX0 to TAP_PREFIX<TAPS-1>, one microVM each. Device i has the /30 that is
+# i * 4 addresses after HOST_IP's: host 172.16.0.1 and guest .2 for the first, then .5 and .6, and so on. The build and
+# smoke-test VMs use the first.
+TAP_PREFIX="${GBOT_FC_TAP_PREFIX:-gbot-tap}"
+TAPS="${GBOT_FC_TAPS:-4}"
+TAP="${TAP_PREFIX}0"
 HOST_IP="${GBOT_FC_HOST_IP:-172.16.0.1}"
 GUEST_IP="${GBOT_FC_GUEST_IP:-172.16.0.2}"
 ROOTFS_SIZE="${GBOT_FC_ROOTFS_SIZE:-4G}"
@@ -49,7 +54,8 @@ Commands (default: all):
   check         report whether this host can run Firecracker; changes nothing
   install       download Firecracker $FIRECRACKER_VERSION, the jailer, guest kernel and rootfs into GBOT_FC_HOME,
                 verify each SHA-256, and build the guest disk image with an SSH key (no sudo needed with fakeroot)
-  network       create tap device $TAP owned by $(id -un), turn on IPv4 forwarding, add NAT rules (uses sudo)
+  network       create $TAPS tap devices (${TAP_PREFIX}0 and up) owned by $(id -un), one per microVM; turn on IPv4
+                forwarding and add NAT rules (uses sudo)
   network-down  undo what 'network' did
   jailer        let $(id -un) run microVMs under Firecracker's jailer, for firecrackerComputer({ jailer: true }): install
                 the gbot-jail helper, root-owned copies of Firecracker and the jailer, the jails' directory $JAIL_BASE,
@@ -66,8 +72,10 @@ Commands (default: all):
 
 Environment:
   GBOT_FC_HOME         where everything is installed (now: $FC_HOME)
-  GBOT_FC_TAP          tap device name (default gbot-tap0)
-  GBOT_FC_HOST_IP      host side of the guest link, a /30 (default 172.16.0.1)
+  GBOT_FC_TAPS         how many tap devices 'network' makes, so how many microVMs can run at once (default 4)
+  GBOT_FC_TAP_PREFIX   tap device names, followed by 0, 1, ... (default gbot-tap)
+  GBOT_FC_HOST_IP      host side of the first tap device's /30 (default 172.16.0.1); each next device takes the
+                       next /30
   GBOT_FC_GUEST_IP     guest address in the same /30 (default 172.16.0.2)
   GBOT_FC_HOST_IFACE   interface to NAT out of (default: the one with the default route)
   GBOT_FC_ROOTFS_SIZE  guest disk size, sparse (default 4G)
@@ -137,10 +145,11 @@ mac_for() {
 	IFS=. read -r a b c d <<<"$1"
 	printf '06:00:%02x:%02x:%02x:%02x' "$a" "$b" "$c" "$d"
 }
-subnet() { int_to_ip $(($(ip_to_int "$HOST_IP") & 0xFFFFFFFC)); }
 check_addresses() {
 	ip_valid "$HOST_IP" || die "GBOT_FC_HOST_IP is not an IPv4 address: $HOST_IP"
 	ip_valid "$GUEST_IP" || die "GBOT_FC_GUEST_IP is not an IPv4 address: $GUEST_IP"
+	[[ $TAPS =~ ^[1-9][0-9]?$ ]] || die "GBOT_FC_TAPS must be a number from 1 to 99, got $TAPS"
+	[[ $TAP_PREFIX =~ ^[a-z][a-z0-9-]{0,11}$ ]] || die "GBOT_FC_TAP_PREFIX must be a short lowercase name, got $TAP_PREFIX"
 	local host guest
 	host=$(ip_to_int "$HOST_IP")
 	guest=$(ip_to_int "$GUEST_IP")
@@ -149,7 +158,8 @@ check_addresses() {
 	fi
 }
 
-tap_owner() { cat "/sys/class/net/$TAP/owner" 2>/dev/null || echo none; }
+# tap_owner [NAME]: the uid that owns tap device NAME (default the first), or "none".
+tap_owner() { cat "/sys/class/net/${1:-$TAP}/owner" 2>/dev/null || echo none; }
 default_iface() { ip -4 route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}'; }
 
 sha256_of() { sha256sum "$1" | cut -d' ' -f1; }
@@ -354,27 +364,15 @@ cmd_network() {
 	check_addresses
 	need ip iptables
 	is_root || need sudo
-	local user iface net state="$FC_HOME/network.env" forward_before
+	local user iface state="$FC_HOME/network.env" forward_before i name host guest net names="" nets="" links=""
 	user=$(id -un)
 	iface=${GBOT_FC_HOST_IFACE:-$(default_iface)}
 	[ -n "$iface" ] || die "no default route found; set GBOT_FC_HOST_IFACE to the interface that reaches the internet"
-	net=$(subnet)
 
-	step "Network: $TAP ($HOST_IP/30) for $user, NAT to the internet through $iface"
-	note "This creates $TAP, turns on IPv4 forwarding and adds three iptables rules tagged 'gbot'."
+	step "Network: $TAPS tap devices for $user, from $TAP ($HOST_IP/30), NAT to the internet through $iface"
+	note "This creates the tap devices, turns on IPv4 forwarding and adds three iptables rules per device, tagged 'gbot'."
 	note "They last until the host reboots. '$0 network-down' removes them."
 	is_root || note "sudo may ask for your password."
-
-	if ! ip link show "$TAP" >/dev/null 2>&1; then
-		as_root ip tuntap add dev "$TAP" mode tap user "$user"
-	fi
-	[ "$(tap_owner)" = "$(id -u)" ] ||
-		die "$TAP exists but is owned by uid $(tap_owner), not $user; remove it with: sudo ip link del $TAP"
-	if ! ip -4 -o addr show dev "$TAP" | grep -qF "inet $HOST_IP/30"; then
-		as_root ip addr add "$HOST_IP/30" dev "$TAP"
-	fi
-	as_root ip link set "$TAP" up
-	ok "$TAP is up with $HOST_IP/30 and owned by $user"
 
 	if [ -f "$state" ]; then
 		forward_before=$(sed -n 's/^IP_FORWARD_BEFORE=//p' "$state")
@@ -384,13 +382,34 @@ cmd_network() {
 	as_root sysctl -q -w net.ipv4.ip_forward=1
 	ok "IPv4 forwarding is on"
 
-	add_rule nat POSTROUTING -s "$net/30" -o "$iface" -j MASQUERADE
-	add_rule filter FORWARD -i "$TAP" -o "$iface" -j ACCEPT
-	add_rule filter FORWARD -i "$iface" -o "$TAP" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+	for ((i = 0; i < TAPS; i++)); do
+		name=$TAP_PREFIX$i
+		host=$(int_to_ip $(($(ip_to_int "$HOST_IP") + 4 * i)))
+		guest=$(int_to_ip $(($(ip_to_int "$GUEST_IP") + 4 * i)))
+		net=$(int_to_ip $(($(ip_to_int "$host") & 0xFFFFFFFC)))
+		if ! ip link show "$name" >/dev/null 2>&1; then
+			as_root ip tuntap add dev "$name" mode tap user "$user"
+		fi
+		[ "$(tap_owner "$name")" = "$(id -u)" ] ||
+			die "$name exists but is owned by uid $(tap_owner "$name"), not $user; remove it with: sudo ip link del $name"
+		if ! ip -4 -o addr show dev "$name" | grep -qF "inet $host/30"; then
+			as_root ip addr add "$host/30" dev "$name"
+		fi
+		as_root ip link set "$name" up
+		ok "$name is up with $host/30 (guest $guest) and owned by $user"
+		add_rule nat POSTROUTING -s "$net/30" -o "$iface" -j MASQUERADE
+		add_rule filter FORWARD -i "$name" -o "$iface" -j ACCEPT
+		add_rule filter FORWARD -i "$iface" -o "$name" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+		names+="${names:+ }$name"
+		nets+="${nets:+ }$net"
+		links+="$name $host $guest"$'\n'
+	done
 
 	mkdir -p "$FC_HOME"
-	printf 'TAP=%s\nIFACE=%s\nNET=%s\nIP_FORWARD_BEFORE=%s\n' "$TAP" "$iface" "$net" "$forward_before" >"$state"
-	note "Guest address $GUEST_IP, gateway $HOST_IP. Next: '$0 smoke'."
+	printf 'TAPS=%s\nIFACE=%s\nNETS=%s\nIP_FORWARD_BEFORE=%s\n' "$names" "$iface" "$nets" "$forward_before" >"$state"
+	# What firecrackerComputer() picks from: one line per device, "name host-address guest-address".
+	printf '%s' "$links" >"$FC_HOME/taps"
+	note "Wrote $FC_HOME/taps. Each microVM takes a free device from it. Next: '$0 smoke'."
 }
 
 add_rule() {
@@ -416,25 +435,27 @@ cmd_network_down() {
 	require_host
 	need ip iptables
 	is_root || need sudo
-	local state="$FC_HOME/network.env" TAP_STATE IFACE NET IP_FORWARD_BEFORE
+	local state="$FC_HOME/network.env" names IFACE nets IP_FORWARD_BEFORE name net
 	[ -f "$state" ] || die "no $state; nothing to undo"
-	TAP_STATE=$(sed -n 's/^TAP=//p' "$state")
+	# TAP and NET are what 'network' wrote before it made several devices.
+	names=$(sed -n 's/^TAPS=//p; s/^TAP=//p' "$state")
+	nets=$(sed -n 's/^NETS=//p; s/^NET=//p' "$state")
 	IFACE=$(sed -n 's/^IFACE=//p' "$state")
-	NET=$(sed -n 's/^NET=//p' "$state")
 	IP_FORWARD_BEFORE=$(sed -n 's/^IP_FORWARD_BEFORE=//p' "$state")
 
-	step "Removing the gbot network on $TAP_STATE"
-	delete_rule nat POSTROUTING -s "$NET/30" -o "$IFACE" -j MASQUERADE
-	delete_rule filter FORWARD -i "$TAP_STATE" -o "$IFACE" -j ACCEPT
-	delete_rule filter FORWARD -i "$IFACE" -o "$TAP_STATE" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
-	ok "iptables rules removed"
-	if ip link show "$TAP_STATE" >/dev/null 2>&1; then as_root ip link del "$TAP_STATE"; fi
-	ok "$TAP_STATE removed"
+	step "Removing the gbot network on $names"
+	for net in $nets; do delete_rule nat POSTROUTING -s "$net/30" -o "$IFACE" -j MASQUERADE; done
+	for name in $names; do
+		delete_rule filter FORWARD -i "$name" -o "$IFACE" -j ACCEPT
+		delete_rule filter FORWARD -i "$IFACE" -o "$name" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+		if ip link show "$name" >/dev/null 2>&1; then as_root ip link del "$name"; fi
+		ok "$name and its iptables rules removed"
+	done
 	if [ "$IP_FORWARD_BEFORE" = 0 ]; then
 		as_root sysctl -q -w net.ipv4.ip_forward=0
 		ok "IPv4 forwarding is off again, as it was before"
 	fi
-	rm -f "$state"
+	rm -f "$state" "$FC_HOME/taps"
 }
 
 cmd_jailer() {
@@ -479,6 +500,7 @@ cmd_jailer() {
 	else
 		die "sudo -n $JAIL_HELPER check failed; see the message above"
 	fi
+	ok "$(sudo -n "$JAIL_HELPER" sweep)"
 	note "Pass jailer: true to firecrackerComputer(). Run '$0 jailer' again after '$0 install' updates Firecracker."
 }
 

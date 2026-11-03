@@ -21,19 +21,24 @@ async function refusal(...args: string[]): Promise<string> {
 }
 
 describe("gbot-jail", () => {
-	it("takes only its two commands, with exactly their arguments", async () => {
+	it("takes only its four commands, with exactly their arguments", async () => {
 		expect(await refusal()).toMatch(/usage: gbot-jail check/);
 		expect(await refusal("shell")).toMatch(/usage:/);
 		expect(await refusal("check", "--exec-file", "/bin/sh")).toMatch(/usage:/);
 		expect(await refusal("start", "gbot-0123456789ab", "/tmp", "512")).toMatch(/usage:/);
 		expect(await refusal("start", "gbot-0123456789ab", "/tmp", "512", "boot", "--uid", "0")).toMatch(/usage:/);
 		expect(await refusal("start", "gbot-0123456789ab", "/tmp", "512", "shell")).toMatch(/usage:/);
+		expect(await refusal("cleanup")).toMatch(/usage:/);
+		expect(await refusal("cleanup", "gbot-0123456789ab", "x")).toMatch(/usage:/);
+		expect(await refusal("sweep", "/")).toMatch(/usage:/);
 	});
 
 	it("refuses an ID that is not a gbot machine's, which could name another path", async () => {
 		expect(await refusal("start", "../../etc", "/tmp", "512", "boot")).toMatch(/not a gbot machine ID/);
 		expect(await refusal("start", "gbot-0123456789AB", "/tmp", "512", "boot")).toMatch(/not a gbot machine ID/);
 		expect(await refusal("start", "other-0123456789ab", "/tmp", "512", "boot")).toMatch(/not a gbot machine ID/);
+		expect(await refusal("cleanup", "../../etc")).toMatch(/not a gbot machine ID/);
+		expect(await refusal("cleanup", "gbot-0123456789ab/..")).toMatch(/not a gbot machine ID/);
 	});
 
 	it("refuses a memory size that is not a plain number of MiB", async () => {
@@ -45,5 +50,7 @@ describe("gbot-jail", () => {
 	it("runs only as root, through sudo", async () => {
 		expect(await refusal("check")).toMatch(/needs root|run it with sudo/);
 		expect(await refusal("start", "gbot-0123456789ab", "/tmp", "512", "boot")).toMatch(/needs root|run it with sudo/);
+		expect(await refusal("cleanup", "gbot-0123456789ab")).toMatch(/needs root|run it with sudo/);
+		expect(await refusal("sweep")).toMatch(/needs root|run it with sudo/);
 	});
 });

@@ -25,7 +25,9 @@ The system has three parts:
 > with Chrome, Claude's computer use and browser use, `gbot view` to watch the screen live, and snapshot on idle.
 > Milestone 4, the server: `gbot.config.ts`, `gbot serve` with its HTTP and WebSocket API and router, routines and the
 > agent's `schedule` tool, email through SendGrid, Telegram, several agents per server, and durable delivery of
-> replies. Milestone 5 (memory, context, approval gates, MCP, rollout export) has landed: approval gates, `send_email`, layered memory, compaction and tool-output offload, MCP servers, and NeMo Gym rollout export. The API will change.
+> replies. Milestone 5: approval gates, `send_email`, layered memory, compaction and tool-output offload, MCP servers,
+> and NeMo Gym rollout export. Milestone 6 (hardening: telemetry, shell-command review, secrets, helpers, Postgres) is
+> under way. The API will change.
 
 ## Layout
 
@@ -52,6 +54,27 @@ pnpm --filter @gbot/example-http-api serve:faux                  # gbot serve: t
 
 Every example runs offline. To run an agent around the clock, reachable over HTTP, email and Telegram through a
 Cloudflare Tunnel, follow [Running gbot on a server](docs/PROGRAMMERS_MANUAL.md#running-gbot-on-a-server).
+
+## Keeping gbot running after a reboot
+
+`gbot serve`, the Cloudflare Tunnel and the microVMs' network do not come back by themselves after a reboot. Set up
+three services once, as [Running gbot on a server](docs/PROGRAMMERS_MANUAL.md#running-gbot-on-a-server) (step 6)
+and [On a new machine](docs/PROGRAMMERS_MANUAL.md#on-a-new-machine) (step 9) show in full:
+
+1. Put gbot's secrets in `~/.config/gbot/gbot.env` and the tunnel's token in `~/.config/gbot/tunnel.env`, both mode
+   600, as `KEY=value` lines without `export`.
+2. Write the two user services from the manual, `~/.config/systemd/user/gbot.service` (with the full path to `node`
+   and your `--config` and `--data`) and `~/.config/systemd/user/gbot-tunnel.service`.
+3. Stop any gbot and `cloudflared` you started by hand, then run
+   `systemctl --user daemon-reload && systemctl --user enable --now gbot gbot-tunnel`.
+4. Run `loginctl enable-linger "$USER"` so they start at boot, before anyone logs in.
+5. For Firecracker computers, run `infra/firecracker/setup.sh network` once, then install the `gbot-network` system
+   service from the manual, which recreates the tap devices and NAT rules at boot (`sudo systemctl enable
+   gbot-network`).
+6. Check with `systemctl --user status gbot gbot-tunnel` and `curl -s localhost:8080/v1/health`; follow the log with
+   `journalctl --user -u gbot -f`.
+
+## Running agents on a real computer
 
 To give agents a real computer, you need a Linux x86_64 machine with KVM (not macOS, WSL 1 or a container). Prepare
 it as described in [On a new machine](docs/PROGRAMMERS_MANUAL.md#on-a-new-machine), then run the examples with
