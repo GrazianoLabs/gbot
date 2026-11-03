@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import type { HarnessOptions, ModelRef } from "@earendil-works/pi-durable";
 import { localComputer } from "@gbot/computer";
 import type { AgentDefinition } from "@gbot/sdk";
+import { Compaction, type CompactionSettings } from "./compaction.ts";
 import type { EmailSettings } from "./email.ts";
 import { Memory, type MemoryOptions, type MemorySettings } from "./memory.ts";
 import { type RoutineSpec, routineInput } from "./routines.ts";
@@ -49,6 +50,12 @@ export interface AgentConfig {
 	 * `false` turns it off. `skills` is a directory of skill files, relative to the config file.
 	 */
 	readonly memory?: MemorySettings | false;
+	/**
+	 * Context management: compact at 70% of the model's window with a Haiku summary, keep the last 10 turns word for
+	 * word, and offload tool output over 8 KB to a file. On by default; `false` turns off automatic compaction and
+	 * offloading.
+	 */
+	readonly compaction?: CompactionSettings | false;
 }
 
 export interface ApprovalConfig {
@@ -63,8 +70,8 @@ export interface ApprovalConfig {
 export interface GbotConfig extends Partial<AgentConfig> {
 	/**
 	 * The agents this server hosts, each with its own storage, router, routines and channels. Give either `agents` or
-	 * the fields of one agent (`agent`, `model`, `computer`, `router`, `routines`, `email`, `telegram`, `approvals`) at the top
-	 * level, not both.
+	 * the fields of one agent (`agent`, `model`, `computer`, `router`, `routines`, `email`, `telegram`, `approvals`, `memory`,
+	 * `compaction`) at the top level, not both.
 	 */
 	readonly agents?: readonly AgentConfig[];
 	/** Storage directory, shared by the agents: each lives in `<storage>/<agent name>.sqlite`. Default `.data`. */
@@ -128,8 +135,8 @@ export function resolveConfig(config: GbotConfig, base = process.cwd(), file?: s
 export function agentConfigs(config: GbotConfig): readonly AgentConfig[] {
 	if (config.agents !== undefined) return config.agents;
 	if (config.agent === undefined) return [];
-	const { agent, model, computer, router, routines, email, telegram, approvals, memory } = config;
-	return [{ agent, model, computer, router, routines, email, telegram, approvals, memory }];
+	const { agent, model, computer, router, routines, email, telegram, approvals, memory, compaction } = config;
+	return [{ agent, model, computer, router, routines, email, telegram, approvals, memory, compaction }];
 }
 
 /**
@@ -155,6 +162,23 @@ export function configuredMemory(
 		skills,
 		ownSkills: join(config.storage, "skills", agentConfig.agent.name),
 		approvals,
+	});
+}
+
+/**
+ * The agent's context management as configured, or `undefined` with `compaction: false`. Long tool output goes to
+ * `<storage>/outputs/<agent name>`.
+ */
+export function configuredCompaction(
+	config: ResolvedConfig,
+	agentConfig: AgentConfig,
+	onLog?: (line: string) => void,
+): Compaction | undefined {
+	if (agentConfig.compaction === false) return undefined;
+	return new Compaction({
+		...agentConfig.compaction,
+		outputs: join(config.storage, "outputs", agentConfig.agent.name),
+		onLog,
 	});
 }
 
@@ -185,7 +209,18 @@ function validate(config: GbotConfig, where: string): void {
 	if (config === null || typeof config !== "object") throw new TypeError(`${where}: the config must be an object`);
 	if (config.agents !== undefined) {
 		const single = (
-			["agent", "model", "computer", "router", "routines", "email", "telegram", "approvals", "memory"] as const
+			[
+				"agent",
+				"model",
+				"computer",
+				"router",
+				"routines",
+				"email",
+				"telegram",
+				"approvals",
+				"memory",
+				"compaction",
+			] as const
 		).filter((field) => config[field] !== undefined);
 		if (single.length > 0) {
 			throw new TypeError(
@@ -248,6 +283,13 @@ function validateAgent(config: AgentConfig, where: string): void {
 	const gated = config.approvals?.tools;
 	if (gated !== undefined && !(Array.isArray(gated) && gated.every((name) => typeof name === "string"))) {
 		throw new TypeError(`${where}: \`approvals.tools\` must list tool names`);
+	}
+	if (config.compaction !== undefined && config.compaction !== false) {
+		try {
+			new Compaction({ ...config.compaction, outputs: "" });
+		} catch (error) {
+			throw new TypeError(`${where}: ${(error as Error).message}`);
+		}
 	}
 	const maxBatch = config.router?.maxBatch;
 	if (maxBatch !== undefined && !(Number.isInteger(maxBatch) && maxBatch >= 1)) {

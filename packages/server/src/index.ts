@@ -20,12 +20,22 @@ export {
 	requestText,
 } from "./approvals.ts";
 export {
+	Compaction,
+	type CompactionOptions,
+	type CompactionSettings,
+	carriedTurns,
+	DEFAULT_SUMMARY_MODEL,
+	outputId,
+	transcriptText,
+} from "./compaction.ts";
+export {
 	type AgentConfig,
 	type ApprovalConfig,
 	agentConfigs,
 	CONFIG_FILE,
 	type ComputerSetting,
 	configuredAgent,
+	configuredCompaction,
 	configuredComputer,
 	configuredMemory,
 	defineConfig,

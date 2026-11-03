@@ -30,6 +30,7 @@ import {
 	agentConfigs,
 	CONFIG_FILE,
 	configuredAgent,
+	configuredCompaction,
 	configuredComputer,
 	configuredMemory,
 	loadConfig,
@@ -169,6 +170,7 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 	// With email.send, the agent keeps its send_email tool here; what it sends goes out when the server runs again.
 	const delivery = new Delivery();
 	const memory = configuredMemory(config, entry, approvals);
+	const compaction = configuredCompaction(config, entry);
 	const owner = entry.email?.owners[0];
 	const sendEmail =
 		entry.email?.send === undefined || owner === undefined
@@ -179,6 +181,7 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 		storage: await openSqlite(storagePath),
 		models: chosen.models,
 		env,
+		settings: { compaction: compaction?.settings(agent.model, chosen.models) ?? { enabled: false } },
 		// Deliveries the server stored wait here for their channel, and go out when the server runs again.
 		extensions: [
 			new Outbox().extension,
@@ -187,6 +190,7 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 			approvals.extension,
 			...(sendEmail === undefined ? [] : [sendEmail.extension]),
 			...(memory === undefined ? [] : [memory.extension]),
+			...(compaction === undefined ? [] : [compaction.extension]),
 		],
 	});
 	routines.attach(host.harness, host.root);
@@ -194,6 +198,7 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 	delivery.attach(host);
 	await sendEmail?.attach(host);
 	await memory?.attach(host);
+	compaction?.attach(host);
 	approvals.subscribe((request) => console.log(`approval> ${requestText(request, "chat")}`));
 	console.error(`gbot: ${agent.name} ready, storage ${storagePath}. Type a message; Ctrl-D to quit.`);
 
@@ -226,6 +231,10 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 				console.log(
 					`approval> ${decided.ok ? `${decided.request.status} ${decided.request.code}` : decided.reason}`,
 				);
+			} else if (compaction !== undefined && (text === "/compact" || text.startsWith("/compact "))) {
+				const instructions = text.slice("/compact".length).trim();
+				await compaction.compact(instructions === "" ? undefined : instructions);
+				console.log("compaction> started; the summary takes effect at the next turn");
 			} else if (text !== "") {
 				later(async () => {
 					console.log(`agent> ${show(await host.ask(text, { requestId: `cli:${randomUUID()}` }))}`);
