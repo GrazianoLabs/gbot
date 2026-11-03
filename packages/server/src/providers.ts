@@ -194,7 +194,7 @@ async function problem(models: Models, ref: ModelRef): Promise<string | undefine
 	if (model === undefined) {
 		const ids = models.getModels(ref.provider).map((each) => each.id);
 		const near = ids.filter((id) => id.includes(ref.modelId) || ref.modelId.includes(id)).slice(0, 5);
-		const listed = (near.length > 0 ? near : ids.slice(0, 8)).join(", ");
+		const listed = (near.length > 0 ? near : suggestions(ids, ref.modelId)).join(", ");
 		return `${ref.provider} has no model ${ref.modelId}${listed === "" ? "" : `; try ${listed}`}`;
 	}
 	let auth: unknown;
@@ -215,4 +215,20 @@ export function parseModelRef(text: string): ModelRef {
 	const slash = text.indexOf("/");
 	if (slash <= 0) return { provider: "anthropic", modelId: text };
 	return { provider: text.slice(0, slash), modelId: text.slice(slash + 1) };
+}
+
+/**
+ * Models to suggest for an unknown ID: those that share the longest start with it (such as `gpt-` for `gpt-9-mega`),
+ * newest version first, so the list shows what is current.
+ */
+export function suggestions(ids: readonly string[], wanted: string, count = 8): string[] {
+	const shared = (id: string) => {
+		let n = 0;
+		while (n < id.length && n < wanted.length && id[n] === wanted[n]) n++;
+		return n;
+	};
+	const best = Math.max(0, ...ids.map(shared));
+	const pool = best >= 3 ? ids.filter((id) => shared(id) === best) : [...ids];
+	const version = (id: string) => Number(/\d+(?:\.\d+)?/.exec(id)?.[0] ?? -1);
+	return pool.sort((a, b) => version(b) - version(a) || a.length - b.length || a.localeCompare(b)).slice(0, count);
 }

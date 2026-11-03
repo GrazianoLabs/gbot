@@ -66,7 +66,7 @@ export interface ObservedMessage {
 export type MessageStatus =
 	| { readonly id: string; readonly status: "waiting" | "submitted" }
 	| { readonly id: string; readonly status: "done"; readonly text: string }
-	| { readonly id: string; readonly status: "unanswered"; readonly reason: string };
+	| { readonly id: string; readonly status: "unanswered"; readonly reason: string; readonly detail?: string };
 
 /** Delivers the agent's `send_to_user` messages. Make one, pass `outbox.extension` to the agent, then subscribe. */
 export class Outbox {
@@ -365,5 +365,10 @@ export class Router implements MessageRouter {
 function toStatus(id: string, result: AskResult): MessageStatus {
 	return result.status === "done"
 		? { id, status: "done", text: result.text }
-		: { id, status: "unanswered", reason: result.reason };
+		: {
+				id,
+				status: "unanswered",
+				reason: result.reason,
+				...(result.detail === undefined ? {} : { detail: result.detail }),
+			};
 }
