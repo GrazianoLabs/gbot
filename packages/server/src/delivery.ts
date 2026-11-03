@@ -110,12 +110,23 @@ export class Delivery {
 					const checkpoint = task.state.checkpoint as Extract<Checkpoint, { phase: "send" }>;
 					const send = await abortable(this.sender(task.input.channel), runtime.signal);
 					const answerId = checkpoint.answerId ?? undefined;
+					// The phase's span: which channel, which attempt, and how it went.
+					const span = context.telemetry;
+					const channel = task.input.channel;
+					span.setAttributes({ "gbot.channel": channel, "gbot.delivery.attempt": checkpoint.attempt + 1 });
+					const count = (outcome: "sent" | "retry" | "gave_up") => {
+						span.setAttributes({ "gbot.delivery.outcome": outcome });
+						span.metrics
+							?.counter("gbot.deliveries", { description: "Delivery attempts" })
+							.add(1, { channel, outcome });
+					};
 					try {
 						await send(task.input.target, checkpoint.text);
 					} catch (error) {
 						if (runtime.signal.aborted) throw error;
 						const reason = error instanceof Error ? error.message : String(error);
 						const delay = delays[checkpoint.attempt];
+						count(delay === undefined ? "gave_up" : "retry");
 						if (delay === undefined) {
 							log(`${task.input.channel}: gave up after ${checkpoint.attempt + 1} attempts: ${reason}`);
 							await runtime.commit(
@@ -137,6 +148,7 @@ export class Delivery {
 						);
 						return;
 					}
+					count("sent");
 					await runtime.commit(
 						() => ({ status: "terminal", outcome: { status: "completed", result: { sent: true, answerId } } }),
 						context,

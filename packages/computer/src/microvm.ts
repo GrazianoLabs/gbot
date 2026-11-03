@@ -1,6 +1,7 @@
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { EnvTarget } from "@earendil-works/pi-durable";
 import { Connection, type ConnectionOptions, RemoteExecutionEnv, type RequestOptions } from "@earendil-works/pi-env";
+import { NOOP_TELEMETRY_CONTEXT, type TelemetryContext } from "@earendil-works/pi-telemetry";
 
 /**
  * A machine the agent's tools run on, reached through pi-env's daemon. `firecrackerVm()` is the real one; `testVm()`
@@ -45,6 +46,11 @@ export interface MicrovmComputerOptions {
 	readonly idle?: "snapshot" | "stop";
 	/** Lifecycle messages and the daemon's diagnostics. */
 	readonly onLog?: (text: string) => void;
+	/**
+	 * Where to record boots, restores, saves and stops: spans `gbot.computer.start`, `gbot.computer.suspend` and
+	 * `gbot.computer.stop`, and histograms of how long starts and saves take. `gbot serve` passes the agent's.
+	 */
+	readonly telemetry?: TelemetryContext;
 }
 
 /**
@@ -86,6 +92,7 @@ export function microvmComputer(vm: MicroVm, options: MicrovmComputerOptions = {
 	const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
 	const save = (options.idle ?? "snapshot") === "snapshot";
 	const log = options.onLog ?? (() => {});
+	const telemetry = options.telemetry ?? NOOP_TELEMETRY_CONTEXT;
 	let connection: TrackedConnection | undefined;
 	let running = false;
 	let suspended = false;
@@ -102,8 +109,19 @@ export function microvmComputer(vm: MicroVm, options: MicrovmComputerOptions = {
 	const boot = () =>
 		serially(async () => {
 			const started = Date.now();
-			const command = await vm.start();
-			if (!running) log(`${vm.name}: up in ${Date.now() - started} ms\n`);
+			if (running) return await vm.start();
+			const mode = suspended ? "restore" : "boot";
+			const command = await telemetry.startSpan(
+				{ name: "gbot.computer.start", attributes: { "gbot.computer": vm.name, "gbot.computer.mode": mode } },
+				async (span) => {
+					const command = await vm.start();
+					span.metrics?.histogram("gbot.computer.start.duration", { unit: "ms" }).record(Date.now() - started, {
+						mode,
+					});
+					return command;
+				},
+			);
+			log(`${vm.name}: up in ${Date.now() - started} ms\n`);
 			running = true;
 			suspended = false;
 			return command;
@@ -120,7 +138,18 @@ export function microvmComputer(vm: MicroVm, options: MicrovmComputerOptions = {
 				if (!running) return;
 				log(`${vm.name}: suspending (${why})\n`);
 				const started = Date.now();
-				const outcome = await vm.suspend();
+				const suspend = vm.suspend.bind(vm);
+				const outcome = await telemetry.startSpan(
+					{ name: "gbot.computer.suspend", attributes: { "gbot.computer": vm.name, "gbot.computer.why": why } },
+					async (span) => {
+						const outcome = await suspend();
+						span.setAttributes({ "gbot.computer.outcome": outcome });
+						span.metrics
+							?.histogram("gbot.computer.suspend.duration", { unit: "ms" })
+							.record(Date.now() - started, { outcome });
+						return outcome;
+					},
+				);
 				running = false;
 				suspended = outcome === "suspended";
 				log(suspended ? `${vm.name}: saved in ${Date.now() - started} ms\n` : `${vm.name}: stopped instead\n`);
@@ -129,7 +158,10 @@ export function microvmComputer(vm: MicroVm, options: MicrovmComputerOptions = {
 			// An explicit stop also discards a saved machine.
 			if (!running && !(how === "stop" && suspended)) return;
 			log(`${vm.name}: stopping (${why})\n`);
-			await vm.stop();
+			await telemetry.startSpan(
+				{ name: "gbot.computer.stop", attributes: { "gbot.computer": vm.name, "gbot.computer.why": why } },
+				() => vm.stop(),
+			);
 			running = false;
 			suspended = false;
 		});

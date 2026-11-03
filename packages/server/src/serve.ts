@@ -28,6 +28,8 @@ import { Outbox, Router } from "./router.ts";
 import { Routines } from "./routines.ts";
 import { SendEmail } from "./send-email.ts";
 import { TelegramChannel } from "./telegram.ts";
+import { GbotTelemetry } from "./telemetry.ts";
+import { Usage } from "./usage.ts";
 import { type HostPort, startViewServer, type ViewServer } from "./view.ts";
 
 export interface StartGbotOptions {
@@ -50,6 +52,8 @@ export interface StartGbotOptions {
 	readonly telegram?: { readonly apiBase?: string; readonly fetch?: typeof fetch };
 	/** Lines worth logging, such as viewers of the live view. */
 	readonly onLog?: (line: string) => void;
+	/** Telemetry to record into instead of one made from `config.telemetry`; the caller closes it. */
+	readonly telemetry?: GbotTelemetry;
 }
 
 /** One agent of a running server, with its router, routines and channels. */
@@ -70,6 +74,8 @@ export interface GbotAgent {
 	readonly mcp?: Mcp;
 	readonly email?: EmailChannel;
 	readonly telegram?: TelegramChannel;
+	/** What the agent spends, per day and model, and its budget. */
+	readonly usage: Usage;
 }
 
 export interface Gbot {
@@ -90,6 +96,10 @@ export interface Gbot {
 	readonly telegram?: TelegramChannel;
 	readonly api: ApiServer;
 	readonly view?: ViewServer;
+	/** The first agent's spending. */
+	readonly usage: Usage;
+	/** Spans and metrics of every agent: `prometheus()` is what `/metrics` serves. */
+	readonly telemetry: GbotTelemetry;
 	/** One agent by name. */
 	agent(name: string): GbotAgent | undefined;
 	/** Submit what the routers hold, wait for it to be admitted, stop the API and the view, and close the agents. */
@@ -121,6 +131,14 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 	}
 	await mkdir(config.storage, { recursive: true });
 	const models = options.models ?? anthropicModels();
+	const telemetry =
+		options.telemetry ??
+		new GbotTelemetry({
+			otlp: config.telemetry?.otlp,
+			serviceName: config.telemetry?.serviceName,
+			onLog: options.onLog,
+		});
+	const ownTelemetry = options.telemetry === undefined;
 	const opened: Opened[] = [];
 	let api: ApiServer | undefined;
 	let view: ViewServer | undefined;
@@ -128,6 +146,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 		for (const agent of opened) {
 			agent.approvals.close();
 			await agent.router.close();
+			await agent.usage.close();
 			await agent.email?.close();
 			await agent.telegram?.close();
 			await agent.host.close();
@@ -137,7 +156,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 		}
 	};
 	try {
-		for (const entry of entries) opened.push(await openAgent(config, entry, models, options));
+		for (const entry of entries) opened.push(await openAgent(config, entry, models, options, telemetry));
 		const webhooks: Webhook[] = [];
 		const mail = opened.flatMap((agent) => (agent.email === undefined ? [] : [agent.email]));
 		const secrets = [...new Set(mail.flatMap((channel) => channel.inboundSecret ?? []))];
@@ -158,6 +177,8 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 			webhooks,
 			listen: hostPort(config.http?.listen ?? "127.0.0.1:8080", "http.listen"),
 			token: config.http?.token ?? (process.env.GBOT_TOKEN || undefined),
+			telemetry: telemetry.root,
+			metrics: () => telemetry.prometheus(),
 		});
 		for (const agent of opened) await agent.telegram?.register();
 		if (config.view !== undefined) {
@@ -175,6 +196,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 	} catch (error) {
 		await api?.close();
 		await closeAgents();
+		if (ownTelemetry) await telemetry.close();
 		throw error;
 	}
 	const started = api;
@@ -194,11 +216,14 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 		telegram: first.telegram,
 		api: started,
 		view,
+		usage: first.usage,
+		telemetry,
 		agent: (name) => agents.find((agent) => agent.name === name),
 		close: async () => {
 			await started.close();
 			await view?.close();
 			await closeAgents();
+			if (ownTelemetry) await telemetry.close();
 		},
 	};
 }
@@ -209,6 +234,7 @@ async function openAgent(
 	entry: AgentConfig,
 	models: Models,
 	options: StartGbotOptions,
+	telemetry: GbotTelemetry,
 ): Promise<Opened> {
 	const agent = configuredAgent(entry);
 	const outbox = new Outbox();
@@ -236,7 +262,9 @@ async function openAgent(
 		entry.email?.send === undefined || owner === undefined
 			? undefined
 			: new SendEmail({ ...entry.email.send, owner: address(owner), delivery, approvals, onLog });
-	const env = configuredComputer(config, entry);
+	const agentTelemetry = telemetry.forAgent(agent.name);
+	const env = configuredComputer(config, entry, agentTelemetry);
+	const usage = new Usage({ budget: entry.budget, delivery, onLog });
 	const storage =
 		typeof options.storage === "function"
 			? await options.storage(agent.name)
@@ -250,6 +278,7 @@ async function openAgent(
 		onReport: options.onReport,
 		now: options.now,
 		setTimer: options.setTimer,
+		telemetry: agentTelemetry,
 		extensions: [
 			outbox.extension,
 			routines.extension,
@@ -268,7 +297,13 @@ async function openAgent(
 	await sendEmail?.attach(host);
 	await memory?.attach(host);
 	compaction?.attach(host);
-	const router = new Router(host, { ...entry.router, outbox });
+	await usage.attach(host, telemetry);
+	const router = new Router(host, {
+		...entry.router,
+		outbox,
+		refuseBackground: () =>
+			usage.over ? "the agent's daily budget is used up; it takes background work tomorrow" : undefined,
+	});
 	let email: EmailChannel | undefined;
 	let telegram: TelegramChannel | undefined;
 	try {
@@ -298,8 +333,14 @@ async function openAgent(
 			});
 		}
 		await routines.sync(entry.routines ?? []);
+		// The owner hears about a used-up budget where they hear about approvals.
+		if (entry.email !== undefined) usage.notifyOn("email", { to: entry.email.owners[0] ?? "" });
+		if (entry.telegram !== undefined) {
+			usage.notifyOn("telegram", { chatId: entry.telegram.owners[0] as number, replyTo: null });
+		}
 	} catch (error) {
 		await router.close();
+		await usage.close();
 		await email?.close();
 		await telegram?.close();
 		await host.close();
@@ -318,6 +359,7 @@ async function openAgent(
 		mcp,
 		email,
 		telegram,
+		usage,
 		env,
 	};
 }
