@@ -45,6 +45,7 @@ export {
 	type ResolvedConfig,
 	type RouterSettings,
 	resolveConfig,
+	type TelemetrySettings,
 } from "./config.ts";
 export {
 	Delivery,
@@ -89,6 +90,18 @@ export {
 	type Skill,
 } from "./memory.ts";
 export { type RefreshingTokenOptions, refreshingToken } from "./oauth.ts";
+export { agentSchema, openPostgres, PostgresDatabase, type PostgresStorageOptions, translate } from "./postgres.ts";
+export {
+	DEFAULT_REVIEW_MODEL,
+	DEFAULT_REVIEW_TIMEOUT_MS,
+	parseReview,
+	type Review,
+	Reviewer,
+	type ReviewerOptions,
+	type ReviewSettings,
+	type ReviewVerdict,
+	staticReview,
+} from "./review.ts";
 export {
 	exportRollouts,
 	ROLLOUT_SCHEMA,
@@ -114,10 +127,12 @@ export {
 export { type SecretSettings, Secrets, type SecretsOptions, variableOf } from "./secrets.ts";
 export { baseSubject, SendEmail, type SendEmailOptions, type SendEmailSettings, type SentEmail } from "./send-email.ts";
 export {
+	agentStorageName,
 	anthropicModels,
 	echoModels,
 	type Gbot,
 	type GbotAgent,
+	openAgentStorage,
 	type StartGbotOptions,
 	startGbot,
 } from "./serve.ts";
@@ -129,6 +144,22 @@ export {
 	type TelegramSettings,
 	type TelegramUpdate,
 } from "./telegram.ts";
+export {
+	GbotTelemetry,
+	type GbotTelemetryOptions,
+	honeycomb,
+	type Measurement,
+	type OtlpOptions,
+} from "./telemetry.ts";
+export {
+	type BudgetOptions,
+	type DayUsage,
+	dayOf,
+	overBudget,
+	Usage,
+	UsageDoc,
+	type UsageOptions,
+} from "./usage.ts";
 export {
 	type HostPort,
 	startViewServer,

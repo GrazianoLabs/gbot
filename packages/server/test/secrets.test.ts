@@ -61,19 +61,30 @@ const charge = defineTool({
 	},
 });
 
+/** What the auto-reviewer (`faux-review`) was shown, by the latest `scripted()`. */
+let reviewed: string[] = [];
+
+/** The agent (`faux-1`) makes these calls, then answers with their results; the reviewer allows everything. */
 function scripted(calls: ReturnType<typeof fauxToolCall>[]) {
-	const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
-	faux.setResponses([
-		...calls.map((call) => fauxAssistantMessage(call, { stopReason: "toolUse" })),
-		(context) => {
-			const results = context.messages
-				.filter((message) => message.role === "toolResult")
-				.map((message) =>
-					(message.content as { type: string; text?: string }[]).map((block) => block.text ?? "").join(""),
-				);
-			return fauxAssistantMessage(results.join("\n---\n"));
-		},
-	]);
+	const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }, { id: "faux-review" }] });
+	const script = calls.map((call) => fauxAssistantMessage(call, { stopReason: "toolUse" }));
+	reviewed = [];
+	const respond: Parameters<typeof faux.setResponses>[0][number] = (context, _options, _state, model) => {
+		if (model.id === "faux-review") {
+			const prompt = context.messages.at(-1) as { content: { text?: string }[] };
+			reviewed.push(prompt.content.map((block) => block.text ?? "").join(""));
+			return fauxAssistantMessage('{"verdict":"allow","reason":"Fine."}');
+		}
+		const next = script.shift();
+		if (next !== undefined) return next;
+		const results = context.messages
+			.filter((message) => message.role === "toolResult")
+			.map((message) =>
+				(message.content as { type: string; text?: string }[]).map((block) => block.text ?? "").join(""),
+			);
+		return fauxAssistantMessage(results.join("\n---\n"));
+	};
+	faux.setResponses(Array.from({ length: 20 }, () => respond));
 	const models = createModels();
 	models.setProvider(faux.provider);
 	return models;
@@ -117,6 +128,8 @@ describe("secrets on the server", () => {
 					github: { env: "TEST_GITHUB" },
 					stripe: { env: "TEST_STRIPE", tools: ["charge"] },
 				},
+				// The reviewer sits outside the secrets, so it is shown placeholders, never values.
+				review: { tools: ["charge"], model: { provider: "faux", modelId: "faux-review" } },
 			}),
 			{ models },
 		);
@@ -135,6 +148,13 @@ describe("secrets on the server", () => {
 		const file = join(storage, "computer", ".gbot", "secrets.sh");
 		expect((await stat(file)).mode & 0o777).toBe(0o600);
 		expect(await readFile(file, "utf8")).toBe(`export GBOT_SECRET_GITHUB='${GITHUB}'\n`);
+
+		// The reviewer judged the shell command and both charges, and saw only placeholders.
+		expect(reviewed).toHaveLength(3);
+		expect(reviewed.join("\n")).toContain("$GBOT_SECRET_STRIPE");
+		for (const prompt of reviewed) {
+			expect(prompt.includes(GITHUB) || prompt.includes(STRIPE)).toBe(false);
+		}
 
 		// Nothing secret in the database.
 		await gbot.close();

@@ -23,7 +23,7 @@ import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { networkInterfaces } from "node:os";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -47,12 +47,13 @@ import {
 } from "./config.ts";
 import { Delivery } from "./delivery.ts";
 import { address } from "./email.ts";
+import { Reviewer } from "./review.ts";
 import { exportRollouts, rolloutLines } from "./rollouts.ts";
 import { Outbox } from "./router.ts";
 import { Routines } from "./routines.ts";
 import { Secrets } from "./secrets.ts";
 import { SendEmail } from "./send-email.ts";
-import { anthropicModels, echoModels, hostPort, openSqlite, startGbot } from "./serve.ts";
+import { agentStorageName, anthropicModels, echoModels, hostPort, openAgentStorage, startGbot } from "./serve.ts";
 import { type HostPort, startViewServer, viewUrl } from "./view.ts";
 
 const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
@@ -179,7 +180,7 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 	const agent = configuredAgent(entry);
 
 	await mkdir(config.storage, { recursive: true });
-	const storagePath = join(config.storage, `${agent.name}.sqlite`);
+	const storagePath = agentStorageName(config, agent.name);
 	const env = configuredComputer(config, entry);
 	// The server's extensions too, so routines the server keeps in this storage stay runnable while chat has it.
 	const routines = new Routines();
@@ -191,6 +192,10 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 		tools: [...(entry.approvals?.tools ?? []), ...(mcp?.gated ?? [])],
 	});
 	const secrets = entry.secrets === undefined ? undefined : new Secrets({ secrets: entry.secrets });
+	const reviewer =
+		entry.review === false
+			? undefined
+			: new Reviewer({ ...entry.review, agent, approvals, onLog: (line) => console.error(`gbot: ${line}`) });
 	// With email.send, the agent keeps its send_email tool here; what it sends goes out when the server runs again.
 	const delivery = new Delivery();
 	const memory = configuredMemory(config, entry, approvals);
@@ -202,7 +207,7 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 			: new SendEmail({ ...entry.email.send, owner: address(owner), delivery, approvals });
 	const host = await AgentHost.open({
 		agent,
-		storage: await openSqlite(storagePath),
+		storage: await openAgentStorage(config, agent.name),
 		models: chosen.models,
 		env,
 		settings: { compaction: compaction?.settings(agent.model, chosen.models) ?? { enabled: false } },
@@ -215,6 +220,7 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 			...(mcp === undefined ? [] : [mcp.extension]),
 			...(secrets === undefined ? [] : [secrets.extension]),
 			approvals.extension,
+			...(reviewer === undefined ? [] : [reviewer.extension]),
 			...(sendEmail === undefined ? [] : [sendEmail.extension]),
 			...(memory === undefined ? [] : [memory.extension]),
 			...(compaction === undefined ? [] : [compaction.extension]),
@@ -222,6 +228,7 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 	});
 	routines.attach(host.harness, host.root);
 	approvals.attach(host);
+	reviewer?.attach(host);
 	delivery.attach(host);
 	await sendEmail?.attach(host);
 	await memory?.attach(host);
@@ -328,14 +335,14 @@ async function exportCommand(values: Values): Promise<number> {
 		skipped = Number(response.headers.get("x-gbot-skipped") ?? 0);
 		source = `the server at ${host}:${listen.port}`;
 	} else {
-		const storagePath = join(config.storage, `${name}.sqlite`);
-		if (!existsSync(storagePath)) {
+		const storagePath = agentStorageName(config, name);
+		if (config.postgres === undefined && !existsSync(storagePath)) {
 			console.error(`gbot: no server at ${host}:${listen.port} and no storage at ${storagePath}`);
 			return 1;
 		}
 		// Opened without scheduling: nothing runs, the history is only read.
 		const harness = await Harness.open(
-			await openSqlite(storagePath),
+			await openAgentStorage(config, name),
 			{
 				models: createModels(),
 				registry: createRegistry(),

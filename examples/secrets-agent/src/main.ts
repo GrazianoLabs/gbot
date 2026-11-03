@@ -71,6 +71,9 @@ const gbot = await startGbot(
 		}),
 		http: { listen: "127.0.0.1:0", token: "example-api-token-0123456789" },
 		secrets: { api: { env: "EXAMPLE_API_TOKEN", tools: ["bash", "api_get"] } },
+		// The scripted model has no reviewer to ask, and the reviewed-shell example shows auto-review; the reviewer would
+		// see the placeholder `$GBOT_SECRET_API`, never the token.
+		review: false,
 	}),
 	{ models },
 );

@@ -74,6 +74,30 @@ and [On a new machine](docs/PROGRAMMERS_MANUAL.md#on-a-new-machine) (step 9) sho
 6. Check with `systemctl --user status gbot gbot-tunnel` and `curl -s localhost:8080/v1/health`; follow the log with
    `journalctl --user -u gbot -f`.
 
+## Postgres without root
+
+gbot keeps each agent in a SQLite file unless the config sets `postgres` (see
+[Postgres storage](docs/PROGRAMMERS_MANUAL.md#postgres-storage)). To run Postgres on a server as your own user, with
+no root, no package changes and no system service (how it runs on nucbox):
+
+1. Get the server binaries without installing them system wide, for example with
+   [micromamba](https://mamba.readthedocs.io/en/latest/installation/micromamba-installation.html):
+   `micromamba create -y -p ~/pg -c conda-forge postgresql=16`. Then `export PATH="$HOME/pg/bin:$PATH"`.
+2. Create a cluster that listens only on localhost, on its own port:
+   `initdb -D ~/pgdata -U gbot --auth=scram-sha-256 --pwprompt` (choose a password), then add `port = 5433` and
+   `listen_addresses = '127.0.0.1'` to `~/pgdata/postgresql.conf`.
+3. Start it: `pg_ctl -D ~/pgdata -l ~/pgdata/server.log start`, and create the database:
+   `createdb -h 127.0.0.1 -p 5433 -U gbot gbot`.
+4. Add the URL to `~/.env` (mode 600): `export GBOT_DATABASE_URL=postgres://gbot:<password>@127.0.0.1:5433/gbot`.
+5. In the config: `postgres: { url: process.env.GBOT_DATABASE_URL ?? "" }`, then restart `gbot serve`. Check with
+   `pnpm --filter @gbot/example-postgres-agent start` (with `GBOT_DATABASE_URL` set), which prints `using Postgres`.
+6. To start it at boot, add a user service like the gbot one,
+   `~/.config/systemd/user/gbot-postgres.service`, with `Type=forking`,
+   `ExecStart=%h/pg/bin/pg_ctl -D %h/pgdata -l %h/pgdata/server.log start` and
+   `ExecStop=%h/pg/bin/pg_ctl -D %h/pgdata stop`, and `After=gbot-postgres.service` in `gbot.service`.
+
+Back up an agent with `pg_dump -h 127.0.0.1 -p 5433 -U gbot --schema=gbot_<agent> gbot > agent.sql`.
+
 ## Running agents on a real computer
 
 To give agents a real computer, you need a Linux x86_64 machine with KVM (not macOS, WSL 1 or a container). Prepare

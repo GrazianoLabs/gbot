@@ -17,10 +17,10 @@ function offlineEnv(): NodeJS.ProcessEnv {
 	return env;
 }
 
-async function example(name: string): Promise<string> {
+async function example(name: string, env: NodeJS.ProcessEnv = {}): Promise<string> {
 	const { stdout } = await run(process.execPath, ["src/main.ts"], {
 		cwd: join(root, name),
-		env: offlineEnv(),
+		env: { ...offlineEnv(), ...env },
 		timeout: 30_000,
 	});
 	return stdout;
@@ -373,6 +373,58 @@ describe("examples", () => {
 		expect(out).toContain('200 {"user":"marco","seen":"Bearer [secret:api]"}');
 		expect(out).toContain("transcript has the token: false");
 		expect(out).toContain("storage has the token: false");
+	});
+
+	it("reviewed-shell allows, denies and asks the owner about commands", async () => {
+		const out = await example("reviewed-shell");
+		expect(out).toContain("reviewed tools: bash");
+		expect(out).toContain("review: bash allow (rule: it only reads)");
+		expect(out).toContain("review: bash deny (rule: it touches a .env file of secrets)");
+		expect(out).toContain("review: bash allow (model: Creates a file in the workspace.)");
+		expect(out).toContain("review: bash deny (model: Force-pushing is not part of the request.)");
+		expect(out).toContain(
+			'owner is asked: bash "rm -rf old-logs" (Clear the old logs. Reviewer: It deletes a directory.)',
+		);
+		expect(out).toContain("owner: approved");
+		expect(out).toContain("workspace now: .env, notes.txt");
+	});
+
+	it("postgres-agent keeps the agent across a restart, in Postgres when a database is set", async () => {
+		const url = process.env.GBOT_TEST_POSTGRES_URL;
+		const out = await example("postgres-agent", { GBOT_DATABASE_URL: url ?? "" });
+		if (url === undefined) {
+			expect(out).toContain("GBOT_DATABASE_URL is not set: using SQLite");
+		} else {
+			expect(out).toContain("storage: Postgres schema gbot_example_pg_notes");
+			expect(out).toContain(
+				"second open: postgres: another process holds the storage in schema gbot_example_pg_notes",
+			);
+		}
+		expect(out).toContain("answer: echo: Remember this: the demo is on Friday");
+		expect(out).toMatch(/after restart: \d+ stored messages/);
+		expect(out).toContain("same request ID: stored answer");
+	});
+
+	it("telemetry sends spans, serves metrics and usage, and enforces the daily budget", async () => {
+		const out = await example("telemetry");
+		expect(out).toContain('owner: "echo: What is telemetry?"');
+		expect(out).toContain("background: done");
+		expect(out).toContain("budget: the daily budget of $0.05 is used up");
+		expect(out).toContain("budget: $0.05 a day, over: true");
+		expect(out).toContain('today: $0.06 over 5 requests, {"faux-1":0,"claude-haiku-5-5":0.06}');
+		expect(out).toContain(
+			"background: unanswered (the agent's daily budget is used up; it takes background work tomorrow)",
+		);
+		expect(out).toContain('owner: "echo: Are you still there?"');
+		expect(out).toContain("GET /metrics: 200");
+		expect(out).toContain('gbot_http_requests_total{route="/v1/messages",status="200"} 2');
+		expect(out).toContain(
+			'pi_ai_cost_total{provider="anthropic",model="claude-haiku-5-5",gbot_agent="assistant"} 0.06',
+		);
+		expect(out).toMatch(
+			/collector: \d+ spans \(gbot\.http, pi\.ai\.request, pi\.durable\.phase, pi\.durable\.submit\)/,
+		);
+		expect(out).toContain("collector: metrics include pi.ai.cost: true");
 	});
 
 	it("gbot export reads rollouts from the running server, then from the storage once it stops", async () => {

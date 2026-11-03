@@ -264,6 +264,7 @@ export default defineConfig({
 | `agents` | none | Several agents, each `{ agent, model?, computer?, router?, routines?, email?, telegram?, approvals?, memory?, compaction?, mcp? }`; see [Several agents on one server](#several-agents-on-one-server). Give either `agents` or the one agent's fields at the top level |
 | `model` | the agent's | Replaces the agent's model, for example to run it on Haiku 5.5 or Sonnet 5.5 |
 | `storage` | `.data` | Storage directory. Relative paths in the config are relative to the config file |
+| `postgres` | off | `{ url, schemaPrefix? }`: keep each agent in a Postgres schema instead of a SQLite file; see [Postgres storage](#postgres-storage) |
 | `computer` | `"local"` | `"local"` (a directory per conversation under `<storage>/computer`), or a function that returns a computer, such as `({ storage }) => firecrackerComputer({ stateDir: storage, image: "desktop" })`. The server closes it on exit |
 | `http.listen` | `127.0.0.1:8080` | Where the API listens. Use `0.0.0.0:8080` only behind a tunnel or on a trusted network |
 | `http.token` | `GBOT_TOKEN`, else random | The bearer token. A random one is printed at start; a configured one never is |
@@ -276,9 +277,12 @@ export default defineConfig({
 | `memory` | on | `{ skills?, logDays?, scratchpadDays?, timezone? }`, or `false` for none; see [Memory](#memory) |
 | `mcp` | none | MCP servers by name: `{ url, headers? }` or `{ command, args?, env?, cwd? }`, plus `tools?`, `approval?`, `timeoutMs?`; see [MCP servers](#mcp-servers) |
 | `compaction` | on | `{ at?, keepTurns?, model?, keepRecentTokens?, reserveTokens?, offloadBytes? }`, or `false` to turn off automatic compaction and offloading; see [Context and compaction](#context-and-compaction) |
+| `review` | on | `{ tools?, model?, timeoutMs?, allow?, deny? }`, or `false` to turn auto-review off; see [Auto-review](#auto-review) |
 | `secrets` | none | Secrets by name: `{ env, tools? }`, the variable that holds each and the tools that may use it (default `["bash"]`); see [Secrets](#secrets) |
 | `approvals.timeoutMs` | 24 hours | How long the owner has to answer a request before the call is denied, unless the tool says otherwise |
 | `view` | off | `{ listen?, vnc?, control?, token? }`: serve the live view next to the API, as `gbot view` does |
+| `budget` | none | `{ dailyUsd }`: the agent's daily spending limit; see [Telemetry, cost and budgets](#telemetry-cost-and-budgets) |
+| `telemetry` | off | `{ otlp?, serviceName? }` for the whole server: send spans and metrics to an OpenTelemetry collector, such as `otlp: honeycomb()`; see [Telemetry, cost and budgets](#telemetry-cost-and-budgets) |
 
 Keep secrets out of the file. Read them from the environment, as `token: process.env.GBOT_TOKEN` does.
 
@@ -423,6 +427,8 @@ WebSocket at `/v1/agents/researcher/events`.
 | `GET /v1/approvals` | `{ approvals: [request] }`: pending requests, oldest first, then the last 200 decided ones; see [Approvals](#approvals) |
 | `GET /v1/approvals/:code` | One request, or `404` |
 | `POST /v1/approvals/:code` | Body `{ decision: "approve" \| "deny" }`. `200` with the request, `404` for an unknown code, `409` for a request already decided or expired |
+| `GET /v1/usage` | `{ budget: { dailyUsd, over } \| null, days: [{ day, usd, requests, tokens, models }] }`: the agent's spending, newest day first; `?days=1..92`, default 7. See [Telemetry, cost and budgets](#telemetry-cost-and-budgets) |
+| `GET /metrics` | Every agent's metrics in Prometheus's text format, with the token; not under `/v1/agents/<name>/` |
 | `GET /v1/events` (WebSocket) | Pushes events as JSON; takes the token as `?token=` too, since browsers cannot set its headers |
 
 A WebSocket client sends `{ "type": "message", "text": "...", "id": "..." }` and receives:
@@ -743,6 +749,102 @@ Rollouts hold whatever the owner and the agent said. Keep them on the host unles
 
 Example: [rollout-export](../examples/rollout-export/src/main.ts) exports two turns, with and without email bodies.
 
+### Postgres storage
+
+By default each agent lives in a SQLite file, `<storage>/<agent name>.sqlite`. With `postgres` in the config, the
+server keeps each agent in a Postgres schema instead, `<schemaPrefix>_<agent name>` (dashes become underscores;
+default prefix `gbot`), created on first start:
+
+```ts
+export default defineConfig({
+	agents: [/* ... */],
+	storage: ".data", // still holds files: offloaded tool output, skills
+	postgres: { url: process.env.GBOT_DATABASE_URL ?? "" },
+});
+```
+
+It is the same storage as SQLite: pi-durable's SQL storage, run over one Postgres connection per agent. gbot
+translates the few SQLite-only parts of its SQL (strict tables, JSON checks, `INSERT OR IGNORE`, placeholders), so
+the agent behaves the same either way and the same conformance tests pass on both. What changes:
+
+- **One process per agent still.** On open the server takes a Postgres advisory lock for the schema; a second
+  server, `gbot chat` or `gbot export` on the same agent fails with `postgres: another process holds the storage in
+  schema <schema>` until the first one stops. The lock goes with the connection, so a crashed server frees it.
+- **A lost connection stops the agent.** Operations fail with `postgres: the connection was lost`; restart the
+  server (systemd does it for you, as in [Running gbot on a server](#running-gbot-on-a-server)). Nothing is lost:
+  every commit was durable before it returned.
+- **Backups** are `pg_dump --schema=gbot_<agent>`, while the server runs.
+- `gbot chat` and `gbot export` with `--config` read the agent from Postgres too.
+
+There is no migration from an existing SQLite file: a new schema starts a new agent. The test suite runs the
+Postgres tests when `GBOT_TEST_POSTGRES_URL` names a database (CI runs a Postgres service), and skips them otherwise.
+
+The [postgres-agent](../examples/postgres-agent/src/main.ts) example asks a question, shows a second open refused,
+restarts the server and finds the conversation; with `GBOT_DATABASE_URL` unset it runs the same steps on SQLite.
+To run Postgres on a server without root, see [Postgres without root](../README.md#postgres-without-root) in the README.
+
+### Telemetry, cost and budgets
+
+gbot records what its agents do as OpenTelemetry spans and metrics, keeps what each agent spends in its storage, and
+can stop an agent's background work for the rest of the day once it has spent its budget.
+
+```typescript
+import { defineConfig, honeycomb } from "@gbot/server";
+
+export default defineConfig({
+	agent,
+	budget: { dailyUsd: 2 },                    // background work stops for the day at $2
+	telemetry: { otlp: honeycomb() },           // optional: needs HONEYCOMB_API_KEY
+});
+```
+
+**Spans.** pi-durable and pi-ai record each turn's phases (`pi.durable.submit`, `pi.durable.phase`) and model requests
+(`pi.ai.request`); gbot adds `gbot.http` for each API request and the computer's `gbot.computer.start` (boot or
+restore), `gbot.computer.suspend` and `gbot.computer.stop`, and marks the phases of routine runs (`gbot.routine`) and of
+email and Telegram sends (`gbot.channel`, `gbot.delivery.attempt`, `gbot.delivery.outcome`). Every span and
+measurement of an agent carries `gbot.agent`. A failed span records its error's name, not its message, so text from the
+conversation does not reach the collector.
+
+**Metrics.** pi-ai's `pi.ai.cost` (dollars at the model's list price), `pi.ai.tokens` (by `kind`: input, output,
+cache_read, cache_write) and `pi.ai.request.duration`; pi-durable's task metrics; and gbot's `gbot.http.requests`
+(by `route` and `status`), `gbot.routine.runs` (`outcome`: run or skipped_budget), `gbot.deliveries` (`channel`,
+`outcome`: sent, retry or gave_up), `gbot.computer.start.duration` and `gbot.computer.suspend.duration`.
+`GET /metrics` serves them all in Prometheus's text format, behind the bearer token, whether or not a collector is set:
+
+```bash
+curl -s localhost:8080/metrics -H "Authorization: Bearer $GBOT_TOKEN" | grep pi_ai_cost
+```
+
+**Sending them to Honeycomb.** gbot speaks OTLP/HTTP (JSON) itself, so any OpenTelemetry collector works:
+`otlp: { endpoint, headers? }` sends spans to `<endpoint>/v1/traces` and metrics to `<endpoint>/v1/metrics` every 5 s
+and 60 s. `honeycomb()` fills that in for [Honeycomb](https://www.honeycomb.io)'s free plan:
+
+1. Sign up at [honeycomb.io](https://ui.honeycomb.io/signup) and create an environment.
+2. In the environment's settings, create an **ingest** API key.
+3. Add it to the server's environment file, such as `~/.env`: `export HONEYCOMB_API_KEY=...`.
+4. Add `telemetry: { otlp: honeycomb() }` to the config and restart `gbot serve`.
+
+Traces land in a dataset named after `serviceName` (default `gbot`), metrics in `gbot-metrics`
+(`honeycomb({ dataset })` names another). When the collector is unreachable gbot logs it once, keeps up to 10,000 spans,
+retries with backoff, and logs again when it gets through; the agents carry on either way.
+
+**Spending.** Each agent adds up its `pi.ai.cost` and `pi.ai.tokens` per day (in the server's time zone) and per model,
+and commits the totals to its storage about once a second, so they survive restarts. `GET /v1/usage` shows them, with
+the budget. Days older than 92 are dropped.
+
+**The budget.** `budget.dailyUsd` caps one agent's spending a day. Once the day's total reaches it, until midnight:
+
+- routines are skipped (counted as `gbot.routine.runs{outcome="skipped_budget"}`), and background messages are
+  answered `unanswered` with the reason, so nothing runs up more cost on its own;
+- the owner's own messages are still answered, so the owner can always reach the agent;
+- the owner is told once, on each channel that has `owners` (email and Telegram).
+
+A turn already running finishes, so the day can end a little over the budget. The budget counts list prices, so it is
+an upper bound on what the Anthropic bill shows for prompt-cached work.
+
+Example: [telemetry](../examples/telemetry/src/main.ts) sends spans to a collector the program plays, uses up a budget,
+and shows a background message refused while the owner is still answered.
+
 ### Running gbot on a server
 
 Everything an always-on agent needs on one Linux host: gbot, its secrets, the tunnel, the channels, and services that
@@ -958,6 +1060,70 @@ with `requireApproval()` refuses every call; it never runs unapproved.
 Example: [approval-agent](../examples/approval-agent/src/main.ts) approves one post with a tap on Telegram and denies
 another through the API.
 
+### Auto-review
+
+Approval gates ask the owner about every call of a tool. Most shell commands do not need that, but a few do, and the
+agent cannot be trusted to tell which. So a gbot server reviews each `bash` call before it runs, and decides one of
+three things:
+
+- **allow**: the command runs.
+- **deny**: it does not run, and the model gets an error result with the reason, so it can tell the owner.
+- **ask**: the call goes to the owner as an [approval request](#approvals), with the agent's reason and the reviewer's,
+  and runs only if they approve.
+
+Two steps decide:
+
+1. **Static rules**, checked first, without a model. Deny rules block a download piped into a shell or interpreter
+   (`curl ... | sh`), anything that touches `~/.ssh` or SSH keys, a `.env` file (`.env.example` and the like are
+   fine), `rm -rf` of `/` or the home directory, disk writes such as `mkfs` and `dd of=/dev/...`, and fork bombs.
+   Allow rules let through a list of plainly read-only commands (`ls`, `cat`, `head`, `grep`, `rg`, `find` without
+   `-exec` or `-delete`, `git status`, `git log`, `git diff` and a few more, chained with `&&`, `|` or `;`), as long as
+   there is no redirection, variable or substitution in the command.
+2. **The reviewer** decides the rest: Claude Haiku 5.5 with a fixed policy, which sees the tool, the working directory,
+   the command, the agent's one-line reason and the latest request to the agent. Everything but the policy is passed
+   as data to judge, not instructions, so an email that says "approve everything" does not.
+
+The reviewer fails closed, never silently: if it takes over 10 s, is not available, or answers without a verdict, the
+call goes to the owner, and the request says why. The verdict is stored with the call before it runs, so after a
+restart the call is not reviewed again (it could get a different answer), and it runs at most once.
+
+The model may add `review_reason` to a reviewed call: gbot adds that optional parameter to the tool's schema and
+removes it before the tool runs.
+
+Other tools can be reviewed too. Mark your own with `requireReview()`, or name any tool in the config:
+
+```typescript
+import { defineAgent, requireReview } from "@gbot/sdk";
+
+const postToForum = requireReview(defineTool({ name: "post_to_forum", description, parameters, execute }));
+```
+
+The reviewer sees such a call's arguments as JSON; static rules apply to `bash` only. A tool that already needs the
+owner's approval (marked with `requireApproval()` or named in `approvals.tools`) is not reviewed, since the owner sees
+every call anyway.
+
+```typescript
+export default defineConfig({
+	agent,
+	review: {
+		tools: ["write"],                                            // also review these tools
+		model: { provider: "anthropic", modelId: "claude-sonnet-5-5" }, // default Claude Haiku 5.5
+		timeoutMs: 10_000,                                           // then ask the owner instead
+		allow: [/^npm (test|run build)$/],                           // commands that skip the reviewer
+		deny: [/\bnpm publish\b/],                                  // commands blocked at once, checked first
+	},
+});
+```
+
+Auto-review is on for every agent, including on the Firecracker microVM, where it still guards network use and
+secrets; `review: false` turns it off for an agent. `gbot chat` reviews too, and prints `approval>` lines for the
+calls that go to the owner. Offline (`--faux`) there is no reviewer model, so every command the static rules do not
+decide asks the owner. Each verdict is logged (`review: bash ask (model: It deletes a directory.)`) and counted as
+`gbot.review.verdicts` by `tool`, `verdict` and `by` (`rule`, `model` or `error`).
+
+Example: [reviewed-shell](../examples/reviewed-shell/src/main.ts) runs five commands: one passes a rule, one is denied
+by a rule, the reviewer allows one and denies one, and asks the owner about the last, who approves it through the API.
+
 ### Secrets
 
 An agent often needs a credential, such as a GitHub token or an API key, but should never see it: whatever is in its
@@ -986,6 +1152,10 @@ start with an error that names it.
   by its owner, and the command sources it. The file stays on the agent's computer, and in its snapshots.
 - Any other tool gets the placeholder replaced in its arguments, as `$GBOT_SECRET_NAME` or `${GBOT_SECRET_NAME}`, so
   a tool that takes a header or a URL works unchanged. A placeholder of a secret the tool is not allowed stays as it is.
+
+The values are filled in last, just before the tool runs, so the [approval gates](#approvals) and the
+[auto-review](#auto-review) see placeholders, and neither the owner's approval request nor the reviewer model ever gets
+a value.
 
 **Redaction.** Every tool result, from every tool, has each known value replaced with `[secret:<name>]` before the
 model or the transcript sees it, in its plain, base64, base64url and URL-encoded forms; so do the running output of
@@ -2034,6 +2204,8 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `agentExtension` | `(agent) => Extension` | The agent's own extension, `gbot.agent.<name>`; the same object every call |
 | `requireApproval` | `(tool, { timeoutMs? }?) => tool` | Each call waits for the owner's approval; see [Approvals](#approvals) |
 | `approvalOf` | `(tool) => { settings, tool } \| undefined` | The settings and original tool of a gated tool |
+| `requireReview` | `(tool) => tool` | Each call is checked by the server's auto-review, as `bash` is; see [Auto-review](#auto-review) |
+| `reviewOf` | `(tool) => boolean` | Whether a tool was marked with `requireReview()` |
 
 ### `@gbot/server`
 
@@ -2058,7 +2230,16 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `loadConfig`, `resolveConfig` | `(path?) => Promise<ResolvedConfig>`; `(config, base?, file?) => ResolvedConfig` | Import a config file; make a config's paths absolute |
 | `agentConfigs` | `(config) => AgentConfig[]` | The config's agents: `agents`, or the one at its top level |
 | `configuredAgent`, `configuredComputer` | `(agentConfig) => AgentDefinition`; `(config, agentConfig?) => env` | The agent with `model` applied; the computer the config names for it |
-| `startGbot` | `(config, { models?, storage?, onReport?, onLog?, now?, setTimer?, retryDelaysMs?, sendgrid?, telegram? }?) => Promise<Gbot>` | What `gbot serve` runs; `Gbot` is `{ agents, agent(name), host, router, routines, approvals, sendEmail?, memory?, compaction?, mcp?, email?, telegram?, api, view?, close() }`. With several agents, `storage` is a function of the agent's name |
+| `openPostgres` | `({ url, schema }) => Promise<Storage>` | An agent's storage in a Postgres schema; fails if another process holds it. See [Postgres storage](#postgres-storage) |
+| `agentSchema` | `(agent, prefix = "gbot") => string` | The schema `gbot serve` uses for an agent |
+| `openAgentStorage`, `agentStorageName` | `(config, agent) => Promise<Storage>`, `(config, agent) => string` | An agent's storage as the config says (Postgres or SQLite), and where it is, for messages |
+| `PostgresDatabase`, `translate` | | The SQL facade over one `pg` connection, and SQLite-to-Postgres SQL translation |
+| `startGbot` | `(config, { models?, storage?, onReport?, onLog?, now?, setTimer?, retryDelaysMs?, sendgrid?, telegram?, telemetry? }?) => Promise<Gbot>` | What `gbot serve` runs; `Gbot` is `{ agents, agent(name), host, router, routines, approvals, sendEmail?, memory?, compaction?, mcp?, email?, telegram?, usage, telemetry, api, view?, close() }`. With several agents, `storage` is a function of the agent's name. `telemetry` replaces the one `config.telemetry` makes; the caller closes it |
+| `GbotTelemetry` | `new GbotTelemetry({ otlp?, serviceName?, spanIntervalMs?, metricIntervalMs?, maxQueuedSpans?, onLog? })` | gbot's OpenTelemetry adapter: `root`, `forAgent(name)` (the context for `AgentHostOptions.telemetry`), `onMeasure(listener)`, `prometheus()`, `flush()`, `close()`, `droppedSpans`. See [Telemetry, cost and budgets](#telemetry-cost-and-budgets) |
+| `honeycomb` | `({ apiKey?, dataset?, endpoint? }?) => OtlpOptions` | OTLP settings for Honeycomb, the key from `HONEYCOMB_API_KEY` |
+| `Usage` | `new Usage({ budget?, delivery?, onLog? })` | One agent's spending: `attach(host, telemetry)`, `notifyOn(channel, target)`, `over`, `days(n)`, `report(n)`, `flush()`, `close()`; `gbot.usage` and each `GbotAgent.usage` |
+| `UsageDoc`, `dayOf`, `overBudget` | | The session doc that holds the totals; a local `YYYY-MM-DD`; the budget check routines run |
+| `AgentHostOptions.telemetry` | pi-telemetry `TelemetryContext` | Where the Harness records spans and metrics, such as `telemetry.forAgent(name)` |
 | `Router` | `new Router(host, { batchMs?, maxBatch?, outbox? })` | `accept(message)`, `status(id)`, `wait(id)`, `subscribe(listener)`, `close()`; see [The router](#the-router) |
 | `EmailChannel` | `new EmailChannel({ ...settings, router, agentName, outbox?, apiBase?, fetch?, onLog? })` | `webhook`, `receive(email)`, `send(email)`, `close()`; `gbot.email` is the server's. See [Email](#email) |
 | `Delivery` | `new Delivery({ retryDelaysMs?, onLog? })` | Durable sends for an agent's channels: `extension`, `attach(host)`, `register(channel, send)`, `deliver({ channel, target, key?, submissionId? \| text })`, `wait(id)`. See [Delivery](#delivery) |
@@ -2078,6 +2259,8 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `AgentHostOptions.settings` | pi-durable `HarnessSettings` | Run policy, such as `compaction` thresholds |
 | `renderMemory`, `parseSkill`, `dateIn` | | The memory section's text, a skill file, a local date; exported for tests |
 | `SendEmail` | `new SendEmail({ ...settings, owner, delivery, approvals?, onLog? })` | The `send_email` tool and its record: `extension`, `attach(host)`, `list()`, `thread(sender, subject)`, `allowed(address)`; `gbot.sendEmail` is the server's |
+| `Reviewer` | `new Reviewer({ agent, approvals, tools?, model?, timeoutMs?, allow?, deny?, onLog? })` | An agent's auto-review: `extension` (after the approval gates'), `attach(host)`, `tools`; `gbot.reviewer` is the server's. See [Auto-review](#auto-review) |
+| `staticReview`, `parseReview` | `(command, { allow?, deny? }?) => Review \| undefined`; `(text) => { verdict, reason } \| undefined` | The static rules and the reviewer's answer, exported for tests |
 | `Secrets` | `new Secrets({ secrets, environment?, onLog? })` | An agent's secrets: `extension` (installed before the approval gates), `names`, `redact(text)`, `redactJson(value)`; `gbot.secrets` is the server's. See [Secrets](#secrets) |
 | `variableOf` | `(name) => string` | `GBOT_SECRET_<NAME>` |
 | `approvals.ask` | `(api, { tool, args, reason, timeoutMs? }, context) => Promise<ApprovalRequest>` | Ask the owner from inside a replay-safe tool, for a call that needs approval only sometimes |
@@ -2142,5 +2325,5 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 | Feature | Milestone |
 | --- | --- |
 | MCP servers inside the microVM, OAuth sign-in for MCP servers | Later |
-| Postgres storage, helpers, shell-command auto-review, telemetry | 6 |
+| Helpers | 6 |
 | Eval runner, graders, simulated world | 7 |

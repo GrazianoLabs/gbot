@@ -13,6 +13,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { Cron } from "croner";
 import { Type } from "typebox";
+import { overBudget, UsageDoc } from "./usage.ts";
 
 /** What to do with runs that were due while the server was down. */
 export type CatchUp = "latest" | "skip" | "all";
@@ -78,7 +79,13 @@ export const RoutineTask = defineTask<RoutineInput, Checkpoint, null>({
 			const checkpoint = task.state.checkpoint as Extract<Checkpoint, { phase: "fire" }>;
 			const now = runtime.now();
 			const due = missedRuns(task.input, checkpoint.due, now);
-			const runs = chooseRuns(task.input.catchUp, due, now);
+			// Over the agent's daily budget, the runs due now are skipped; the next one is planned as usual.
+			const over = overBudget(await runtime.snapshot(UsageDoc, context), now);
+			const runs = over ? [] : chooseRuns(task.input.catchUp, due, now);
+			context.telemetry.setAttributes({ "gbot.routine": task.input.name, "gbot.routine.runs": runs.length });
+			context.telemetry.metrics
+				?.counter("gbot.routine.runs", { description: "Routine runs, and runs skipped over the budget" })
+				.add(over ? due.length : runs.length, { outcome: over ? "skipped_budget" : "run" });
 			const conversation = await runtime.conversation(task.conversationId, context);
 			if (conversation === undefined) throw new Error("the routine's conversation is gone");
 			for (const at of runs) {
