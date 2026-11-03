@@ -44,7 +44,8 @@ export interface Rollout {
 			readonly input_tokens_details: { readonly cached_tokens: number };
 		};
 	};
-	readonly reward: null;
+	/** `null` in an export; a case's reward from 0 to 1 in the rollouts an eval run writes. */
+	readonly reward: number | null;
 	readonly agent_ref: { readonly type: "responses_api_agents"; readonly name: string };
 	readonly gbot: {
 		readonly agent: string;
@@ -74,6 +75,8 @@ export interface Rollout {
 			readonly output_tokens: number;
 			readonly cache_read_tokens: number;
 			readonly cache_write_tokens: number;
+			/** The request's cost in US dollars at the model's catalog price; 0 when unknown. */
+			readonly cost_usd: number;
 		}[];
 		readonly signals: {
 			readonly tool_calls: number;
@@ -201,6 +204,7 @@ export async function exportRollouts(
 			output_tokens: answer.usage?.output ?? 0,
 			cache_read_tokens: answer.usage?.cacheRead ?? 0,
 			cache_write_tokens: answer.usage?.cacheWrite ?? 0,
+			cost_usd: answer.usage?.cost?.total ?? 0,
 		}));
 		const results = after.filter((message) => message.role === "toolResult") as { isError?: boolean }[];
 		const answered =
@@ -277,7 +281,7 @@ type AssistantLike = {
 	model: string;
 	stopReason: string;
 	timestamp: number;
-	usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number };
+	usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } };
 };
 
 /** An input starts a turn: an owner's or a channel's message, or a routine. */

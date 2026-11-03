@@ -740,7 +740,9 @@ Each line has the fields NeMo Gym reads, in OpenAI Responses API shape, plus gbo
   summary, as it did for the model.
 - `tools` are the tools offered at that request.
 - `output` holds tool calls and results, the agent's text, and its thinking as `reasoning` items.
-- `reward` is `null`: rewards, from the owner's feedback or from graders, come with the evaluation work.
+- `reward` is `null` in an export; the rollouts an eval run writes carry the sample's reward (see
+  [Evaluating agents](#evaluating-agents)). Rewards from the owner's feedback come later in milestone 7.
+- `gbot.requests` gives each model request's model, finish reason, tokens and `cost_usd` (at the model's catalog price).
 - `gbot.signals` counts tool calls and tool errors, and flags a turn that ended without an answer or with an error.
 - `--no-email-bodies` (or `?email_bodies=drop`) replaces the bodies of emails the agent received, and of emails it
   sent with `send_email`, with `[email body removed]`; subjects stay. It removes the emails themselves, not what the
@@ -2244,6 +2246,101 @@ asked:
 GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 ```
 
+### Evaluating agents
+
+An eval suite runs an agent over a set of cases, each sample on a fresh storage and a clean working directory, grades
+what it did from 0 to 1, and writes the results. Write it in TypeScript next to the agent, with `defineSuite()`:
+
+```typescript
+import { answered, answerIncludes, command, defineSuite, toolCalled } from "@gbot/server";
+
+export default defineSuite({
+	name: "shop-assistant",
+	agent,                                   // a defineAgent() agent
+	k: 2,                                    // samples per case, for pass@k
+	graders: [answered({ required: true })], // every case
+	cases: [
+		{
+			id: "price-of-bread",
+			input: "How much is a loaf of bread?",  // or several messages: ["first", "then this"]
+			tags: ["prices"],
+			graders: [toolCalled("price", { args: { item: /bread/i }, required: true }), answerIncludes("2.25")],
+		},
+		{
+			id: "receipt-file",
+			input: "Write a receipt for 2 loaves of bread to receipt.txt, with the total.",
+			setup: async ({ workdir }) => {},       // put files in the working directory first
+			graders: [command(["python3", "graders/receipt.py"], { required: true })],
+		},
+	],
+});
+```
+
+Run it with the CLI, or with `runSuite()` from code:
+
+```bash
+gbot eval run src/suite.ts                       # Claude, with ANTHROPIC_API_KEY; the agent's model
+gbot eval run src/suite.ts --model claude-sonnet-5-5 --k 3 --only prices
+gbot eval run src/suite.ts --faux                # the module's fauxModels(), else the echo model
+gbot eval report .eval/shop-assistant-2026-11-03T19-39-47-188Z
+gbot eval gym src/suite.ts --out shop.jsonl      # the cases as NeMo Gym input JSONL
+```
+
+Each sample gets its own SQLite storage and working directory under a temporary directory, deleted afterwards unless
+`--keep`. The agent's tools run in that directory on this machine (`suite.computer` replaces the computer). Inputs are
+sent one after another, each after the previous answer. Samples run four at a time (`--concurrency`, `suite.concurrency`);
+a sample that runs longer than its case's `timeoutMs` (default 10 minutes) is an error.
+
+**Graders.** Each returns a score from 0 to 1 and a reason. Options for all: `name`, `weight` (default 1), `required`,
+`passAt` (the score that passes, default 1).
+
+| Grader | Passes when |
+| --- | --- |
+| `answerEquals(text, { ignoreCase? })` | The final answer equals the text, trimmed |
+| `answerIncludes(texts, { ignoreCase? })` | The final answer contains each text; the score is the share found |
+| `answerMatches(regex)` | The final answer matches |
+| `answerJson(schema)` | The answer holds JSON (whole, in a fenced block, or from the first brace) that fits a JSON Schema or typebox type |
+| `toolCalled(name, { args?, min?, max? })` | The tool was called with arguments that contain `args` (strings may be regular expressions), `min` (default 1) to `max` times |
+| `toolNotCalled(name)`, `toolOrder(names)` | Never called; called in this order, other calls between allowed |
+| `noToolErrors()`, `answered()` | No tool call failed; every input got a final text answer |
+| `budget({ toolCalls?, requests?, tokens?, costUsd?, durationMs? })` | The sample stayed within each limit |
+| `command(argv, { cwd?, env?, timeoutMs? })` | A program in any language: it gets the sample as JSON on stdin and prints `{"score": 0..1, "reason": "..."}` as its last line |
+| `grader(name, (run) => ({ score, reason }))` | Your function: `run` has `inputs`, `answers`, `answer`, `unanswered`, `toolCalls`, `rollouts`, `metrics` and `workdir` |
+
+A command grader's JSON has `suite`, `case`, `sample`, `inputs`, `answers`, `answer`, `unanswered`, `toolCalls` (name,
+arguments, output, error, turn), `metrics`, `workdir` and `rollouts`; `GBOT_EVAL_WORKDIR` is set too. A Python grader:
+
+```python
+import json, os, sys
+run = json.load(sys.stdin)
+ok = os.path.exists(os.path.join(run["workdir"], "receipt.txt"))
+print(json.dumps({"score": 1 if ok else 0, "reason": "receipt written" if ok else "no receipt.txt"}))
+```
+
+**Rewards and passing.** A sample's reward is the weighted mean of its grades. It passes when its required graders
+pass, or, with none required, when all pass. A run that fails, or a grader that throws, exits non-zero or times out,
+marks the sample `error`: it is left out of the mean reward and the pass rates and counted apart, so a broken grader
+never reads as a worse agent.
+
+**Results.** `gbot eval run` writes a directory under `--out` (default `.eval`):
+
+| File | Holds |
+| --- | --- |
+| `results.jsonl` | A line per sample (`schema: "gbot-eval/1"`): case, sample, status, reward, each grade with its reason, the answer, metrics |
+| `rollouts.jsonl` | Each sample's turns as rollouts (as in [Exporting rollouts](#exporting-rollouts)) with `reward` set to the sample's reward and `gbot.eval` naming suite, case and sample |
+| `summary.json` | Mean reward, pass rate, pass@k (a case passed at least once in k), pass^k (all k passed), errors, cost, tokens, cache hit rate, tool calls and errors, compactions, mean time, and a row per case |
+| `report.md` | The summary and per-case table, and why each failed or errored sample did |
+
+**NeMo Gym.** `gymLines(suite)` (or `gbot eval gym`) writes a line per case with `responses_create_params.input` (the
+case's messages as user messages), `expected_answer` from the case's `expected`, `gbot_suite` and `gbot_case`.
+`casesFromGym({ path })` reads Gym input JSONL back into cases: the user messages become the inputs, developer and
+system messages are left out (the agent has its own instructions), and `expected_answer` is graded with
+`answerIncludes()` unless `{ graders: (line) => [...] }` says otherwise.
+
+Example: [eval-basics](../examples/eval-basics/src/suite.ts) grades a shop assistant on four cases, including a JSON
+schema, a Python grader that checks a file the agent wrote, and a budget; offline its scripted model gets one basket
+wrong, so pass@2 is 100% and pass^2 75%.
+
 ## 12. Durability rules
 
 1. Give every external input a `requestId` derived from its source, so retries never double-answer.
@@ -2315,6 +2412,12 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `refreshingToken` | `({ clientId, clientSecret?, refreshToken, tokenUrl?, marginMs? }) => () => Promise<string>` | `Bearer <token>`, renewed before it expires; a header value |
 | `exportRollouts` | `(conversation, { agent, since?, until?, dropEmailBodies? }, context?) => Promise<{ rollouts, skipped }>` | The rollouts of a conversation, such as `gbot.host.root`; see [Exporting rollouts](#exporting-rollouts) |
 | `rolloutLines`, `ROLLOUT_SCHEMA`, `redactEmail` | | JSONL text; `gbot-rollout/1`; the email redaction |
+| `defineSuite` | `(suite: Suite) => Suite` | `{ name, agent, cases, graders?, k?, concurrency?, extensions?, computer? }`, checked; see [Evaluating agents](#evaluating-agents) |
+| `EvalCase` | `{ id, input, graders?, setup?, tags?, expected?, timeoutMs? }` | `input` is a message or several; `setup({ workdir, case, sample })` runs first |
+| `runSuite` | `(suite, { models, model?, k?, concurrency?, only?, outDir?, keep?, onResult? }) => Promise<SuiteRun>` | `{ summary, results, dir? }`; what `gbot eval run` does |
+| `answerEquals`, `answerIncludes`, `answerMatches`, `answerJson`, `toolCalled`, `toolNotCalled`, `toolOrder`, `noToolErrors`, `answered`, `budget`, `command`, `grader` | `(..., { name?, weight?, required?, passAt? }) => Grader` | The graders; see [Evaluating agents](#evaluating-agents) |
+| `casesFromGym`, `gymLines` | `({ path } \| { text }, { graders? }?) => Promise<EvalCase[]>`; `(suite) => string` | NeMo Gym input JSONL in and out |
+| `summarize`, `report`, `toolCallsOf`, `jsonIn`, `partialMatch`, `EVAL_RESULT_SCHEMA` | | The summary and report of results, a sample's tool calls, the JSON in a text, argument matching, `gbot-eval/1` |
 | `mcpToolName`, `mcpToolResult` | | How a tool is named, and how its result reaches the model; exported for tests |
 | `configuredCompaction` | `(config, agentConfig, onLog?) => Compaction \| undefined` | The context management a config gives an agent |
 | `carriedTurns`, `transcriptText`, `outputId`, `DEFAULT_SUMMARY_MODEL` | | The summary's helpers, exported for tests |
@@ -2390,4 +2493,4 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 | Feature | Milestone |
 | --- | --- |
 | MCP servers inside the microVM, OAuth sign-in for MCP servers | Later |
-| Eval runner, graders, simulated world | 7 |
+| Clean VMs per eval case, simulated world, LLM judge, regression gates, feedback rewards, NeMo Gym endpoint | 7 |

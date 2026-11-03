@@ -20,14 +20,15 @@ The system has three parts:
 | [Setting up a Firecracker host](docs/PROGRAMMERS_MANUAL.md#on-a-new-machine) | Preparing a new Linux machine with KVM for the agent's computer |
 | [Architecture](docs/ARCHITECTURE.md) | The design, decisions and milestones |
 
-> Status: milestones 1 to 4 are done. Milestones 1 to 3: the scaffold, durable tasks, crash recovery and `gbot chat`,
+> Status: milestones 1 to 6 are done. Milestones 1 to 3: the scaffold, durable tasks, crash recovery and `gbot chat`,
 > then the agent's computer: Firecracker microVMs (optionally under the jailer) with a tools image and a desktop image
 > with Chrome, Claude's computer use and browser use, `gbot view` to watch the screen live, and snapshot on idle.
 > Milestone 4, the server: `gbot.config.ts`, `gbot serve` with its HTTP and WebSocket API and router, routines and the
 > agent's `schedule` tool, email through SendGrid, Telegram, several agents per server, and durable delivery of
 > replies. Milestone 5: approval gates, `send_email`, layered memory, compaction and tool-output offload, MCP servers,
-> and NeMo Gym rollout export. Milestone 6 (hardening: telemetry, shell-command review, secrets, helpers, Postgres) is
-> under way. The API will change.
+> and NeMo Gym rollout export. Milestone 6, hardening: telemetry and budgets, shell-command review, secrets kept out of
+> context, helpers, Postgres storage. Milestone 7, evaluation, is under way: eval suites, graders (in any language) and
+> `gbot eval` so far. The API will change.
 
 ## Layout
 

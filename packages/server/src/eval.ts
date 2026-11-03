@@ -1,0 +1,607 @@
+// Eval suites and their runner: run an agent over a suite of cases, each sample in a fresh storage and a clean
+// working directory, grade what it did, and write rollouts with rewards, a summary and a report. See "Evaluating
+// agents" in docs/PROGRAMMERS_MANUAL.md.
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { Models } from "@earendil-works/pi-ai/models";
+import type { Extension, HarnessOptions, ModelRef } from "@earendil-works/pi-durable";
+import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import type { AgentDefinition } from "@gbot/sdk";
+import { AgentHost } from "./agent-host.ts";
+import { answerIncludes, type Grader } from "./graders.ts";
+import { exportRollouts, type Rollout } from "./rollouts.ts";
+import { openSqlite } from "./serve.ts";
+
+export const EVAL_RESULT_SCHEMA = "gbot-eval/1";
+
+export interface CaseContext {
+	/** The sample's working directory: the agent's computer runs its tools here. */
+	readonly workdir: string;
+	readonly case: EvalCase;
+	readonly sample: number;
+}
+
+export interface EvalCase {
+	/** Unique in the suite; used in reports and file names. */
+	readonly id: string;
+	/** One message, or several sent one after another, each after the previous answer. */
+	readonly input: string | readonly string[];
+	/** Graders for this case, after the suite's own. */
+	readonly graders?: readonly Grader[];
+	/** Runs before the agent starts, for example to put files in the working directory. */
+	readonly setup?: (context: CaseContext) => void | Promise<void>;
+	readonly tags?: readonly string[];
+	/** The expected answer, kept when the suite is written as NeMo Gym JSONL. Graders do not read it. */
+	readonly expected?: string;
+	/** Per sample. Default 10 minutes. */
+	readonly timeoutMs?: number;
+}
+
+export interface Suite {
+	readonly name: string;
+	readonly agent: AgentDefinition;
+	readonly cases: readonly EvalCase[];
+	/** Graders every case gets. */
+	readonly graders?: readonly Grader[];
+	/** Samples per case, for pass@k. Default 1. */
+	readonly k?: number;
+	/** Samples run at once. Default 4. */
+	readonly concurrency?: number;
+	/** Extra extensions for the agent, such as the tools the cases need. */
+	readonly extensions?: readonly Extension[];
+	/**
+	 * The agent's computer for a sample. Default: this machine, in the sample's working directory (`localComputer()`
+	 * with no isolation). Return pi-durable's `HarnessOptions.env`.
+	 */
+	readonly computer?: (context: CaseContext) => HarnessOptions["env"] | Promise<HarnessOptions["env"]>;
+}
+
+/** A suite, checked: unique case IDs, at least one case, and at least one grader per case. */
+export function defineSuite(suite: Suite): Suite {
+	if (suite.cases.length === 0) throw new TypeError(`suite ${suite.name}: no cases`);
+	const seen = new Set<string>();
+	for (const item of suite.cases) {
+		if (item.id === "" || /[/\\]/.test(item.id)) throw new TypeError(`suite ${suite.name}: bad case id ${item.id}`);
+		if (seen.has(item.id)) throw new TypeError(`suite ${suite.name}: case ${item.id} appears twice`);
+		seen.add(item.id);
+		if ((suite.graders?.length ?? 0) + (item.graders?.length ?? 0) === 0) {
+			throw new TypeError(`suite ${suite.name}: case ${item.id} has no grader`);
+		}
+		const inputs = typeof item.input === "string" ? [item.input] : item.input;
+		if (inputs.length === 0) throw new TypeError(`suite ${suite.name}: case ${item.id} has no input`);
+	}
+	if (suite.k !== undefined && !(Number.isInteger(suite.k) && suite.k >= 1)) {
+		throw new TypeError(`suite ${suite.name}: k must be a whole number, 1 or more`);
+	}
+	return Object.freeze({ ...suite });
+}
+
+export interface ToolCallRecord {
+	readonly name: string;
+	readonly arguments: Record<string, unknown>;
+	readonly output: string;
+	readonly error: boolean;
+	/** Which input's turn made the call, from 0. */
+	readonly turn: number;
+}
+
+export interface SampleMetrics {
+	readonly turns: number;
+	readonly requests: number;
+	readonly toolCalls: number;
+	readonly toolErrors: number;
+	readonly inputTokens: number;
+	readonly outputTokens: number;
+	readonly cacheReadTokens: number;
+	readonly cacheWriteTokens: number;
+	readonly costUsd: number;
+	readonly durationMs: number;
+	readonly compactions: number;
+}
+
+/** What a grader sees: one sample of one case. */
+export interface CaseRun {
+	readonly suite: string;
+	readonly case: EvalCase;
+	readonly sample: number;
+	readonly inputs: readonly string[];
+	/** The final answer to each input. */
+	readonly answers: readonly string[];
+	/** The final answer to the last input. */
+	readonly answer: string;
+	/** Why an input got no answer, if one did not. */
+	readonly unanswered?: string;
+	readonly toolCalls: readonly ToolCallRecord[];
+	readonly rollouts: readonly Rollout[];
+	readonly metrics: SampleMetrics;
+	readonly workdir: string;
+}
+
+export interface Grade {
+	readonly grader: string;
+	readonly score: number;
+	readonly pass: boolean;
+	readonly weight: number;
+	readonly required: boolean;
+	readonly reason?: string;
+}
+
+export interface SampleResult {
+	readonly schema: typeof EVAL_RESULT_SCHEMA;
+	readonly case: string;
+	readonly sample: number;
+	/** `error`: the agent's run or a grader failed; the sample is left out of the mean reward. */
+	readonly status: "pass" | "fail" | "error";
+	/** The weighted mean of the grades, from 0 to 1; `null` on an error. */
+	readonly reward: number | null;
+	readonly grades: readonly Grade[];
+	readonly error?: string;
+	readonly answer: string;
+	readonly metrics: SampleMetrics;
+	readonly tags: readonly string[];
+}
+
+export interface CaseSummary {
+	readonly case: string;
+	readonly samples: number;
+	readonly passed: number;
+	readonly errors: number;
+	readonly meanReward: number | null;
+}
+
+export interface SuiteSummary {
+	readonly schema: typeof EVAL_RESULT_SCHEMA;
+	readonly suite: string;
+	readonly model: string;
+	readonly k: number;
+	readonly startedAt: string;
+	readonly endedAt: string;
+	readonly cases: number;
+	readonly samples: number;
+	readonly errors: number;
+	/** Mean reward over the samples that did not error. */
+	readonly meanReward: number | null;
+	/** Share of samples that passed, of those that did not error. */
+	readonly passRate: number | null;
+	/** Share of cases where at least one of the k samples passed. */
+	readonly passAtK: number | null;
+	/** Share of cases where all k samples passed. */
+	readonly passHatK: number | null;
+	readonly costUsd: number;
+	readonly inputTokens: number;
+	readonly outputTokens: number;
+	/** Cache reads over all input tokens. */
+	readonly cacheHitRate: number | null;
+	readonly toolCalls: number;
+	readonly toolErrors: number;
+	readonly compactions: number;
+	/** Mean time per sample. */
+	readonly meanDurationMs: number;
+	readonly perCase: readonly CaseSummary[];
+}
+
+export interface SuiteRun {
+	readonly summary: SuiteSummary;
+	readonly results: readonly SampleResult[];
+	/** The results directory, when `outDir` was given. */
+	readonly dir?: string;
+}
+
+export interface RunSuiteOptions {
+	readonly models: Models;
+	/** Replaces the agent's model, for example to run the suite on Sonnet 5.5. */
+	readonly model?: ModelRef;
+	readonly k?: number;
+	readonly concurrency?: number;
+	/** Only cases with one of these IDs or tags. */
+	readonly only?: readonly string[];
+	/** Write `results.jsonl`, `rollouts.jsonl`, `summary.json` and `report.md` to a new directory under this one. */
+	readonly outDir?: string;
+	/** Keep each sample's storage and working directory (printed in the result's `error` or the report). */
+	readonly keep?: boolean;
+	/** Called after each sample, for progress output. */
+	readonly onResult?: (result: SampleResult) => void;
+}
+
+const DEFAULT_TIMEOUT_MS = 10 * 60_000;
+
+/** Run every case `k` times, each sample on a fresh storage and working directory, and grade it. */
+export async function runSuite(suite: Suite, options: RunSuiteOptions): Promise<SuiteRun> {
+	const k = options.k ?? suite.k ?? 1;
+	const concurrency = Math.max(1, options.concurrency ?? suite.concurrency ?? 4);
+	const agent = options.model === undefined ? suite.agent : Object.freeze({ ...suite.agent, model: options.model });
+	const cases = suite.cases.filter(
+		(item) =>
+			options.only === undefined ||
+			options.only.includes(item.id) ||
+			(item.tags ?? []).some((tag) => options.only?.includes(tag)),
+	);
+	if (cases.length === 0) throw new Error(`suite ${suite.name}: no case matches ${options.only?.join(", ")}`);
+	const startedAt = new Date();
+	const scratch = await mkdtemp(join(tmpdir(), "gbot-eval-"));
+	const jobs = cases.flatMap((item) => Array.from({ length: k }, (_, sample) => ({ item, sample })));
+	const results: SampleResult[] = new Array(jobs.length);
+	const rollouts: Rollout[][] = new Array(jobs.length);
+	let next = 0;
+	const worker = async () => {
+		while (next < jobs.length) {
+			const index = next++;
+			const job = jobs[index] as (typeof jobs)[number];
+			const done = await runSample(suite, agent, job.item, job.sample, options.models, scratch);
+			results[index] = done.result;
+			rollouts[index] = done.rollouts;
+			options.onResult?.(done.result);
+		}
+	};
+	try {
+		await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, worker));
+	} finally {
+		if (options.keep !== true) await rm(scratch, { recursive: true, force: true });
+	}
+	const summary = summarize(suite.name, `${agent.model.provider}/${agent.model.modelId}`, k, startedAt, results);
+	if (options.outDir === undefined) return { summary, results };
+	const stamp = startedAt.toISOString().replace(/[:.]/g, "-");
+	const dir = resolve(options.outDir, `${safe(suite.name)}-${stamp}`);
+	await mkdir(dir, { recursive: true });
+	await writeFile(join(dir, "results.jsonl"), results.map((result) => `${JSON.stringify(result)}\n`).join(""));
+	await writeFile(
+		join(dir, "rollouts.jsonl"),
+		rollouts
+			.flatMap((lines, index) => {
+				const result = results[index] as SampleResult;
+				return lines.map((rollout) => ({
+					...rollout,
+					reward: result.reward,
+					gbot: { ...rollout.gbot, eval: { suite: suite.name, case: result.case, sample: result.sample } },
+				}));
+			})
+			.map((line) => `${JSON.stringify(line)}\n`)
+			.join(""),
+	);
+	await writeFile(join(dir, "summary.json"), `${JSON.stringify(summary, null, "\t")}\n`);
+	await writeFile(join(dir, "report.md"), report(summary, results));
+	return { summary, results, dir };
+}
+
+async function runSample(
+	suite: Suite,
+	agent: AgentDefinition,
+	item: EvalCase,
+	sample: number,
+	models: Models,
+	scratch: string,
+): Promise<{ result: SampleResult; rollouts: Rollout[] }> {
+	const base = join(scratch, `${safe(item.id)}-${sample}`);
+	const workdir = join(base, "work");
+	await mkdir(workdir, { recursive: true });
+	const context: CaseContext = { workdir, case: item, sample };
+	const inputs = typeof item.input === "string" ? [item.input] : [...item.input];
+	const started = Date.now();
+	const answers: string[] = [];
+	let unanswered: string | undefined;
+	let rollouts: Rollout[] = [];
+	let failure: string | undefined;
+	let host: AgentHost | undefined;
+	let env: HarnessOptions["env"];
+	try {
+		await item.setup?.(context);
+		env =
+			suite.computer === undefined
+				? async () => new NodeExecutionEnv({ cwd: workdir })
+				: await suite.computer(context);
+		host = await AgentHost.open({
+			agent,
+			storage: await openSqlite(join(base, "agent.sqlite")),
+			models,
+			env,
+			extensions: suite.extensions,
+		});
+		const opened = host;
+		await withTimeout(
+			(async () => {
+				for (const input of inputs) {
+					const result = await opened.ask(input);
+					if (result.status === "done") answers.push(result.text);
+					else {
+						answers.push("");
+						unanswered ??= `input ${answers.length} got no answer: ${result.reason}`;
+					}
+				}
+			})(),
+			item.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+		);
+		rollouts = (await exportRollouts(opened.root, { agent: agent.name }, BACKGROUND_CONTEXT)).rollouts;
+	} catch (error) {
+		failure = `run failed: ${(error as Error).message}`;
+	} finally {
+		await host?.close().catch(() => {});
+		const closable = env as { close?: () => Promise<void> } | undefined;
+		if (typeof closable?.close === "function") await closable.close().catch(() => {});
+	}
+	const durationMs = Date.now() - started;
+	const toolCalls = toolCallsOf(rollouts);
+	const metrics = metricsOf(rollouts, toolCalls, durationMs);
+	const run: CaseRun = {
+		suite: suite.name,
+		case: item,
+		sample,
+		inputs,
+		answers,
+		answer: answers.at(-1) ?? "",
+		...(unanswered === undefined ? {} : { unanswered }),
+		toolCalls,
+		rollouts,
+		metrics,
+		workdir,
+	};
+	const grades: Grade[] = [];
+	if (failure === undefined) {
+		for (const grader of [...(suite.graders ?? []), ...(item.graders ?? [])]) {
+			try {
+				const { score, reason } = await grader.grade(run);
+				if (typeof score !== "number" || !(score >= 0 && score <= 1)) {
+					throw new Error(`score ${score} is not from 0 to 1`);
+				}
+				grades.push({
+					grader: grader.name,
+					score,
+					pass: score >= grader.passAt,
+					weight: grader.weight,
+					required: grader.required,
+					...(reason === undefined ? {} : { reason }),
+				});
+			} catch (error) {
+				failure = `grader ${grader.name} failed: ${(error as Error).message}`;
+				break;
+			}
+		}
+	}
+	const tags = [...(item.tags ?? [])];
+	const common = { schema: EVAL_RESULT_SCHEMA, case: item.id, sample, answer: run.answer, metrics, tags } as const;
+	if (failure !== undefined) {
+		return { result: { ...common, status: "error", reward: null, grades, error: failure }, rollouts };
+	}
+	const weight = grades.reduce((total, grade) => total + grade.weight, 0);
+	const reward =
+		weight === 0
+			? grades.every((grade) => grade.pass)
+				? 1
+				: 0
+			: grades.reduce((total, grade) => total + grade.score * grade.weight, 0) / weight;
+	const gating = grades.some((grade) => grade.required) ? grades.filter((grade) => grade.required) : grades;
+	const status = gating.every((grade) => grade.pass) ? "pass" : "fail";
+	return { result: { ...common, status, reward, grades }, rollouts };
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+	let timer: NodeJS.Timeout | undefined;
+	const timeout = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms`)), ms);
+	});
+	return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+/** The tool calls in rollouts, with their outputs, in order. */
+export function toolCallsOf(rollouts: readonly Rollout[]): ToolCallRecord[] {
+	const calls: ToolCallRecord[] = [];
+	for (const [turn, rollout] of rollouts.entries()) {
+		const outputs = new Map<string, { output: string; error: boolean }>();
+		for (const item of rollout.response.output) {
+			if (item.type === "function_call_output") {
+				outputs.set(String(item.call_id), {
+					output: String(item.output ?? ""),
+					error: item.status === "incomplete",
+				});
+			}
+		}
+		for (const item of rollout.response.output) {
+			if (item.type !== "function_call") continue;
+			let args: Record<string, unknown> = {};
+			try {
+				args = JSON.parse(String(item.arguments ?? "{}"));
+			} catch {}
+			const result = outputs.get(String(item.call_id));
+			calls.push({
+				name: String(item.name),
+				arguments: args,
+				output: result?.output ?? "",
+				error: result?.error ?? false,
+				turn,
+			});
+		}
+	}
+	return calls;
+}
+
+function metricsOf(rollouts: readonly Rollout[], calls: readonly ToolCallRecord[], durationMs: number): SampleMetrics {
+	const requests = rollouts.flatMap((rollout) => rollout.gbot.requests);
+	const sum = (pick: (request: (typeof requests)[number]) => number) =>
+		requests.reduce((total, request) => total + pick(request), 0);
+	return {
+		turns: rollouts.length,
+		requests: requests.length,
+		toolCalls: calls.length,
+		toolErrors: calls.filter((call) => call.error).length,
+		inputTokens: sum((request) => request.input_tokens + request.cache_read_tokens + request.cache_write_tokens),
+		outputTokens: sum((request) => request.output_tokens),
+		cacheReadTokens: sum((request) => request.cache_read_tokens),
+		cacheWriteTokens: sum((request) => request.cache_write_tokens),
+		costUsd: sum((request) => request.cost_usd ?? 0),
+		durationMs,
+		compactions: rollouts.filter((rollout) => rollout.gbot.compacted).length,
+	};
+}
+
+const mean = (values: readonly number[]) =>
+	values.length === 0 ? null : values.reduce((total, value) => total + value, 0) / values.length;
+
+/** Aggregate sample results into a suite summary. */
+export function summarize(
+	suite: string,
+	model: string,
+	k: number,
+	startedAt: Date,
+	results: readonly SampleResult[],
+): SuiteSummary {
+	const graded = results.filter((result) => result.status !== "error");
+	const byCase = new Map<string, SampleResult[]>();
+	for (const result of results) byCase.set(result.case, [...(byCase.get(result.case) ?? []), result]);
+	const perCase: CaseSummary[] = [...byCase].map(([id, samples]) => {
+		const ok = samples.filter((sample) => sample.status !== "error");
+		return {
+			case: id,
+			samples: samples.length,
+			passed: samples.filter((sample) => sample.status === "pass").length,
+			errors: samples.length - ok.length,
+			meanReward: mean(ok.map((sample) => sample.reward as number)),
+		};
+	});
+	const scored = perCase.filter((item) => item.errors < item.samples);
+	const total = (pick: (metrics: SampleMetrics) => number) =>
+		results.reduce((sum, result) => sum + pick(result.metrics), 0);
+	const inputTokens = total((metrics) => metrics.inputTokens);
+	return {
+		schema: EVAL_RESULT_SCHEMA,
+		suite,
+		model,
+		k,
+		startedAt: startedAt.toISOString(),
+		endedAt: new Date().toISOString(),
+		cases: byCase.size,
+		samples: results.length,
+		errors: results.length - graded.length,
+		meanReward: mean(graded.map((result) => result.reward as number)),
+		passRate: mean(graded.map((result) => (result.status === "pass" ? 1 : 0))),
+		passAtK: mean(scored.map((item) => (item.passed > 0 ? 1 : 0))),
+		passHatK: mean(scored.map((item) => (item.passed === item.samples - item.errors ? 1 : 0))),
+		costUsd: total((metrics) => metrics.costUsd),
+		inputTokens,
+		outputTokens: total((metrics) => metrics.outputTokens),
+		cacheHitRate: inputTokens === 0 ? null : total((metrics) => metrics.cacheReadTokens) / inputTokens,
+		toolCalls: total((metrics) => metrics.toolCalls),
+		toolErrors: total((metrics) => metrics.toolErrors),
+		compactions: total((metrics) => metrics.compactions),
+		meanDurationMs: mean(results.map((result) => result.metrics.durationMs)) ?? 0,
+		perCase,
+	};
+}
+
+const pct = (value: number | null) => (value === null ? "n/a" : `${Math.round(value * 1000) / 10}%`);
+const num = (value: number | null) => (value === null ? "n/a" : value.toFixed(3));
+
+/** A Markdown report: the summary, a row per case, and why each failed or errored sample did. */
+export function report(summary: SuiteSummary, results: readonly SampleResult[]): string {
+	const lines = [
+		`# ${summary.suite}`,
+		"",
+		`${summary.model}, ${summary.cases} cases × k=${summary.k}, ${summary.startedAt}`,
+		"",
+		"| Metric | Value |",
+		"| --- | --- |",
+		`| Mean reward | ${num(summary.meanReward)} |`,
+		`| Pass rate | ${pct(summary.passRate)} |`,
+		`| pass@${summary.k} | ${pct(summary.passAtK)} |`,
+		`| pass^${summary.k} | ${pct(summary.passHatK)} |`,
+		`| Errors | ${summary.errors} of ${summary.samples} samples |`,
+		`| Cost | $${summary.costUsd.toFixed(4)} |`,
+		`| Tokens in / out | ${summary.inputTokens} / ${summary.outputTokens} |`,
+		`| Cache hit rate | ${pct(summary.cacheHitRate)} |`,
+		`| Tool calls (errors) | ${summary.toolCalls} (${summary.toolErrors}) |`,
+		`| Compactions | ${summary.compactions} |`,
+		`| Mean time per sample | ${(summary.meanDurationMs / 1000).toFixed(1)} s |`,
+		"",
+		"| Case | Passed | Mean reward | Errors |",
+		"| --- | --- | --- | --- |",
+		...summary.perCase.map(
+			(item) => `| ${item.case} | ${item.passed}/${item.samples} | ${num(item.meanReward)} | ${item.errors} |`,
+		),
+	];
+	const bad = results.filter((result) => result.status !== "pass");
+	if (bad.length > 0) {
+		lines.push("", "## Failures", "");
+		for (const result of bad) {
+			const why =
+				result.status === "error"
+					? (result.error ?? "error")
+					: result.grades
+							.filter((grade) => !grade.pass)
+							.map((grade) => `${grade.grader}: ${grade.reason ?? `score ${grade.score}`}`)
+							.join("; ");
+			lines.push(`- **${result.case}** (sample ${result.sample}, ${result.status}): ${why.replaceAll("\n", " ")}`);
+		}
+	}
+	return `${lines.join("\n")}\n`;
+}
+
+function safe(name: string): string {
+	return name.replace(/[^A-Za-z0-9._-]/g, "_");
+}
+
+// NeMo Gym JSONL: a line per task with `responses_create_params.input`, plus fields its verifier reads.
+
+/**
+ * Cases from NeMo Gym input JSONL (text, or read from `path`). The user messages of `input` become the case's inputs,
+ * sent one after another; developer and system messages are left out, since the agent has its own instructions. A
+ * line's `expected_answer` is kept, and graded with `answerIncludes()` unless `graders` gives the graders for a line.
+ */
+export async function casesFromGym(
+	source: { readonly path: string } | { readonly text: string },
+	options: { readonly graders?: (line: Record<string, unknown>, index: number) => readonly Grader[] } = {},
+): Promise<EvalCase[]> {
+	const text = "path" in source ? await readFile(source.path, "utf8") : source.text;
+	const cases: EvalCase[] = [];
+	for (const [index, raw] of text.split("\n").entries()) {
+		if (raw.trim() === "") continue;
+		const line = JSON.parse(raw) as Record<string, unknown>;
+		const params = line.responses_create_params as { input?: unknown } | undefined;
+		const inputs = userTexts(params?.input);
+		if (inputs.length === 0) throw new Error(`Gym line ${index + 1} has no user message`);
+		const expected = typeof line.expected_answer === "string" ? line.expected_answer : undefined;
+		const id =
+			typeof line.gbot_case === "string"
+				? line.gbot_case
+				: typeof line.id === "string"
+					? line.id
+					: `gym-${index + 1}`;
+		const graders = options.graders?.(line, index) ?? (expected === undefined ? [] : [answerIncludes(expected)]);
+		cases.push({ id, input: inputs, graders, ...(expected === undefined ? {} : { expected }) });
+	}
+	return cases;
+}
+
+function userTexts(input: unknown): string[] {
+	if (typeof input === "string") return [input];
+	if (!Array.isArray(input)) return [];
+	return input
+		.filter((item) => item?.role === "user")
+		.map((item) => {
+			const content = item.content;
+			if (typeof content === "string") return content;
+			if (!Array.isArray(content)) return "";
+			return content
+				.map((part: { type?: string; text?: string }) =>
+					part.type === "input_text" || part.type === "text" ? (part.text ?? "") : "",
+				)
+				.join("");
+		})
+		.filter((text) => text !== "");
+}
+
+/** The suite's cases as NeMo Gym input JSONL, one line per case, with `gbot_suite`, `gbot_case` and `expected_answer`. */
+export function gymLines(suite: Suite): string {
+	return suite.cases
+		.map((item) => {
+			const inputs = typeof item.input === "string" ? [item.input] : item.input;
+			return `${JSON.stringify({
+				responses_create_params: {
+					input: inputs.map((text) => ({ role: "user", content: [{ type: "input_text", text }] })),
+				},
+				...(item.expected === undefined ? {} : { expected_answer: item.expected }),
+				gbot_suite: suite.name,
+				gbot_case: item.id,
+			})}\n`;
+		})
+		.join("");
+}
