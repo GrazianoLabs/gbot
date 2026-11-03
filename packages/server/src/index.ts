@@ -27,6 +27,7 @@ export {
 	type ComputerSetting,
 	configuredAgent,
 	configuredComputer,
+	configuredMemory,
 	defineConfig,
 	type GbotConfig,
 	loadConfig,
@@ -56,6 +57,17 @@ export {
 	recipients,
 	stripQuoted,
 } from "./email.ts";
+export {
+	dateIn,
+	Memory,
+	type MemoryHit,
+	type MemoryOptions,
+	type MemorySettings,
+	type Note,
+	parseSkill,
+	renderMemory,
+	type Skill,
+} from "./memory.ts";
 export { type InboundMessage, type MessageStatus, Outbox, Router, type RouterEvent } from "./router.ts";
 export {
 	type CatchUp,

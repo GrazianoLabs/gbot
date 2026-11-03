@@ -5,6 +5,7 @@ import type { HarnessOptions, ModelRef } from "@earendil-works/pi-durable";
 import { localComputer } from "@gbot/computer";
 import type { AgentDefinition } from "@gbot/sdk";
 import type { EmailSettings } from "./email.ts";
+import { Memory, type MemoryOptions, type MemorySettings } from "./memory.ts";
 import { type RoutineSpec, routineInput } from "./routines.ts";
 import type { TelegramSettings } from "./telegram.ts";
 
@@ -43,6 +44,11 @@ export interface AgentConfig {
 	 * such as `bash`. `timeoutMs`: how long the owner has to answer before a call is denied (default 24 hours).
 	 */
 	readonly approvals?: ApprovalConfig;
+	/**
+	 * Layered memory: a core profile, dated logs, a scratchpad, searchable notes and Markdown skills. On by default;
+	 * `false` turns it off. `skills` is a directory of skill files, relative to the config file.
+	 */
+	readonly memory?: MemorySettings | false;
 }
 
 export interface ApprovalConfig {
@@ -122,8 +128,34 @@ export function resolveConfig(config: GbotConfig, base = process.cwd(), file?: s
 export function agentConfigs(config: GbotConfig): readonly AgentConfig[] {
 	if (config.agents !== undefined) return config.agents;
 	if (config.agent === undefined) return [];
-	const { agent, model, computer, router, routines, email, telegram, approvals } = config;
-	return [{ agent, model, computer, router, routines, email, telegram, approvals }];
+	const { agent, model, computer, router, routines, email, telegram, approvals, memory } = config;
+	return [{ agent, model, computer, router, routines, email, telegram, approvals, memory }];
+}
+
+/**
+ * The agent's memory as configured, or `undefined` with `memory: false`. Skills from `memory.skills` (relative to the
+ * config file); skills the agent writes go to `<storage>/skills/<agent name>`.
+ */
+export function configuredMemory(
+	config: ResolvedConfig,
+	agentConfig: AgentConfig,
+	approvals?: MemoryOptions["approvals"],
+): Memory | undefined {
+	if (agentConfig.memory === false) return undefined;
+	const settings = agentConfig.memory ?? {};
+	const base = config.file === undefined ? process.cwd() : dirname(config.file);
+	const skills =
+		settings.skills === undefined
+			? undefined
+			: isAbsolute(settings.skills)
+				? settings.skills
+				: join(base, settings.skills);
+	return new Memory({
+		...settings,
+		skills,
+		ownSkills: join(config.storage, "skills", agentConfig.agent.name),
+		approvals,
+	});
 }
 
 /** The agent as configured: its model replaced by `model` when set. */
@@ -153,7 +185,7 @@ function validate(config: GbotConfig, where: string): void {
 	if (config === null || typeof config !== "object") throw new TypeError(`${where}: the config must be an object`);
 	if (config.agents !== undefined) {
 		const single = (
-			["agent", "model", "computer", "router", "routines", "email", "telegram", "approvals"] as const
+			["agent", "model", "computer", "router", "routines", "email", "telegram", "approvals", "memory"] as const
 		).filter((field) => config[field] !== undefined);
 		if (single.length > 0) {
 			throw new TypeError(

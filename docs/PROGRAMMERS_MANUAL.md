@@ -273,6 +273,7 @@ export default defineConfig({
 | `email` | off | `{ from, owners, fromName?, apiKey?, inboundSecret?, notify?, requireAuth?, send? }`; see [Email](#email). `send` turns on the `send_email` tool: see [Emailing other people](#emailing-other-people) |
 | `telegram` | off | `{ owners, botToken?, webhookSecret?, webhookUrl?, notify? }`; see [Telegram](#telegram) |
 | `approvals.tools` | none | Tools that need the owner's approval besides those marked with `requireApproval()`, by name, such as `["bash"]`; see [Approvals](#approvals) |
+| `memory` | on | `{ skills?, logDays?, scratchpadDays?, timezone? }`, or `false` for none; see [Memory](#memory) |
 | `approvals.timeoutMs` | 24 hours | How long the owner has to answer a request before the call is denied, unless the tool says otherwise |
 | `view` | off | `{ listen?, vnc?, control?, token? }`: serve the live view next to the API, as `gbot view` does |
 
@@ -409,6 +410,10 @@ WebSocket at `/v1/agents/researcher/events`.
 | `GET /v1/messages/:id` | The message's status: `waiting` (batching), `submitted`, `done` with `text`, or `unanswered` with `reason`. `?wait=true` waits. `404` for a message this process has not seen |
 | `GET /v1/transcript` | `{ items: [{ entryId, role, text }] }`: the active transcript's inputs (`user`), answers (`assistant`) and `send_to_user` messages |
 | `GET /v1/sent` | `{ sent: [{ to, cc, subject, text, at, approval }] }`: emails the agent sent with `send_email`, newest first, when `email.send` is set |
+| `GET /v1/memory` | `{ profile, logs, scratchpad, notes: [{ id, title, updatedAt }], skills: [{ name, description, source }] }`; see [Memory](#memory) |
+| `PUT /v1/memory/profile` | Body `{ text }`: replace the agent's core profile |
+| `GET /v1/memory/search?q=` | `{ hits: [{ kind, id, title, snippet }] }`: full-text search over notes and logs |
+| `GET /v1/memory/notes/:id` | One note `{ id, title, text, createdAt, updatedAt }`, or `404` |
 | `GET /v1/approvals` | `{ approvals: [request] }`: pending requests, oldest first, then the last 200 decided ones; see [Approvals](#approvals) |
 | `GET /v1/approvals/:code` | One request, or `404` |
 | `POST /v1/approvals/:code` | Body `{ decision: "approve" \| "deny" }`. `200` with the request, `404` for an unknown code, `409` for a request already decided or expired |
@@ -886,6 +891,60 @@ with `requireApproval()` refuses every call; it never runs unapproved.
 
 Example: [approval-agent](../examples/approval-agent/src/main.ts) approves one post with a tap on Telegram and denies
 another through the API.
+
+### Memory
+
+A gbot server gives every agent a memory in its own storage, in layers, unless the config says `memory: false`:
+
+| Layer | In every prompt | The agent changes it with |
+| --- | --- | --- |
+| Core profile: who the owner is, the agent's role, standing preferences (up to 4000 characters) | Yes | `memory_profile` (the whole new text) |
+| Dated logs: a line per thing done or learned, filed under the local date | The last `logDays` days (default 3) | `memory_log` |
+| Scratchpad: short working notes under a key, each expiring (default after 7 days) | Until they expire | `scratchpad_set` (empty text removes) |
+| Notes: long-term facts and documents, any number | No: found with `memory_search` | `note_save`, `note_delete`; `note_read` reads one, or a day's log |
+| Skills: Markdown instructions for a kind of task | Their names and descriptions | `skill_load` reads one; `skill_save` writes one, with the owner's approval |
+
+```typescript
+export default defineConfig({
+	agent,
+	memory: {
+		skills: "skills",        // a directory of <name>.md files, relative to the config file
+		logDays: 3,              // days of logs in every prompt, today included
+		scratchpadDays: 7,       // how long a scratchpad entry lasts unless the agent says otherwise
+		timezone: "Europe/Rome", // what dates the logs; default the server's time zone
+	},
+});
+```
+
+The profile, recent logs and scratchpad render as the `memory` section of the system prompt, and the skill list as
+the `skills` section. pi-durable sends a section again only when it changed, so the prompt cache stays warm between
+changes; expect one cache miss when the agent edits its memory, or when the date changes.
+
+`memory_search` is SQLite full-text search (FTS5) over the notes and every stored day's log: all words must appear,
+`OR` gives either, quotes give a phrase, and text that is not valid query syntax is searched as plain words. Hits come
+best first, with a snippet. The notes and logs are stored as pi-durable documents in the agent's SQLite file, and the
+search index is rebuilt from them at each start, so nothing extra is kept on disk. Logs are kept for a year.
+
+A skill file has optional front matter with a `description:` line (else its first line is the description), then the
+instructions:
+
+```markdown
+---
+description: Make a packing list for a trip.
+---
+
+# Packing list
+1. Ask where and for how many nights, unless the profile or the logs say.
+```
+
+Skills the agent writes with `skill_save` go to `<storage>/skills/<agent name>/` once the owner approves the request
+(see [Approvals](#approvals)); they cannot replace a skill from the config's directory.
+
+The owner reads and edits memory through the API: `GET /v1/memory`, `PUT /v1/memory/profile`,
+`GET /v1/memory/search?q=` and `GET /v1/memory/notes/:id`.
+
+Example: [memory-agent](../examples/memory-agent/src/main.ts) saves a profile, a log line and a note, restarts, and
+finds them again.
 
 ## 8. Durable tasks
 
@@ -1745,6 +1804,9 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `Delivery` | `new Delivery({ retryDelaysMs?, onLog? })` | Durable sends for an agent's channels: `extension`, `attach(host)`, `register(channel, send)`, `deliver({ channel, target, key?, submissionId? \| text })`, `wait(id)`. See [Delivery](#delivery) |
 | `RETRY_DELAYS_MS` | | The default waits between attempts |
 | `Approvals` | `new Approvals({ agent, tools?, timeoutMs?, delivery?, onLog? })` | An agent's approval gates: `extension`, `attach(host)`, `notifyOn(channel, target)`, `subscribe(listener)`, `list()`, `get(code)`, `decide(code, "approve" \| "deny", by)`, `tools`; `gbot.approvals` is the server's. See [Approvals](#approvals) |
+| `Memory` | `new Memory({ skills?, logDays?, scratchpadDays?, timezone?, ownSkills?, approvals? })` | An agent's memory: `extension`, `attach(host)`, `core()`, `setProfile(text)`, `notes()`, `search(query, limit?)`, `listSkills()`; `gbot.memory` is the server's. See [Memory](#memory) |
+| `configuredMemory` | `(config, agentConfig, approvals?) => Memory \| undefined` | The memory a config gives an agent |
+| `renderMemory`, `parseSkill`, `dateIn` | | The memory section's text, a skill file, a local date; exported for tests |
 | `SendEmail` | `new SendEmail({ ...settings, owner, delivery, approvals?, onLog? })` | The `send_email` tool and its record: `extension`, `attach(host)`, `list()`, `thread(sender, subject)`, `allowed(address)`; `gbot.sendEmail` is the server's |
 | `approvals.ask` | `(api, { tool, args, reason, timeoutMs? }, context) => Promise<ApprovalRequest>` | Ask the owner from inside a replay-safe tool, for a call that needs approval only sometimes |
 | `ApprovalRequest` | `{ code, agent, tool, args, reason, createdAt, expiresAt, status, decidedAt?, decidedBy?, run? }` | `status` is `pending`, `approved`, `denied`, `expired` or `cancelled` |
@@ -1805,6 +1867,6 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 
 | Feature | Milestone |
 | --- | --- |
-| Layered memory, compaction while the cache is warm, MCP, NeMo Gym rollout export | 5 (approval gates and `send_email` have landed) |
+| Compaction while the cache is warm, MCP, NeMo Gym rollout export | 5 (approval gates, `send_email` and layered memory have landed) |
 | Postgres storage, helpers, shell-command auto-review, telemetry | 6 |
 | Eval runner, graders, simulated world | 7 |

@@ -74,7 +74,8 @@ const ApprovalsDoc = defineDoc<Store>({
 	version: 1,
 	scope: "session",
 	initial: () => ({ requests: {}, tasks: {} }),
-	checkpointWhen: () => false,
+	// A full copy every 50 changes, so reading it never replays a long history.
+	checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 50,
 });
 
 export const DEFAULT_APPROVAL_TIMEOUT_MS = 24 * 3_600_000;

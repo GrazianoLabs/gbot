@@ -267,6 +267,16 @@ describe("examples", () => {
 		expect(out).toContain("recorded: ann@friends.example.org (allowlisted), bob@elsewhere.example (approved)");
 	});
 
+	it("memory-agent remembers its profile and finds its note after a restart", async () => {
+		const out = await example("memory-agent");
+		expect(out).toContain('stored: profile "The owner is Sam, a nurse in Lisbon, who works night shifts.", notes 1');
+		expect(out).toContain("skills: packing-list (Make a packing list for a trip.)");
+		expect(out).toContain("  | The owner is Sam, a nurse in Lisbon, who works night shifts.");
+		expect(out).toMatch(/note n[0-9a-f]{8}: Passport/);
+		expect(out).toContain("Sam's [passport] is in the blue folder, top drawer.");
+		expect(out).toContain("# Packing list");
+	});
+
 	it("gbot serve runs the example's config until it is stopped", async () => {
 		const data = await mkdtemp(join(tmpdir(), "gbot-serve-"));
 		const token = "test-token-0123456789";

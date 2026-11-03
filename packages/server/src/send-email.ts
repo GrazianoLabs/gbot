@@ -44,7 +44,8 @@ const SentDoc = defineDoc<Store>({
 	version: 1,
 	scope: "session",
 	initial: () => ({ emails: {} }),
-	checkpointWhen: () => false,
+	// A full copy every 50 changes, so reading it never replays a long history.
+	checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 50,
 });
 
 const DAY_MS = 24 * 3_600_000;
