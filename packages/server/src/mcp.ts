@@ -21,7 +21,7 @@ export type HeaderValue = string | (() => string | Promise<string>);
 
 /** One MCP server. Give `url` for a remote server, or `command` to run one on the host. */
 export interface McpServerSettings {
-	/** A remote server's Streamable HTTP endpoint, such as `https://drivemcp.googleapis.com/mcp/v1`. */
+	/** A remote server's Streamable HTTP endpoint, such as `https://api.githubcopilot.com/mcp/`. */
 	readonly url?: string;
 	/** Headers for every request to `url`, such as `{ authorization: `Bearer ${process.env.X}` }`. */
 	readonly headers?: Readonly<Record<string, HeaderValue>>;
