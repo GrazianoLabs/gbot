@@ -11,6 +11,7 @@ import type { Compaction } from "./compaction.ts";
 import { type Feedback, type TurnRef, thumbs } from "./feedback.ts";
 import { type GymEndpoint, GymError } from "./gym.ts";
 import type { Helpers } from "./helpers.ts";
+import type { Mcp } from "./mcp.ts";
 import type { Memory } from "./memory.ts";
 import { exportAgentRollouts, rolloutLines } from "./rollouts.ts";
 import type { MessageRouter, RouterEvent } from "./router.ts";
@@ -49,6 +50,8 @@ export interface ApiAgent {
 	readonly feedback?: Feedback;
 	/** Serves its `/gym/run` and `/gym/verify` when given. */
 	readonly gym?: GymEndpoint;
+	/** Serves `/oauth` (sign-ins to its OAuth MCP servers) when it has any. */
+	readonly mcp?: Mcp;
 }
 
 export interface ApiServerOptions {
@@ -220,7 +223,9 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			path === "/v1/transcript" ||
 			// The requests they may decide, as an approver.
 			path === "/v1/approvals" ||
-			path.startsWith("/v1/approvals/");
+			path.startsWith("/v1/approvals/") ||
+			// Their own sign-ins to OAuth MCP servers.
+			path.startsWith("/v1/oauth/");
 		if (!own && user.role !== "owner") {
 			return json(response, 403, { error: `${user.name} (${user.role}) may only send messages and read their own` });
 		}
@@ -237,6 +242,30 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 	): Promise<void> {
 		const { host, router, routines, approvals, sendEmail, memory, compaction, helpers, usage, feedback, gym } = agent;
 		const users = agent.users;
+
+		const mcp = agent.mcp;
+		if (mcp !== undefined && mcp.oauthServers.length > 0 && (path === "/v1/oauth" || path.startsWith("/v1/oauth/"))) {
+			if (request.method === "GET" && path === "/v1/oauth") {
+				return json(response, 200, { servers: mcp.oauthServers, signedIn: await mcp.signedIn() });
+			}
+			const match = /^\/v1\/oauth\/([^/]+)\/sign-in$/.exec(path);
+			if (request.method === "POST" && match !== null) {
+				const server = decodeURIComponent(match[1] as string);
+				if (!mcp.oauthServers.includes(server)) return json(response, 404, { error: `no OAuth server ${server}` });
+				const name = user?.name ?? users?.users.primary.name ?? "owner";
+				try {
+					const link = await mcp.signInLink(server, name);
+					return json(
+						response,
+						200,
+						link === undefined ? { signedIn: true } : { signedIn: false, link: link.href },
+					);
+				} catch (error) {
+					return json(response, 502, { error: (error as Error).message });
+				}
+			}
+			return json(response, 404, { error: "use GET /v1/oauth or POST /v1/oauth/<server>/sign-in" });
+		}
 
 		if (request.method === "POST" && path === "/v1/messages") {
 			let body: { text?: unknown; id?: unknown; wait?: unknown };

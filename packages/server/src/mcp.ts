@@ -12,10 +12,12 @@ import {
 	section,
 	type ToolRegistration,
 } from "@earendil-works/pi-durable";
+import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { TSchema } from "typebox";
+import { type McpOAuthSettings, type OAuthServers, type OAuthStore, UserOAuthProvider } from "./mcp-oauth.ts";
 
 /** A header value: text, or a function called for every request, for a token that is refreshed. */
 export type HeaderValue = string | (() => string | Promise<string>);
@@ -49,6 +51,12 @@ export interface McpServerSettings {
 	 * `{ GITHUB_TOKEN: "github" }`. Without it the machine gets none of them.
 	 */
 	readonly secrets?: Readonly<Record<string, string>>;
+	/**
+	 * Sign each user in to the server with OAuth, in their browser: `true`, or settings for a client registered by
+	 * hand. Each user's calls use their own tokens; a user who has not signed in gets a link to. Needs `url`, and
+	 * `http.publicUrl` and `GBOT_SECRET_KEY` on the server.
+	 */
+	readonly oauth?: true | McpOAuthSettings;
 	/** Offer only these tools, by the server's names. Default: all. */
 	readonly tools?: readonly string[];
 	/**
@@ -71,6 +79,66 @@ export interface McpOptions {
 	readonly computer?: McpComputer;
 	/** A secret's value by name, for servers' `secrets`. */
 	readonly secret?: (name: string) => string | undefined;
+	/** Where OAuth servers' tokens are kept; needed for servers with `oauth`. */
+	readonly oauth?: OAuthStore;
+	/**
+	 * The user whose call this is, from its conversation, for OAuth servers: each user's calls use their own tokens.
+	 * `undefined`, as for a routine, means the owner.
+	 */
+	readonly userOf?: (conversationId: unknown, read: unknown) => Promise<string | undefined>;
+	/** The name of the owner, whose tokens list each OAuth server's tools and serve calls of no user. Default `owner`. */
+	readonly owner?: string;
+}
+
+/** A call to an OAuth server by a user who has not signed in: `link` signs them in. */
+export class SignInNeeded extends Error {
+	readonly server: string;
+	readonly user: string;
+	readonly link: URL | undefined;
+	constructor(server: string, user: string, link: URL | undefined) {
+		super(
+			link === undefined
+				? `${user} is not signed in to ${server}, and the server gave no sign-in link`
+				: `${user} is not signed in to ${server}; sign in at ${link.href}`,
+		);
+		this.server = server;
+		this.user = user;
+		this.link = link;
+	}
+}
+
+/** One server's clients: one, or with OAuth one per user, each with that user's tokens. */
+class ServerClients {
+	private readonly users = new Map<string, Connection>();
+	private readonly make: (user: string) => Connection;
+	readonly perUser: boolean;
+
+	constructor(make: (user: string) => Connection, perUser: boolean) {
+		this.make = make;
+		this.perUser = perUser;
+	}
+
+	for(user: string): Connection {
+		const key = this.perUser ? user : "";
+		let connection = this.users.get(key);
+		if (connection === undefined) {
+			connection = this.make(user);
+			this.users.set(key, connection);
+		}
+		return connection;
+	}
+
+	/** Drop a user's client, so the next call connects with the tokens they have now. */
+	async forget(user: string): Promise<void> {
+		const key = this.perUser ? user : "";
+		const connection = this.users.get(key);
+		this.users.delete(key);
+		await connection?.close();
+	}
+
+	async close(): Promise<void> {
+		await Promise.all([...this.users.values()].map((connection) => connection.close()));
+	}
 }
 
 /** What `runOn: "computer"` needs of the agent's machine; a `MicrovmComputer` has it. */
@@ -105,22 +173,93 @@ export class Mcp {
 	readonly gated: readonly string[];
 	/** Each server's tools as gbot names them. */
 	readonly tools: Readonly<Record<string, readonly string[]>>;
-	private readonly connections: Map<string, Connection>;
+	private readonly connections: Map<string, ServerClients>;
+	private readonly options: McpOptions;
 
 	private constructor(
 		extension: Extension,
 		gated: string[],
 		tools: Record<string, string[]>,
-		connections: Map<string, Connection>,
+		connections: Map<string, ServerClients>,
+		options: McpOptions,
 	) {
 		this.extension = extension;
 		this.gated = gated;
 		this.tools = tools;
 		this.connections = connections;
+		this.options = options;
+	}
+
+	/** The servers that sign users in with OAuth, by name. */
+	get oauthServers(): readonly string[] {
+		return Object.entries(this.options.servers).flatMap(([name, settings]) =>
+			settings.oauth === undefined ? [] : [name],
+		);
+	}
+
+	/**
+	 * A link that signs `user` in to an OAuth server, or `undefined` when they are signed in already: gbot has tokens
+	 * the server takes.
+	 */
+	async signInLink(server: string, user: string = this.options.owner ?? "owner"): Promise<URL | undefined> {
+		const clients = this.connections.get(server);
+		if (clients === undefined || !clients.perUser) throw new Error(`${server} is not an OAuth server`);
+		await clients.forget(user);
+		try {
+			await clients.for(user).listTools();
+			return undefined;
+		} catch (error) {
+			if (error instanceof SignInNeeded) return error.link;
+			throw error;
+		}
+	}
+
+	/** Who has signed in to each OAuth server. */
+	async signedIn(): Promise<Record<string, string[]>> {
+		const all = (await this.options.oauth?.signedIn()) ?? {};
+		return Object.fromEntries(this.oauthServers.map((server) => [server, all[server] ?? []]));
+	}
+
+	/** What the OAuth callback needs to finish sign-ins to this agent's servers. */
+	oauthCallback(agent: string, onLog?: (line: string) => void): OAuthServers | undefined {
+		const store = this.options.oauth;
+		if (store === undefined || this.oauthServers.length === 0) return undefined;
+		const servers = Object.fromEntries(
+			this.oauthServers.map((name) => {
+				const settings = this.options.servers[name] as McpServerSettings;
+				return [
+					name,
+					{ url: settings.url as string, settings: settings.oauth === true ? {} : (settings.oauth ?? {}) },
+				];
+			}),
+		);
+		return {
+			agent,
+			store,
+			servers,
+			signedIn: async (server, user) => {
+				const clients = this.connections.get(server);
+				await clients?.forget(user);
+				// The owner's sign-in lists the tools; they are offered from the next start, so tools never change mid-run.
+				if (user !== (this.options.owner ?? "owner") || clients === undefined) return;
+				try {
+					const listed = await clients.for(user).listTools();
+					await mkdir(this.options.cache, { recursive: true });
+					await writeFile(join(this.options.cache, `${server}.json`), `${JSON.stringify(listed, null, 2)}\n`, {
+						mode: 0o600,
+					});
+					const had = this.tools[server]?.length ?? 0;
+					if (had === 0)
+						onLog?.(`mcp: ${server} has ${listed.length} tools; they are offered from the next start`);
+				} catch (error) {
+					onLog?.(`mcp: ${server}: could not list its tools after the sign-in (${(error as Error).message})`);
+				}
+			},
+		};
 	}
 
 	static async open(options: McpOptions): Promise<Mcp> {
-		const connections = new Map<string, Connection>();
+		const connections = new Map<string, ServerClients>();
 		const registrations: ToolRegistration[] = [];
 		const gated: string[] = [];
 		const names: Record<string, string[]> = {};
@@ -135,8 +274,30 @@ export class Mcp {
 					);
 				}
 				const env = onComputer ? computerEnv(server, settings, options.secret) : undefined;
-				const connection = new Connection(server, settings, options.onLog, options.computer, env);
-				connections.set(server, connection);
+				const oauth = settings.oauth === undefined ? undefined : settings.oauth === true ? {} : settings.oauth;
+				if (oauth !== undefined && options.oauth === undefined) {
+					throw new TypeError(
+						`mcp.${server}: oauth needs http.publicUrl, for the sign-in callback, and GBOT_SECRET_KEY, for the tokens`,
+					);
+				}
+				const owner = options.owner ?? "owner";
+				const clients = new ServerClients(
+					(user) =>
+						new Connection(
+							server,
+							settings,
+							options.onLog,
+							options.computer,
+							env,
+							oauth === undefined
+								? undefined
+								: new UserOAuthProvider(options.oauth as OAuthStore, server, user, oauth),
+							user,
+						),
+					oauth !== undefined,
+				);
+				connections.set(server, clients);
+				const connection = clients.for(owner);
 				const cacheFile = join(options.cache, `${server}.json`);
 				const cached = () =>
 					readFile(cacheFile, "utf8")
@@ -170,7 +331,9 @@ export class Mcp {
 					} catch (error) {
 						listed = await cached();
 						options.onLog?.(
-							`mcp: ${server} is not reachable (${(error as Error).message}); ` +
+							(error instanceof SignInNeeded
+								? `mcp: ${server} needs the owner to sign in${error.link === undefined ? "" : ` at ${error.link.href}`}; `
+								: `mcp: ${server} is not reachable (${(error as Error).message}); `) +
 								(listed === undefined
 									? "it has no tools until it is"
 									: `using its last ${listed.length} tools`),
@@ -194,13 +357,26 @@ export class Mcp {
 							parameters: inputSchema(tool.inputSchema),
 							// A read-only call runs again after a restart; any other is reported as interrupted instead.
 							...(readOnly ? { replay: "safe" as const } : {}),
-							execute: async (args, _api, context) => {
-								const result = await connection.call(tool.name, args as Record<string, unknown>, {
-									signal: context.abortSignal,
-									timeoutMs: settings.timeoutMs ?? 120_000,
-									retry: readOnly,
-								});
-								return toolResult(server, result);
+							execute: async (args, api, context) => {
+								const user = clients.perUser
+									? ((await options.userOf?.(api.conversationId, api)) ?? owner)
+									: owner;
+								try {
+									const result = await clients.for(user).call(tool.name, args as Record<string, unknown>, {
+										signal: context.abortSignal,
+										timeoutMs: settings.timeoutMs ?? 120_000,
+										retry: readOnly,
+									});
+									return toolResult(server, result);
+								} catch (error) {
+									if (!(error instanceof SignInNeeded)) throw error;
+									const text =
+										error.link === undefined
+											? `${user} is not signed in to ${server}, and it gave no sign-in link. Tell them.`
+											: `${user} is not signed in to ${server}. Give them this link to sign in, in their browser, ` +
+												`then try again once they have: ${error.link.href}`;
+									return { output: [{ type: "text" as const, text }], isError: true };
+								}
 							},
 						}) as ToolRegistration,
 					);
@@ -222,11 +398,11 @@ export class Mcp {
 							),
 						],
 		});
-		return new Mcp(extension, gated, names, connections);
+		return new Mcp(extension, gated, names, connections, options);
 	}
 
 	async close(): Promise<void> {
-		await Promise.all([...this.connections.values()].map((connection) => connection.close()));
+		await Promise.all([...this.connections.values()].map((clients) => clients.close()));
 	}
 }
 
@@ -246,16 +422,30 @@ class Connection {
 		onLog?: (line: string) => void,
 		computer?: McpComputer,
 		env?: Readonly<Record<string, string>>,
+		provider?: UserOAuthProvider,
+		user?: string,
 	) {
 		this.server = server;
 		this.settings = settings;
 		this.onLog = onLog;
+		this.provider = provider;
+		this.user = user ?? "owner";
 		if (settings.runOn === "computer" && computer !== undefined) {
 			this.computer = computer;
 			this.env = env;
 			// The server's process ends with the machine; let it go first, so the next call starts it again.
 			computer.onShutdown(() => this.reset());
 		}
+	}
+
+	/** The user's OAuth client, for a server with `oauth`. */
+	private readonly provider?: UserOAuthProvider;
+	private readonly user: string;
+
+	/** A refused connection as a sign-in to ask for, for an OAuth server. */
+	private signIn(error: unknown): unknown {
+		if (this.provider === undefined || !(error instanceof UnauthorizedError)) return error;
+		return new SignInNeeded(this.server, this.user, this.provider.link);
 	}
 
 	/** Called once, after the first connection succeeds. */
@@ -267,7 +457,12 @@ class Connection {
 	}
 
 	async listTools(): Promise<McpTool[]> {
-		return this.held(() => this.list());
+		try {
+			return await this.held(() => this.list());
+		} catch (error) {
+			await this.reset();
+			throw this.signIn(error);
+		}
 	}
 
 	private async list(): Promise<McpTool[]> {
@@ -291,6 +486,10 @@ class Connection {
 				return await attempt();
 			} catch (error) {
 				if (options.signal?.aborted) throw error;
+				if (this.provider !== undefined && error instanceof UnauthorizedError) {
+					await this.reset();
+					throw this.signIn(error);
+				}
 				// The server may have restarted or dropped the session: connect again. Only a read-only call is sent twice.
 				await this.reset();
 				if (!options.retry) throw error;
@@ -307,7 +506,7 @@ class Connection {
 	private connect(): Promise<Client> {
 		if (this.client === undefined) {
 			const client = new Client({ name: "gbot", version: "0.0.0" });
-			const promise = transport(this.settings, this.computer, this.env)
+			const promise = transport(this.settings, this.computer, this.env, this.provider)
 				.then((made) => client.connect(made))
 				.then(() => {
 					const after = this.afterConnect;
@@ -350,6 +549,7 @@ async function transport(
 	settings: McpServerSettings,
 	computer?: McpComputer,
 	env?: Readonly<Record<string, string>>,
+	authProvider?: UserOAuthProvider,
 ): Promise<StdioClientTransport | StreamableHTTPClientTransport> {
 	if (settings.command !== undefined && computer !== undefined) {
 		const [command, ...args] = await computer.command(computerScript(settings), { env });
@@ -372,6 +572,7 @@ async function transport(
 	}
 	const headers = settings.headers ?? {};
 	return new StreamableHTTPClientTransport(new URL(settings.url as string), {
+		...(authProvider === undefined ? {} : { authProvider }),
 		// Headers are worked out for every request, so a function can hand out a fresh token.
 		fetch: async (input, init) => {
 			const merged = new Headers(init?.headers);
@@ -437,6 +638,9 @@ function validateServer(server: string, settings: McpServerSettings): void {
 	}
 	if (settings.runOn === "computer" && settings.command === undefined) {
 		throw new TypeError(`mcp.${server}: runOn "computer" needs \`command\`, a program on the machine`);
+	}
+	if (settings.oauth !== undefined && settings.url === undefined) {
+		throw new TypeError(`mcp.${server}: oauth is for a remote server, with \`url\``);
 	}
 	if (settings.runOn !== "computer" && (settings.install !== undefined || settings.secrets !== undefined)) {
 		throw new TypeError(

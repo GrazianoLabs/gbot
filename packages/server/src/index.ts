@@ -209,9 +209,20 @@ export {
 	type McpOptions,
 	type McpServerSettings,
 	type McpTool,
+	SignInNeeded,
 	toolName as mcpToolName,
 	toolResult as mcpToolResult,
 } from "./mcp.ts";
+export {
+	type McpOAuthSettings,
+	OAUTH_CALLBACK_PATH,
+	type OAuthOptions,
+	type OAuthServers,
+	OAuthStore,
+	oauthWebhook,
+	signInLink,
+	UserOAuthProvider,
+} from "./mcp-oauth.ts";
 export {
 	dateIn,
 	Memory,

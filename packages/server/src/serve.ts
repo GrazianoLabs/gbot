@@ -27,6 +27,7 @@ import { GymEndpoint } from "./gym.ts";
 import { Helpers } from "./helpers.ts";
 import { resolveJobModels } from "./jobs.ts";
 import type { Mcp } from "./mcp.ts";
+import { oauthWebhook } from "./mcp-oauth.ts";
 import type { Memory } from "./memory.ts";
 import { agentSchema, openPostgres } from "./postgres.ts";
 import { checkModels, gbotModels, type ModelUse } from "./providers.ts";
@@ -212,6 +213,8 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 			bots.set(agent.telegram.botId, agent.name);
 			if (agent.telegram.webhook !== undefined) webhooks.push(agent.telegram.webhook);
 		}
+		const signIns = opened.flatMap((agent) => agent.mcp?.oauthCallback(agent.name, options.onLog) ?? []);
+		if (signIns.length > 0) webhooks.push(oauthWebhook(signIns, options.onLog));
 		api = await startApiServer({
 			agents: opened,
 			webhooks,
@@ -307,11 +310,21 @@ async function openAgent(
 	const delivery = new Delivery({ retryDelaysMs: options.retryDelaysMs, onLog });
 	const agentTelemetry = telemetry.forAgent(agent.name);
 	const env = configuredComputer(config, entry, agentTelemetry);
-	const mcp = await configuredMcp(config, entry, onLog, { computer: env, secrets });
 	const users =
 		entry.users === undefined
 			? undefined
 			: new UserConversations(new Users(entry.users, entry.roles), { now: options.now });
+	const mcp = await configuredMcp(config, entry, onLog, {
+		computer: env,
+		secrets,
+		// OAuth servers: each user's calls use their own tokens; a routine's use the owner's.
+		...(users === undefined
+			? {}
+			: {
+					userOf: async (id: unknown, read: unknown) => (await users.ownerOf(id as never, read as never))?.name,
+					owner: users.users.primary.name,
+				}),
+	});
 	const approvals = new Approvals({
 		agent,
 		...entry.approvals,

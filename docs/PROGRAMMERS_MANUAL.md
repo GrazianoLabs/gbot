@@ -274,6 +274,7 @@ export default defineConfig({
 | `email` | off | `{ from, owners, fromName?, apiKey?, inboundSecret?, notify?, requireAuth?, send? }`; see [Email](#email). `send` turns on the `send_email` tool: see [Emailing other people](#emailing-other-people). With `users`, leave out `owners` |
 | `telegram` | off | `{ owners, botToken?, webhookSecret?, webhookUrl?, notify?, groups?, botUsername? }`; see [Telegram](#telegram). With `users`, leave out `owners`; `groups` takes mentions in group chats, see [Users and roles](#users-and-roles) |
 | `computerPerUser` | `account` | With `users`: `account`, `vm` or `shared`, whose computer each user works on; see [Users and roles](#users-and-roles) |
+| `http.publicUrl` | none | Where the API is reached from outside, such as `https://gbot.example.com`; MCP servers with `oauth` send the browser back to `<publicUrl>/v1/oauth/callback` |
 | `users` | one owner | The people the agent serves, by name: `{ role?, email?, telegram?, token?, tools?, budget? }`, each in a conversation of their own; see [Users and roles](#users-and-roles) |
 | `approvals.approvers` | none | With `users`: users besides the owners who may decide a tool's requests, `{ <tool>: [names] }` |
 | `roles` | none | `{ owner?, member?, guest? }`, each `{ tools: { allow?, deny? } }`: changes to what a role may use; needs `users` |
@@ -1580,6 +1581,7 @@ export default defineConfig({
 | `runOn` | `"host"` | `"computer"`: run `command` on the agent's machine, as root, over SSH; see [On the agent's machine](#on-the-agents-machine) |
 | `install` | none | With `runOn: "computer"`: a shell command that installs the server there, run once and again only when it changes |
 | `secrets` | none | With `runOn: "computer"`: the agent's [secrets](#secrets) to give the server, as environment variables: `{ GITHUB_TOKEN: "github" }` |
+| `oauth` | none | `true`, or `{ clientId?, clientSecret?, scope? }`: each user signs in to the server in their browser, and their calls use their own tokens; see [OAuth sign-in](#oauth-sign-in). Needs `url` |
 | `tools` | all | Offer only these tools, by the server's names |
 | `approval` | `"writes"` | `"writes"`: calls to tools the server does not mark read-only (`readOnlyHint`) wait for the owner's approval, as in [Approvals](#approvals); `"all"`; `"none"` |
 | `timeoutMs` | 120000 | How long one call may take |
@@ -1595,9 +1597,43 @@ How it behaves:
   the agent's tools (and its prompt cache) stay the same; its calls fail until it is back. A server that never
   answered has no tools until the next start. A dropped connection is opened again on the next call.
 - **Tool changes** on a server take effect at the next start, so the tool list never changes mid-conversation.
-- **Auth** is a token in a header. `refreshingToken({ clientId, clientSecret?, refreshToken, tokenUrl? })` keeps an
-  OAuth access token fresh from a refresh token, for servers whose tokens expire. gbot does not run OAuth sign-in
-  flows itself yet.
+- **Auth** is a token in a header, or OAuth sign-in with `oauth` (below). `refreshingToken({ clientId, clientSecret?,
+  refreshToken, tokenUrl? })` keeps an OAuth access token fresh from a refresh token you got by hand, for one account
+  shared by everyone.
+
+#### OAuth sign-in
+
+Hosted MCP servers such as Linear's and Notion's want each person to sign in with OAuth 2.1. With `oauth: true`, gbot
+is the OAuth client:
+
+1. Reach the API from outside, through the tunnel, and set `http.publicUrl` to that address, such as
+   `https://gbot.example.com`. The browser comes back to `<publicUrl>/v1/oauth/callback` after a sign-in; that route
+   takes no bearer token, only a sign-in link's one-time state.
+2. Set `GBOT_SECRET_KEY` in gbot's environment to a key of at least 32 characters (`openssl rand -hex 32`). Each
+   agent's tokens are kept in `<storage>/oauth/<agent>.enc`, encrypted with AES-256-GCM under it; keep the key, since
+   without it every user signs in again.
+3. Add the server with `oauth: true`. gbot finds its authorization server from the server's own metadata and registers
+   itself there (dynamic client registration). For a server without registration, register a client by hand with
+   the redirect URL above and give `oauth: { clientId, clientSecret? }`.
+4. Start gbot. The owner has not signed in, so gbot logs `mcp: <server> needs the owner to sign in at <link>`. Open
+   it, sign in, and restart gbot: the owner's sign-in lists the server's tools, and the agent is offered them from the
+   next start, so its tools never change mid-conversation. `POST /v1/oauth/<server>/sign-in` returns a new link.
+
+Then each user's calls use their own tokens, refreshed as they expire; calls of no user, such as a routine's, use the
+owner's. A user who has not signed in gets no result but a link, which the agent hands them in its answer, on the
+channel they wrote on; once they have signed in, they ask again. A link works once, for 30 minutes, and signs in
+whoever opens it as the user it was made for, so it goes only to that user.
+
+| Route | Who | What |
+| --- | --- | --- |
+| `GET /v1/oauth` | An owner | `{ servers, signedIn: { <server>: [users] } }` |
+| `POST /v1/oauth/<server>/sign-in` | Any user, for themselves | `{ signedIn: true }`, or `{ signedIn: false, link }` to open |
+| `GET /v1/oauth/callback` | The browser, after a sign-in | Trades the code for tokens and shows a page saying who signed in |
+
+Not yet: the OAuth device flow, for servers that offer it instead of a redirect, and a route to sign a user out.
+
+Example: [mcp-oauth](../examples/mcp-oauth/src/main.ts) signs an owner and a member in to a local OAuth MCP server,
+playing the browser with `fetch()`.
 
 #### On the agent's machine
 
@@ -2954,7 +2990,9 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `Memory` | `new Memory({ skills?, logDays?, scratchpadDays?, timezone?, ownSkills?, approvals? })` | An agent's memory: `extension`, `attach(host)`, `core()`, `setProfile(text)`, `notes()`, `search(query, limit?)`, `listSkills()`; `gbot.memory` is the server's. See [Memory](#memory) |
 | `configuredMemory` | `(config, agentConfig, approvals?) => Memory \| undefined` | The memory a config gives an agent |
 | `Compaction` | `new Compaction({ outputs, at?, keepTurns?, model?, keepRecentTokens?, reserveTokens?, offloadBytes?, onLog? })` | An agent's context management: `extension` (the hooks and `output_read`), `settings(model, models)` (pi-durable's `compaction` settings), `attach(host)`, `compact(instructions?)`; `gbot.compaction` is the server's. See [Context and compaction](#context-and-compaction) |
-| `Mcp` | `await Mcp.open({ servers, cache, connectTimeoutMs?, onLog?, computer?, secret? })` | An agent's MCP servers: `extension` (their tools and the `mcp` section), `gated` (tools that need approval), `tools` (names by server), `close()`; `gbot.mcp` is the server's. See [MCP servers](#mcp-servers) |
+| `Mcp` | `await Mcp.open({ servers, cache, connectTimeoutMs?, onLog?, computer?, secret?, oauth?, userOf?, owner? })` | An agent's MCP servers: `extension` (their tools and the `mcp` section), `gated` (tools that need approval), `tools` (names by server), `oauthServers`, `signInLink(server, user)`, `signedIn()`, `oauthCallback(agent)`, `close()`; `gbot.mcp` is the server's. See [MCP servers](#mcp-servers) |
+| `OAuthStore` | `new OAuthStore({ callbackUrl, file, key?, clientName? })` | An agent's OAuth clients and tokens, encrypted with AES-256-GCM under `key` (default `GBOT_SECRET_KEY`) |
+| `UserOAuthProvider`, `signInLink`, `oauthWebhook`, `OAUTH_CALLBACK_PATH`, `SignInNeeded` | | One user's OAuth client for one server (the MCP SDK's `OAuthClientProvider`), a sign-in link, the callback route, its path, and the error a call of a user who has not signed in throws |
 | `configuredMcp` | `(config, agentConfig, onLog?) => Promise<Mcp \| undefined>` | The MCP servers a config gives an agent, connected |
 | `refreshingToken` | `({ clientId, clientSecret?, refreshToken, tokenUrl?, marginMs? }) => () => Promise<string>` | `Bearer <token>`, renewed before it expires; a header value |
 | `exportRollouts` | `(conversation, { agent, since?, until?, dropEmailBodies? }, context?) => Promise<{ rollouts, skipped }>` | The rollouts of a conversation, such as `gbot.host.root`; see [Exporting rollouts](#exporting-rollouts) |
