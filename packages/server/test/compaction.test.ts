@@ -163,6 +163,8 @@ describe("compaction", () => {
 					storage: dir,
 					http: { listen: "127.0.0.1:0", token: API_TOKEN },
 					router: { batchMs: 0 },
+					// The thresholds below are tuned to this prompt; the helper tool's description would move them.
+					helpers: false,
 					compaction: {
 						at: 0.5,
 						keepTurns: 3,

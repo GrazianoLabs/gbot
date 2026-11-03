@@ -7,6 +7,7 @@ import { localComputer } from "@gbot/computer";
 import type { AgentDefinition } from "@gbot/sdk";
 import { Compaction, type CompactionSettings } from "./compaction.ts";
 import type { EmailSettings } from "./email.ts";
+import type { HelperSettings } from "./helpers.ts";
 import { Mcp, type McpServerSettings } from "./mcp.ts";
 import { Memory, type MemoryOptions, type MemorySettings } from "./memory.ts";
 import type { ReviewSettings } from "./review.ts";
@@ -72,6 +73,11 @@ export interface AgentConfig {
 	 * `command`. Tools a server does not mark read-only need the owner's approval unless `approval: "none"`.
 	 */
 	readonly mcp?: Readonly<Record<string, McpServerSettings>>;
+	/**
+	 * Helpers, sub-agents the agent starts with its `helper` tool: named profiles (plus the built-in `general` on Claude
+	 * Haiku 5.5), how many work at once, and each message's token budget. On unless `false`.
+	 */
+	readonly helpers?: HelperSettings | false;
 	/**
 	 * Secrets the agent uses by placeholder (`$GBOT_SECRET_<NAME>`) without seeing them, by name: the environment
 	 * variable that holds each, and the tools that may use it (default `bash`). Known values are redacted from every
@@ -202,6 +208,7 @@ export function agentConfigs(config: GbotConfig): readonly AgentConfig[] {
 		review,
 		budget,
 		secrets,
+		helpers,
 	} = config;
 	return [
 		{
@@ -219,6 +226,7 @@ export function agentConfigs(config: GbotConfig): readonly AgentConfig[] {
 			review,
 			budget,
 			secrets,
+			helpers,
 		},
 	];
 }
@@ -326,6 +334,7 @@ function validate(config: GbotConfig, where: string): void {
 				"secrets",
 				"review",
 				"budget",
+				"helpers",
 			] as const
 		).filter((field) => config[field] !== undefined);
 		if (single.length > 0) {

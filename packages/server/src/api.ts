@@ -8,8 +8,9 @@ import { type WebSocket, WebSocketServer } from "ws";
 import type { AgentHost } from "./agent-host.ts";
 import type { ApprovalRequest, Approvals } from "./approvals.ts";
 import type { Compaction } from "./compaction.ts";
+import type { Helpers } from "./helpers.ts";
 import type { Memory } from "./memory.ts";
-import { exportRollouts, rolloutLines } from "./rollouts.ts";
+import { exportAgentRollouts, rolloutLines } from "./rollouts.ts";
 import type { Router, RouterEvent } from "./router.ts";
 import type { RoutineSpec, Routines } from "./routines.ts";
 import type { SendEmail } from "./send-email.ts";
@@ -31,6 +32,8 @@ export interface ApiAgent {
 	readonly memory?: Memory;
 	/** Serves `POST /compact` when given. */
 	readonly compaction?: Compaction;
+	/** Serves its `/helpers` when given. */
+	readonly helpers?: Helpers;
 	/** Serves its `/usage` when given. */
 	readonly usage?: Usage;
 }
@@ -169,7 +172,7 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		}
 		const routed = route(url.pathname);
 		if ("error" in routed) return json(response, 404, { error: routed.error });
-		const { host, router, routines, approvals, sendEmail, memory, compaction, usage } = routed.agent;
+		const { host, router, routines, approvals, sendEmail, memory, compaction, helpers, usage } = routed.agent;
 		const path = routed.path;
 
 		if (request.method === "POST" && path === "/v1/messages") {
@@ -254,6 +257,18 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			}
 		}
 
+		if (helpers !== undefined && request.method === "GET" && path === "/v1/helpers") {
+			return json(response, 200, { helpers: await helpers.list() });
+		}
+		if (helpers !== undefined && request.method === "GET" && path.startsWith("/v1/helpers/")) {
+			const name = decodeURIComponent(path.slice("/v1/helpers/".length));
+			const info = (await helpers.list()).find((helper) => helper.name === name);
+			const conversation = info === undefined ? undefined : await helpers.conversation(name);
+			if (info === undefined || conversation === undefined)
+				return json(response, 404, { error: `no helper ${name}` });
+			return json(response, 200, { ...info, items: await conversationTranscript(conversation) });
+		}
+
 		if (sendEmail !== undefined && request.method === "GET" && path === "/v1/sent") {
 			return json(response, 200, { sent: await sendEmail.list() });
 		}
@@ -325,7 +340,7 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			if (since === null || until === null) {
 				return json(response, 400, { error: "`since` and `until` must be dates or ISO times" });
 			}
-			const result = await exportRollouts(host.root, {
+			const result = await exportAgentRollouts(host.harness, host.root, {
 				agent: host.agent.name,
 				since,
 				until,
@@ -431,7 +446,14 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 
 /** The agent's active transcript, as text: inputs, answers, and `send_to_user` messages. */
 export async function transcript(host: AgentHost): Promise<TranscriptItem[]> {
-	const view = await host.root.viewState(BACKGROUND_CONTEXT);
+	return await conversationTranscript(host.root);
+}
+
+/** The transcript of any conversation of the agent, such as a helper's. */
+export async function conversationTranscript(conversation: {
+	viewState: AgentHost["root"]["viewState"];
+}): Promise<TranscriptItem[]> {
+	const view = await conversation.viewState(BACKGROUND_CONTEXT);
 	try {
 		return view.value.entries.flatMap(transcriptItems);
 	} finally {

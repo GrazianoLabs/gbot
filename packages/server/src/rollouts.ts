@@ -3,7 +3,8 @@
 // agent did until the next input. See "Exporting rollouts" in docs/PROGRAMMERS_MANUAL.md.
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
-import type { Conversation, EntryRecord } from "@earendil-works/pi-durable";
+import type { Conversation, EntryRecord, Harness } from "@earendil-works/pi-durable";
+import { HelpersDoc } from "./helpers.ts";
 
 export const ROLLOUT_SCHEMA = "gbot-rollout/1";
 
@@ -50,8 +51,15 @@ export interface Rollout {
 		readonly conversation_id: string;
 		readonly turn_index: number;
 		readonly input_entry_id: number;
-		/** `message` (a channel's input, see `channels`) or `routine`. */
-		readonly trigger: "message" | "routine";
+		/** `message` (a channel's input, see `channels`), `routine`, or `helper` (a message from the agent to a helper). */
+		readonly trigger: "message" | "routine" | "helper";
+		/** A helper's turn: the helper, and the agent's turn that sent the message, when it is in the export. */
+		readonly helper?: {
+			readonly name: string;
+			readonly profile: string;
+			readonly parent_conversation_id: string;
+			readonly parent_turn_index: number | null;
+		};
 		readonly channels: string[];
 		readonly routine?: string;
 		readonly started_at: string;
@@ -89,6 +97,49 @@ const PAGE = 500;
 const REMOVED = "[email body removed]";
 
 /** Build rollouts from a conversation's full history, oldest first. */
+/**
+ * The rollouts of the agent's main conversation, then those of each of its helpers, as their own records: `agent_ref`
+ * names `<agent>/<helper>`, and `gbot.helper` links each to the agent's turn that sent it the message.
+ */
+export async function exportAgentRollouts(
+	harness: Harness,
+	root: Conversation,
+	options: RolloutOptions,
+	context: Context = BACKGROUND_CONTEXT,
+): Promise<RolloutExport> {
+	const main = await exportRollouts(root, options, context);
+	const rollouts = [...main.rollouts];
+	let skipped = main.skipped;
+	const state = await harness.snapshot(HelpersDoc, root.id, context);
+	for (const [name, helper] of Object.entries(state?.helpers ?? {})) {
+		const conversation = await harness.conversation(helper.conversationId, context);
+		if (conversation === undefined) continue;
+		const result = await exportRollouts(conversation, { ...options, agent: `${options.agent}/${name}` }, context);
+		skipped += result.skipped;
+		for (const rollout of result.rollouts) {
+			const sentAt = helper.sent[rollout.gbot.turn_index];
+			const parent =
+				sentAt === undefined
+					? undefined
+					: main.rollouts.find((turn) => turn.gbot.started_at <= sentAt && sentAt <= turn.gbot.ended_at);
+			rollouts.push({
+				...rollout,
+				gbot: {
+					...rollout.gbot,
+					trigger: "helper",
+					helper: {
+						name,
+						profile: helper.profile,
+						parent_conversation_id: String(root.id),
+						parent_turn_index: parent?.gbot.turn_index ?? null,
+					},
+				},
+			});
+		}
+	}
+	return { rollouts, skipped };
+}
+
 export async function exportRollouts(
 	conversation: Conversation,
 	options: RolloutOptions,

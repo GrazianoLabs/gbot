@@ -366,6 +366,21 @@ describe("examples", () => {
 		expect(out).toContain("redacted export keeps the subject: true");
 	});
 
+	it("helpers-agent delegates to helpers in the background and in the foreground", async () => {
+		const out = await example("helpers-agent");
+		expect(out).toContain("helper cities started (researcher)");
+		expect(out).toContain("helper rivers started (general)");
+		expect(out).toContain("agent: Two helpers are on it.");
+		expect(out).toContain("helper cities reports: [helper cities finished] Rome.");
+		expect(out).toContain("helper rivers reports: [helper rivers finished] The Po.");
+		expect(out).toContain("agent to the user: Rome.");
+		expect(out).toContain("agent to the user: The Po.");
+		expect(out).toContain("agent: 42.");
+		expect(out).toContain("helpers: cities (researcher, idle), rivers (general, idle), math (general, idle)");
+		expect(out).toContain("rollout lead/cities: started by the agent's turn 0");
+		expect(out).toContain("rollout lead/math: started by the agent's turn 3");
+	});
+
 	it("secrets-agent uses a token by placeholder and never shows it", async () => {
 		const out = await example("secrets-agent");
 		expect(out).toContain('secrets: [{"name":"api","placeholder":"$GBOT_SECRET_API","tools":["bash","api_get"]}]');
