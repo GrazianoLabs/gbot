@@ -732,7 +732,9 @@ Each line has the fields NeMo Gym reads, in OpenAI Responses API shape, plus gbo
 - `reward` is `null`: rewards, from the owner's feedback or from graders, come with the evaluation work.
 - `gbot.signals` counts tool calls and tool errors, and flags a turn that ended without an answer or with an error.
 - `--no-email-bodies` (or `?email_bodies=drop`) replaces the bodies of emails the agent received, and of emails it
-  sent with `send_email`, with `[email body removed]`; subjects stay.
+  sent with `send_email`, with `[email body removed]`; subjects stay. It removes the emails themselves, not what the
+  agent wrote about them: a number from an email that the agent repeats in its answer, a log line or a note stays in
+  the export. Check rollouts before they leave the host.
 - Images become `[image]`. Turns where no request was made (the input was withdrawn) are left out and counted.
 
 Rollouts hold whatever the owner and the agent said. Keep them on the host unless you have checked them.

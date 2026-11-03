@@ -2,14 +2,14 @@
 // error with output_read, and answers. Then the owner tells it about the servers, one long message at a time, until
 // the context passes the compaction threshold: older turns are summarized and the latest stay word for word, while
 // the full history stays in storage. The model is scripted unless ANTHROPIC_API_KEY is set; live, the threshold is set
-// low (6% of Haiku's window) so a short run reaches it.
+// to about 8000 tokens of the model's window so a short run reaches it.
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { resolveConfig, startGbot } from "@gbot/server";
+import { anthropicModels, resolveConfig, startGbot } from "@gbot/server";
 import agent from "./agent.ts";
 
 const live = Boolean(process.env.ANTHROPIC_API_KEY);
@@ -65,6 +65,8 @@ function scripted() {
 
 const storage = await mkdtemp(join(tmpdir(), "gbot-context-"));
 const model = process.env.GBOT_MODEL ?? "claude-haiku-5-5";
+// Live: start compacting at about 8000 tokens, whatever the window, so the run stays short and cheap.
+const window = live ? (anthropicModels().getModel("anthropic", model)?.contextWindow ?? 200_000) : 8000;
 const gbot = await startGbot(
 	resolveConfig(
 		{
@@ -75,7 +77,7 @@ const gbot = await startGbot(
 			router: { batchMs: 0 },
 			memory: false,
 			compaction: live
-				? { at: 0.06, keepTurns: 4, keepRecentTokens: 3000 }
+				? { at: Math.min(0.5, 8000 / window), keepTurns: 4, keepRecentTokens: 2000 }
 				: {
 						at: 0.5,
 						keepTurns: 4,
