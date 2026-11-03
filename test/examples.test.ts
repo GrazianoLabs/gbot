@@ -494,7 +494,8 @@ describe("examples", () => {
 		const out = await example("eval-basics");
 		expect(out).toContain("| pass@2 | 100% |");
 		expect(out).toContain("| pass^2 | 75% |");
-		expect(out).toContain("**basket-json** (sample 1, fail): basket total is 9.80: total 17.6");
+		// Which of the two samples gets the wrong total depends on the order they run in.
+		expect(out).toMatch(/\*\*basket-json\*\* \(sample [01], fail\): basket total is 9\.80: total 17\.6/);
 		expect(out).toContain("| receipt-file | 2/2 | 1.000 | 0 |");
 		expect(out).toMatch(/rollouts\.jsonl: 8 lines; the first is \S+ with reward [01]/);
 		expect(out).toContain("gym: 4 lines, read back as price-of-bread, basket-json, receipt-file, small-talk");
