@@ -95,6 +95,17 @@ export {
 	toolCallsOf,
 } from "./eval.ts";
 export {
+	applyVariant,
+	type Comparison,
+	compareSummaries,
+	loadSummary,
+	type MatrixRun,
+	matrixReport,
+	resolveVariant,
+	runVariants,
+	type Variant,
+} from "./eval-compare.ts";
+export {
 	type EvalMachine,
 	type EvalMachineOptions,
 	execIn,

@@ -546,6 +546,30 @@ describe("examples", () => {
 		expect(out).toContain("quotes the order 1.00");
 	});
 
+	it("eval-compare gates on a baseline and runs variants side by side", async () => {
+		const out = await example("eval-compare");
+		expect(out).toContain("gate: pass");
+		expect(out).toContain("| weekend-plan | 2/2 (1.000) | 0/2 (0.000) |");
+		expect(out).toContain("terse against the baseline: FAIL: mean reward fell from 1.000 to 0.667 (more than 0.05)");
+	});
+
+	it("gbot eval run --baseline passes on no drop, and eval compare prints the changes", async () => {
+		const outDir = await mkdtemp(join(tmpdir(), "gbot-eval-gate-"));
+		try {
+			const out = await cli(
+				"eval-compare",
+				["eval", "run", "src/suite.ts", "--faux", "--baseline", "baseline.json", "--out", outDir],
+				"",
+			);
+			expect(out).toContain("No regression.");
+			const dir = /results: (\S+)/.exec(out)?.[1] as string;
+			const compared = await cli("eval-compare", ["eval", "compare", "baseline.json", dir], "");
+			expect(compared).toContain("| capital | 2/2 (1.000) | 2/2 (1.000) | +0.000 |");
+		} finally {
+			await rm(outDir, { recursive: true, force: true });
+		}
+	});
+
 	it("durable-reminder fires after a server restart", async () => {
 		const out = await example("durable-reminder");
 		expect(out.indexOf("scheduled; server 1 stopped")).toBeLessThan(out.indexOf("reminder: stand up and stretch"));

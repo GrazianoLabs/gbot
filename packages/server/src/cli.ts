@@ -6,6 +6,7 @@
 //   node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--since <date>] [--until <date>] [--no-email-bodies] [--out <file>]
 //   node packages/server/src/cli.ts eval run <suite-module> [--k <n>] [--model <id>] [--concurrency <n>] [--only <ids>] [--out <dir>] [--keep] [--faux]
 //   node packages/server/src/cli.ts eval report <run-dir>
+//   node packages/server/src/cli.ts eval compare <baseline> <run> [--max-drop <share>]
 //   node packages/server/src/cli.ts eval gym <suite-module> [--out <file>]
 //
 // `serve` runs the gbot server for a config file (default ./gbot.config.ts): its agents, their routers and channels,
@@ -54,7 +55,8 @@ import {
 } from "./config.ts";
 import { Delivery } from "./delivery.ts";
 import { address } from "./email.ts";
-import { gymLines, runSuite, type Suite } from "./eval.ts";
+import { gymLines, runSuite, type Suite, type SuiteSummary } from "./eval.ts";
+import { compareSummaries, loadSummary, runVariants } from "./eval-compare.ts";
 import { Helpers } from "./helpers.ts";
 import { Reviewer } from "./review.ts";
 import { exportAgentRollouts, rolloutLines } from "./rollouts.ts";
@@ -69,8 +71,10 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
        gbot chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]
        gbot view [--listen <host:port>] [--vnc <host:port>] [--control]
        gbot export [--config <file>] [--agent <name>] [--since <date>] [--until <date>] [--no-email-bodies] [--out <file>]
-       gbot eval run <suite-module> [--k <n>] [--model <id>] [--concurrency <n>] [--only <ids>] [--out <dir>] [--keep] [--faux]
+       gbot eval run <suite-module> [--k <n>] [--model <id>] [--variants <names>] [--concurrency <n>] [--only <ids>]
+                     [--out <dir>] [--keep] [--faux] [--baseline <file>] [--save-baseline <file>] [--max-drop <share>]
        gbot eval report <run-dir>
+       gbot eval compare <baseline> <run> [--max-drop <share>]
        gbot eval gym <suite-module> [--out <file>]
 
   serve                run the gbot server for the config file until Ctrl-C: its agents and the HTTP and WebSocket API
@@ -99,11 +103,17 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
                        rollouts.jsonl, summary.json and report.md to a new directory under --out (default .eval)
   --k <n>              samples per case (default: the suite's, else 1)
   --model <id>         run on this Claude model instead of the agent's, such as claude-sonnet-5-5
+  --variants <names>   run once per comma-separated variant, side by side: the suite's \`variants\`, or models such
+                       as claude-sonnet-5-5 or <provider>/<model>; writes matrix.md
+  --baseline <file>    compare with a saved summary (a summary.json or a run directory) and exit 1 on a drop
+  --save-baseline <f>  write this run's summary.json to <f>, to commit as the baseline
+  --max-drop <share>   the largest drop in mean reward or pass rate that still passes (default 0.05)
   --concurrency <n>    samples at once (default: the suite's, else 4)
   --only <ids>         only these comma-separated case IDs or tags
   --keep               keep each sample's storage and working directory
   --faux               the suite module's \`fauxModels()\` if it exports one, else the offline echo model
   eval report <dir>    print a run's report
+  eval compare         compare a run (directory or summary.json) with a baseline; exit 1 on a drop
   eval gym             write the suite's cases as NeMo Gym input JSONL (stdout unless --out)
 
   -h, --help           show this text`;
@@ -127,6 +137,8 @@ async function main(argv: string[]): Promise<number> {
 		if (command === "serve" && positionals.length === 1) return await serve(values);
 		if (command === "chat" && positionals.length <= 2) return await chat(modulePath, values);
 		if (command === "export" && positionals.length === 1) return await exportCommand(values);
+		if (command === "eval" && positionals[1] === "compare" && positionals.length === 4)
+			return await compareCommand(positionals[2] as string, positionals[3] as string, values);
 		if (command === "eval" && positionals.length === 3)
 			return await evalCommand(positionals[1], positionals[2], values);
 	} catch (error) {
@@ -440,6 +452,10 @@ function parseCli(argv: string[]) {
 			concurrency: { type: "string" },
 			only: { type: "string" },
 			keep: { type: "boolean", default: false },
+			variants: { type: "string" },
+			baseline: { type: "string" },
+			"save-baseline": { type: "string" },
+			"max-drop": { type: "string" },
 			help: { type: "boolean", short: "h", default: false },
 		},
 	});
@@ -547,7 +563,8 @@ async function evalCommand(sub: string | undefined, target: string | undefined, 
 			...(values.model === undefined ? {} : { model: { provider: "anthropic", modelId: values.model } }),
 		};
 	}
-	const run = await runSuite(suite, {
+	const maxDrop = share(values["max-drop"]);
+	const common = {
 		models: chosen.models,
 		...(chosen.model === undefined ? {} : { model: chosen.model }),
 		k: count(values.k, "--k"),
@@ -555,16 +572,52 @@ async function evalCommand(sub: string | undefined, target: string | undefined, 
 		...(values.only === undefined ? {} : { only: values.only.split(",").map((id) => id.trim()) }),
 		outDir: values.out ?? ".eval",
 		keep: values.keep,
-		onResult: (result) => {
+		onResult: (result: { status: string; case: string; sample: number; reward: number | null; error?: string }) => {
 			const reward = result.reward === null ? "" : ` reward ${result.reward.toFixed(2)}`;
 			console.error(
 				`${result.status.padEnd(5)} ${result.case} #${result.sample}${reward}${result.error ? ` (${result.error})` : ""}`,
 			);
 		},
-	});
+	};
+	if (values.variants !== undefined) {
+		if (values.baseline !== undefined || values["save-baseline"] !== undefined) {
+			throw new Error("--baseline and --save-baseline take one run, not --variants");
+		}
+		const names = values.variants.split(",").map((name) => name.trim());
+		const matrix = await runVariants(suite, names, common);
+		console.log(matrix.report.trimEnd());
+		console.log(`\nresults: ${matrix.dir}`);
+		return 0;
+	}
+	const run = await runSuite(suite, common);
+	const summary: SuiteSummary = run.summary;
 	console.log((await readFile(join(run.dir as string, "report.md"), "utf8")).trimEnd());
 	console.log(`\nresults: ${run.dir}`);
+	if (values["save-baseline"] !== undefined) {
+		await writeFile(values["save-baseline"], `${JSON.stringify(summary, null, "\t")}\n`);
+		console.log(`baseline saved: ${values["save-baseline"]}`);
+	}
+	if (values.baseline !== undefined) {
+		const comparison = compareSummaries(await loadSummary(values.baseline), summary, { maxDrop });
+		console.log(`\n${comparison.report.trimEnd()}`);
+		return comparison.ok ? 0 : 1;
+	}
 	return 0;
+}
+
+async function compareCommand(baseline: string, current: string, values: Values): Promise<number> {
+	const comparison = compareSummaries(await loadSummary(baseline), await loadSummary(current), {
+		maxDrop: share(values["max-drop"]),
+	});
+	console.log(comparison.report.trimEnd());
+	return comparison.ok ? 0 : 1;
+}
+
+function share(value: string | undefined): number | undefined {
+	if (value === undefined) return undefined;
+	const n = Number(value);
+	if (!(n >= 0 && n <= 1)) throw new Error(`--max-drop wants a share from 0 to 1, such as 0.05, not ${value}`);
+	return n;
 }
 
 async function loadAgent(modulePath: string): Promise<AgentDefinition> {

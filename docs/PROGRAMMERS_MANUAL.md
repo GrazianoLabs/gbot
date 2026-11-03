@@ -2283,6 +2283,7 @@ gbot eval run src/suite.ts                       # Claude, with ANTHROPIC_API_KE
 gbot eval run src/suite.ts --model claude-sonnet-5-5 --k 3 --only prices
 gbot eval run src/suite.ts --faux                # the module's fauxModels(), else the echo model
 gbot eval report .eval/shop-assistant-2026-11-03T19-39-47-188Z
+gbot eval compare baseline.json .eval/shop-assistant-2026-11-03T19-39-47-188Z   # see Baselines and variants
 gbot eval gym src/suite.ts --out shop.jsonl      # the cases as NeMo Gym input JSONL
 ```
 
@@ -2459,6 +2460,28 @@ never reads as a worse agent.
 | `summary.json` | Mean reward, pass rate, pass@k (a case passed at least once in k), pass^k (all k passed), errors, cost, judges' cost (`graderCostUsd`), tokens, cache hit rate, tool calls and errors, compactions, mean time, and a row per case |
 | `report.md` | The summary and per-case table, and why each failed or errored sample did |
 
+**Baselines and variants.** Gate a suite on a saved run, and compare versions of the agent side by side:
+
+```bash
+gbot eval run src/suite.ts --save-baseline baseline.json   # once; commit it next to the suite
+gbot eval run src/suite.ts --baseline baseline.json        # exit 1 when it got worse (--max-drop 0.05)
+gbot eval compare baseline.json .eval/travel-2026-11-03T20-28-39-586Z
+gbot eval run src/suite.ts --variants default,terse,claude-sonnet-5-5
+```
+
+- A baseline is a run's `summary.json`. `compareSummaries(baseline, summary, { maxDrop })` (and `gbot eval compare`,
+  which takes a summary file or a run directory) fails when the mean reward or the pass rate fell by more than
+  `maxDrop` (an absolute share, default 0.05) or samples errored that did not before. It prints each metric and case
+  with its change, and marks a case whose mean reward fell by more than `maxDrop` with ▼; only the totals gate.
+- A faux suite is deterministic, so its gate is exact: run it in CI with `--faux --baseline`. A live suite varies from
+  run to run; give it a larger `--max-drop` or more samples (`--k`).
+- `suite.variants` names changes to the agent: any of `model`, `instructions`, `tools` and `extensions`, such as
+  `{ terse: { instructions: "..." } }`; `{}` is the agent as it is. `runVariants(suite, names, options)` (and
+  `--variants`) runs the suite once per variant and reports them side by side in `matrix.md`, with a run directory
+  per variant. A name that is not a variant is a model: `claude-sonnet-5-5` (Anthropic) or `<provider>/<model>`, so a
+  comparison may use another provider. `runSuite(suite, { variant: { name, ...changes } })` runs one; the summary
+  names it in `variant`.
+
 **NeMo Gym.** `gymLines(suite)` (or `gbot eval gym`) writes a line per case with `responses_create_params.input` (the
 case's messages as user messages), `expected_answer` from the case's `expected`, `gbot_suite` and `gbot_case`.
 `casesFromGym({ path })` reads Gym input JSONL back into cases: the user messages become the inputs, developer and
@@ -2545,14 +2568,17 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `refreshingToken` | `({ clientId, clientSecret?, refreshToken, tokenUrl?, marginMs? }) => () => Promise<string>` | `Bearer <token>`, renewed before it expires; a header value |
 | `exportRollouts` | `(conversation, { agent, since?, until?, dropEmailBodies? }, context?) => Promise<{ rollouts, skipped }>` | The rollouts of a conversation, such as `gbot.host.root`; see [Exporting rollouts](#exporting-rollouts) |
 | `rolloutLines`, `ROLLOUT_SCHEMA`, `redactEmail` | | JSONL text; `gbot-rollout/1`; the email redaction |
-| `defineSuite` | `(suite: Suite) => Suite` | `{ name, agent, cases, graders?, k?, concurrency?, extensions?, computer?, machine?, world? }`, checked; see [Evaluating agents](#evaluating-agents) |
+| `defineSuite` | `(suite: Suite) => Suite` | `{ name, agent, cases, graders?, k?, concurrency?, extensions?, computer?, machine?, world?, variants? }`, checked; see [Evaluating agents](#evaluating-agents) |
 | `EvalCase` | `{ id, input?, steps?, user?, graders?, setup?, tags?, expected?, timeoutMs? }` | `input` is a message or several, `steps` messages and `{ wait }`/`{ until }`, `user` a `SimulatedUser`; `setup({ workdir, env, exec, case, sample })` runs first |
 | `World`, `SimulatedUser`, `Step`, `WorldRecord`, `ApprovalPolicy` | | A suite's simulated world, its user, a case's steps, what `run.world` holds, how approvals are answered |
 | `openWorld` | `({ agent, world, models, dir, env }) => Promise<OpenWorld>` | One sample's world, as the runner opens it: `ask`, `advance`, `simulate`, `record`, `close`, and the `gbot` it hosts |
 | `userHeard`, `emailSent`, `approvalAsked`, `routineScheduled` | `(..., { name?, weight?, required?, passAt?, ... }) => Grader` | Graders of the world |
 | `judge`, `gymVerify`, `Criterion`, `DEFAULT_JUDGE_MODEL` | `(rubric, options?) => Grader`; `(url, options?) => Grader` | An LLM judge on a rubric (Claude Sonnet 5.5 by default) and a NeMo Gym `/verify` grader |
 | `caseInputs`, `duration`, `DEFAULT_USER_MODEL` | | A case's messages, `"90m"` in ms, Claude Haiku 5.5 |
-| `runSuite` | `(suite, { models, model?, k?, concurrency?, only?, outDir?, keep?, onResult? }) => Promise<SuiteRun>` | `{ summary, results, dir? }`; what `gbot eval run` does |
+| `runSuite` | `(suite, { models, model?, variant?, k?, concurrency?, only?, outDir?, keep?, onResult? }) => Promise<SuiteRun>` | `{ summary, results, dir? }`; what `gbot eval run` does |
+| `runVariants` | `(suite, names, options) => Promise<MatrixRun>` | A run per variant and `report` side by side (`matrix.md`); see [Evaluating agents](#evaluating-agents) |
+| `compareSummaries`, `loadSummary` | `(baseline, summary, { maxDrop? }) => Comparison`; `(path) => Promise<SuiteSummary>` | `{ ok, drops, report }`, the gate; a summary from a file or run directory |
+| `Variant`, `resolveVariant`, `applyVariant`, `matrixReport` | | A variant's changes, one by name (or a model), the agent with them, the side-by-side report |
 | `answerEquals`, `answerIncludes`, `answerMatches`, `answerJson`, `toolCalled`, `toolNotCalled`, `toolOrder`, `noToolErrors`, `answered`, `budget`, `command`, `grader` | `(..., { name?, weight?, required?, passAt? }) => Grader` | The graders; see [Evaluating agents](#evaluating-agents) |
 | `firecrackerMachine`, `testMachine` | `(options & { setup? }) => EvalMachine` | Clean machines for a suite's `machine`; an `EvalMachine` is `{ name, slots?(), prepare(dir), copy(dir) }` |
 | `computerCheck` | `(command, { exitCode?, output?, ... }) => Grader` | A check of the sample's computer after the run |
@@ -2634,4 +2660,4 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 | Feature | Milestone |
 | --- | --- |
 | MCP servers inside the microVM, OAuth sign-in for MCP servers | Later |
-| Stub MCP servers in a simulated world, regression gates, feedback rewards, NeMo Gym endpoint | 7 |
+| Stub MCP servers in a simulated world, feedback rewards, NeMo Gym endpoint | 7 |

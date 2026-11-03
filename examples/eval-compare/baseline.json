@@ -1,0 +1,47 @@
+{
+	"schema": "gbot-eval/1",
+	"suite": "travel",
+	"model": "faux/faux-1",
+	"k": 2,
+	"startedAt": "2026-11-03T20:28:39.586Z",
+	"endedAt": "2026-11-03T20:28:39.742Z",
+	"cases": 3,
+	"samples": 6,
+	"errors": 0,
+	"meanReward": 1,
+	"passRate": 1,
+	"passAtK": 1,
+	"passHatK": 1,
+	"costUsd": 0,
+	"graderCostUsd": 0,
+	"inputTokens": 600,
+	"outputTokens": 78,
+	"cacheHitRate": 0,
+	"toolCalls": 0,
+	"toolErrors": 0,
+	"compactions": 0,
+	"meanDurationMs": 57.5,
+	"perCase": [
+		{
+			"case": "capital",
+			"samples": 2,
+			"passed": 2,
+			"errors": 0,
+			"meanReward": 1
+		},
+		{
+			"case": "distance",
+			"samples": 2,
+			"passed": 2,
+			"errors": 0,
+			"meanReward": 1
+		},
+		{
+			"case": "weekend-plan",
+			"samples": 2,
+			"passed": 2,
+			"errors": 0,
+			"meanReward": 1
+		}
+	]
+}

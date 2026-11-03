@@ -12,6 +12,7 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import type { MicrovmComputer } from "@gbot/computer";
 import type { AgentDefinition } from "@gbot/sdk";
 import { AgentHost } from "./agent-host.ts";
+import type { Variant } from "./eval-compare.ts";
 import { type EvalMachine, execIn } from "./eval-machines.ts";
 import {
 	type OpenWorld,
@@ -95,6 +96,11 @@ export interface Suite {
 	 * `world.config`, a clock the steps move, fakes for SendGrid and Telegram, and a policy that answers approvals.
 	 */
 	readonly world?: World;
+	/**
+	 * Named changes to the agent (model, instructions, tools, extensions) to compare in one go with `runVariants()`
+	 * or `gbot eval run --variants a,b`.
+	 */
+	readonly variants?: Readonly<Record<string, Variant>>;
 }
 
 /** A case's messages from its owner: `input`, or the message steps. */
@@ -228,6 +234,8 @@ export interface SuiteSummary {
 	readonly schema: typeof EVAL_RESULT_SCHEMA;
 	readonly suite: string;
 	readonly model: string;
+	/** The variant's name, when the run had one. */
+	readonly variant?: string;
 	readonly k: number;
 	readonly startedAt: string;
 	readonly endedAt: string;
@@ -268,6 +276,8 @@ export interface RunSuiteOptions {
 	readonly models: Models;
 	/** Replaces the agent's model, for example to run the suite on Sonnet 5.5. */
 	readonly model?: ModelRef;
+	/** Changes to the agent for this run, named in the summary; applied after `model`. */
+	readonly variant?: Variant & { readonly name: string };
 	readonly k?: number;
 	readonly concurrency?: number;
 	/** Only cases with one of these IDs or tags. */
@@ -286,7 +296,12 @@ const DEFAULT_TIMEOUT_MS = 10 * 60_000;
 export async function runSuite(suite: Suite, options: RunSuiteOptions): Promise<SuiteRun> {
 	const k = options.k ?? suite.k ?? 1;
 	let concurrency = Math.max(1, options.concurrency ?? suite.concurrency ?? 4);
-	const agent = options.model === undefined ? suite.agent : Object.freeze({ ...suite.agent, model: options.model });
+	const { name: variantName, ...variant } = options.variant ?? { name: undefined };
+	const agent = Object.freeze({
+		...suite.agent,
+		...(options.model === undefined ? {} : { model: options.model }),
+		...variant,
+	});
 	const cases = suite.cases.filter(
 		(item) =>
 			options.only === undefined ||
@@ -333,7 +348,10 @@ export async function runSuite(suite: Suite, options: RunSuiteOptions): Promise<
 	} finally {
 		if (options.keep !== true) await rm(scratch, { recursive: true, force: true });
 	}
-	const summary = summarize(suite.name, `${agent.model.provider}/${agent.model.modelId}`, k, startedAt, results);
+	const summary = {
+		...summarize(suite.name, `${agent.model.provider}/${agent.model.modelId}`, k, startedAt, results),
+		...(variantName === undefined ? {} : { variant: variantName }),
+	};
 	if (options.outDir === undefined) return { summary, results };
 	const stamp = startedAt.toISOString().replace(/[:.]/g, "-");
 	const dir = resolve(options.outDir, `${safe(suite.name)}-${stamp}`);
@@ -658,7 +676,7 @@ export function report(summary: SuiteSummary, results: readonly SampleResult[]):
 	const lines = [
 		`# ${summary.suite}`,
 		"",
-		`${summary.model}, ${summary.cases} cases × k=${summary.k}, ${summary.startedAt}`,
+		`${summary.model}${summary.variant === undefined ? "" : ` (variant ${summary.variant})`}, ${summary.cases} cases × k=${summary.k}, ${summary.startedAt}`,
 		"",
 		"| Metric | Value |",
 		"| --- | --- |",
