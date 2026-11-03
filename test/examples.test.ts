@@ -65,6 +65,18 @@ describe("examples", () => {
 		expect(out).toContain("2 + 3 = 5");
 	});
 
+	it("providers-agent runs on an OpenAI-compatible server and refuses an unknown model", async () => {
+		const out = await example("providers-agent", {
+			OPENAI_API_KEY: "",
+			GEMINI_API_KEY: "",
+			GBOT_COMPAT_URL: undefined,
+		});
+		expect(out).toContain("local (local/qwen3-14b): 2 + 3 = 5");
+		expect(out).toContain("server got /v1/chat/completions model=qwen3-14b");
+		expect(out).toContain("local usage today: 2 requests, 240 input tokens");
+		expect(out).toContain("refused: agent typo: openai has no model gpt-9-mega; try ");
+	});
+
 	it("the CLI prints usage for --help", async () => {
 		const out = await cli("cli-chat", ["--help"], "");
 		expect(out).toContain("usage: gbot serve [--config <file>]");

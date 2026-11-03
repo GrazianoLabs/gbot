@@ -17,6 +17,7 @@ import {
 	configuredComputer,
 	configuredMcp,
 	configuredMemory,
+	type GbotConfig,
 	type ResolvedConfig,
 } from "./config.ts";
 import { Delivery } from "./delivery.ts";
@@ -27,6 +28,7 @@ import { Helpers } from "./helpers.ts";
 import type { Mcp } from "./mcp.ts";
 import type { Memory } from "./memory.ts";
 import { agentSchema, openPostgres } from "./postgres.ts";
+import { checkModels, gbotModels } from "./providers.ts";
 import { Reviewer } from "./review.ts";
 import { Outbox, Router } from "./router.ts";
 import { Routines } from "./routines.ts";
@@ -38,7 +40,10 @@ import { Usage } from "./usage.ts";
 import { type HostPort, startViewServer, type ViewServer } from "./view.ts";
 
 export interface StartGbotOptions {
-	/** The model catalog and credentials. Default: Anthropic, from `ANTHROPIC_API_KEY`. */
+	/**
+	 * The model catalog and credentials. Default: `gbotModels()` with the config's `providers`, after a check that
+	 * every agent's model exists and has its key.
+	 */
 	readonly models?: Models;
 	/**
 	 * Default: SQLite at `<storage>/<agent name>.sqlite`. With several agents, a function that gives each agent's
@@ -153,7 +158,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 		throw new Error("with several agents, `storage` must be a function of the agent's name");
 	}
 	await mkdir(config.storage, { recursive: true });
-	const models = options.models ?? anthropicModels();
+	const models = options.models ?? (await configuredModels(config, options.onLog));
 	const telemetry =
 		options.telemetry ??
 		new GbotTelemetry({
@@ -439,6 +444,20 @@ async function openAgent(
 		gym,
 		env,
 	};
+}
+
+/**
+ * The models for a config, as `gbot serve` builds them: `gbotModels()` with the config's `providers`. Throws, before
+ * any agent opens, when an agent's model does not exist or its provider has no key.
+ */
+export async function configuredModels(config: GbotConfig, onLog?: (line: string) => void): Promise<Models> {
+	const uses = agentConfigs(config).map((entry) => ({
+		where: `agent ${entry.agent.name}`,
+		ref: configuredAgent(entry).model,
+	}));
+	const models = await gbotModels({ providers: config.providers, refs: uses.map((use) => use.ref), onLog });
+	await checkModels(models, uses);
+	return models;
 }
 
 /** Claude, with the key from `ANTHROPIC_API_KEY`. */

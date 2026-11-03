@@ -12,7 +12,7 @@ summary. How to use what exists today is in the [Programmer's Manual](PROGRAMMER
 | Question | Decision |
 | --- | --- |
 | Language | TypeScript, using pi-durable directly |
-| Model providers | Anthropic only to start |
+| Model providers | Anthropic only to start; from milestone 8 (decided 2026-11-03) also OpenAI, Google, OpenRouter and OpenAI-compatible servers for open-weights models, tested live on a self-hosted GPU server |
 | Channels | HTTP first, then email (SendGrid: Mail Send API out, Inbound Parse webhook in) and Telegram (webhooks, secret-token header) |
 | Agent's computer | Firecracker microVMs from day one (Linux host with KVM) |
 | Host | Any Linux x86_64 machine with KVM, prepared by `infra/firecracker/setup.sh`; gbot server and microVM on one machine. The development host is `nucbox` on Marco's LAN (13th-gen Intel i7 with VT-x, 16 cores, 31 GB RAM) |
@@ -213,6 +213,13 @@ log probabilities are not available from Anthropic's API and are left out.
    document keyed by turn, an opt-in nightly Haiku judge on a sample, `gbot export --sft`, `gbot eval capture`. M7
    (h): `POST /v1/agents/<name>/gym/run` runs a Gym line as an eval case on a fresh agent in a simulated world and
    answers with the rollout and the `/verify` reward; `/gym/verify` passes through; off unless `gym` is set.)*
+8. **Users, models, MCP in the VM:** the gaps from the deck review. Marco decided on 2026-11-03 in the
+   [milestone 8 decisions](https://claude.ai/artifact/8q9cUr9Ye8VJrDpzhksC5r): all as recommended, except that
+   open-weights models are tested live only on a self-hosted server (a 16 GB GPU machine on the LAN). PRs: (a)
+   providers; (b) a model per job and portable Claude-only features; (c) open weights and training exports; (d) users
+   and roles; (e) a conversation per user; (f) a computer account per user; (g) MCP servers in the VM; (h) OAuth sign-in
+   for MCP servers. *(M8 (a): Anthropic, OpenAI, Google and OpenRouter registered by default, OpenAI-compatible servers
+   under `providers`, other pi-ai providers on request, and a start-up check of every agent's model and key.)*
 
 Every milestone updates the Programmer's Manual and the examples.
 

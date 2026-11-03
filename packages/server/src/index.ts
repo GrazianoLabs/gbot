@@ -223,6 +223,17 @@ export {
 export { type RefreshingTokenOptions, refreshingToken } from "./oauth.ts";
 export { agentSchema, openPostgres, PostgresDatabase, type PostgresStorageOptions, translate } from "./postgres.ts";
 export {
+	type CompatibleModelSettings,
+	type CompatibleProviderSettings,
+	checkModels,
+	compatibleProvider,
+	gbotModels,
+	type ModelUse,
+	type ProviderSettings,
+	parseModelRef,
+	TESTED_PROVIDERS,
+} from "./providers.ts";
+export {
 	DEFAULT_REVIEW_MODEL,
 	DEFAULT_REVIEW_TIMEOUT_MS,
 	parseReview,
@@ -270,6 +281,7 @@ export { baseSubject, SendEmail, type SendEmailOptions, type SendEmailSettings, 
 export {
 	agentStorageName,
 	anthropicModels,
+	configuredModels,
 	echoModels,
 	type Gbot,
 	type GbotAgent,

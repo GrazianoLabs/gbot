@@ -67,13 +67,14 @@ import { runChaos } from "./eval-chaos.ts";
 import { compareSummaries, loadSummary, runVariants } from "./eval-compare.ts";
 import { Feedback, type TurnRef, thumbs } from "./feedback.ts";
 import { Helpers } from "./helpers.ts";
+import { checkModels, gbotModels, parseModelRef } from "./providers.ts";
 import { Reviewer } from "./review.ts";
 import { exportAgentRollouts, type Rollout, rolloutLines, sftExamples } from "./rollouts.ts";
 import { Outbox } from "./router.ts";
 import { Routines } from "./routines.ts";
 import { Secrets } from "./secrets.ts";
 import { SendEmail } from "./send-email.ts";
-import { agentStorageName, anthropicModels, echoModels, hostPort, openAgentStorage, startGbot } from "./serve.ts";
+import { agentStorageName, configuredModels, echoModels, hostPort, openAgentStorage, startGbot } from "./serve.ts";
 import { type HostPort, startViewServer, viewUrl } from "./view.ts";
 
 const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
@@ -116,7 +117,8 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
   eval run             run an eval suite (the module's default export or \`suite\`) and write results.jsonl,
                        rollouts.jsonl, summary.json and report.md to a new directory under --out (default .eval)
   --k <n>              samples per case (default: the suite's, else 1)
-  --model <id>         run on this Claude model instead of the agent's, such as claude-sonnet-5-5
+  --model <id>         run on this model instead of the agent's: a Claude ID such as claude-sonnet-5-5, or
+                       <provider>/<id> such as openai/gpt-5.4-mini
   --variants <names>   run once per comma-separated variant, side by side: the suite's \`variants\`, or models such
                        as claude-sonnet-5-5 or <provider>/<model>; writes matrix.md
   --baseline <file>    compare with a saved summary (a summary.json or a run directory) and exit 1 on a drop
@@ -173,7 +175,7 @@ async function main(argv: string[]): Promise<number> {
 type Values = ReturnType<typeof parseCli>["values"];
 
 /** The models to use, and the config with the faux model in place when `--faux` is given. */
-function models(config: ResolvedConfig, values: Values): { config: ResolvedConfig; models: Models } | undefined {
+async function models(config: ResolvedConfig, values: Values): Promise<{ config: ResolvedConfig; models: Models }> {
 	if (values.faux) {
 		const echo = echoModels();
 		const faux =
@@ -182,18 +184,17 @@ function models(config: ResolvedConfig, values: Values): { config: ResolvedConfi
 				: { ...config, agents: config.agents.map((entry) => ({ ...entry, model: echo.model })) };
 		return { config: faux, models: echo.models };
 	}
-	if (!process.env.ANTHROPIC_API_KEY) {
-		console.error("ANTHROPIC_API_KEY is not set. Set it, or pass --faux for an offline echo model.");
-		return undefined;
+	try {
+		return { config, models: await configuredModels(config, (line) => console.error(`gbot: ${line}`)) };
+	} catch (error) {
+		throw new Error(`${(error as Error).message}\n(or pass --faux for an offline echo model)`);
 	}
-	return { config, models: anthropicModels() };
 }
 
 async function serve(values: Values): Promise<number> {
 	let config = await loadConfig(values.config ?? CONFIG_FILE);
 	if (values.data !== undefined) config = { ...config, storage: resolve(values.data) };
-	const chosen = models(config, values);
-	if (chosen === undefined) return 2;
+	const chosen = await models(config, values);
 	const tokenGiven = Boolean(chosen.config.http?.token ?? process.env.GBOT_TOKEN);
 	const gbot = await startGbot(chosen.config, {
 		models: chosen.models,
@@ -222,8 +223,7 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 		config = await loadConfig(values.config ?? CONFIG_FILE);
 		if (values.data !== undefined) config = { ...config, storage: resolve(values.data) };
 	}
-	const chosen = models(config, values);
-	if (chosen === undefined) return 2;
+	const chosen = await models(config, values);
 	config = chosen.config;
 	const entries = agentConfigs(config);
 	const entry = values.agent === undefined ? entries[0] : entries.find((e) => e.agent.name === values.agent);
@@ -650,14 +650,17 @@ async function evalCommand(sub: string | undefined, target: string | undefined, 
 	};
 	let chosen: { models: Models; model?: { provider: string; modelId: string } };
 	if (values.faux) chosen = module.fauxModels?.() ?? echoModels();
-	else if (!process.env.ANTHROPIC_API_KEY) {
-		console.error("ANTHROPIC_API_KEY is not set. Set it, or pass --faux for an offline model.");
+	else if (values.model !== undefined) {
+		// `--model provider/id`, or a bare Claude model ID.
+		const model = parseModelRef(values.model);
+		const models = await gbotModels({ refs: [model], onLog: (line) => console.error(`gbot: ${line}`) });
+		await checkModels(models, [{ where: "--model", ref: model }]);
+		chosen = { models, model };
+	} else if (!process.env.ANTHROPIC_API_KEY) {
+		console.error("ANTHROPIC_API_KEY is not set. Set it, pass --model <provider>/<id>, or pass --faux.");
 		return 2;
 	} else {
-		chosen = {
-			models: anthropicModels(),
-			...(values.model === undefined ? {} : { model: { provider: "anthropic", modelId: values.model } }),
-		};
+		chosen = { models: await gbotModels() };
 	}
 	const maxDrop = share(values["max-drop"]);
 	const common = {
