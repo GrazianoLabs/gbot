@@ -179,6 +179,11 @@ export class Delivery {
 		}, context);
 	}
 
+	/** Store a delivery of a given text in a commit of your own, such as one that also stores what it tells about. */
+	async create(tx: Tx, input: DeliveryInput & { readonly text: string }): Promise<TaskId<DeliveryResult>> {
+		return tx.createTask(this.task, input, { ownership: { kind: "conversation" }, background: true });
+	}
+
 	/** Wait until a delivery has been sent, given up, or skipped. */
 	async wait(id: TaskId<DeliveryResult>, context: Context = BACKGROUND_CONTEXT): Promise<DeliveryResult | undefined> {
 		const host = this.host;

@@ -63,9 +63,9 @@ From the lecture transcript, details the server must get right:
 | Scheduling | Cron routines and one-off reminders as sleeping tasks; the agent's `schedule` tool; catch-up for missed runs | `sleepUntil` tasks, `croner` | Built (M4) |
 | Context manager | Stable, ordered prompt sections; long tool output offloaded to files; compaction while cache is warm | pi-durable sections and compaction | Planned (M5) |
 | Memory | Core profile in every prompt, dated logs, searchable notes, Markdown skills | `defineDoc` documents + files on the computer | Planned (M5) |
-| Tool gateway | Approval gates for irreversible actions, shell-command reviewer, secrets kept out of context | `defineTool`, `beforeTool` / `afterTool` hooks | Planned (M5, M6) |
+| Tool gateway | Approval gates for irreversible actions, shell-command reviewer, secrets kept out of context | `wrapTool` wrappers (replay-safe, waiting on a session document), `beforeTool` / `afterTool` hooks | Approval gates built (M5); reviewer and secrets planned (M6) |
 | Computer manager | Boots, snapshots and restores the agent's Firecracker microVM, optionally under the jailer; live view | Firecracker and its jailer, pi-env `RemoteExecutionEnv` over SSH | Built (M3) |
-| API | Send input, stream a conversation, read the transcript, manage routines; later approve drafts and inspect the task graph | `node:http` and `ws` on Node 22 | Built (M4); approvals and task graph later |
+| API | Send input, stream a conversation, read the transcript, manage routines; later approve drafts and inspect the task graph | `node:http` and `ws` on Node 22 | Built (M4); approvals built (M5); task graph later |
 
 ## Trajectory export (NeMo Gym rollouts)
 
@@ -160,8 +160,12 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
    URL, and a Telegram bot per agent *(#21)*; durable deliveries for email and Telegram (a `gbot.delivery` task per reply,
    stored before the webhook answers, retried with backoff for about 22 hours) *(#22)*.
 5. **Memory and context:** layered memory, compaction while warm, file offload, approval gates, MCP (gbot as the
-   client; servers remote, on the host or in the VM), NeMo Gym rollout export. With the approval gates: a `send_email` tool for third parties (config allowlist; anyone else needs the
-   owner's approval), decided 2026-11-02.
+   client; servers remote, on the host or in the VM), NeMo Gym rollout export. With the approval gates: a `send_email`
+   tool for third parties (config allowlist; anyone else needs the owner's approval), decided 2026-11-02. Marco settled
+   the details on 2026-11-03 (PR order: gates, `send_email`, memory, compaction, MCP, rollout export). Approval gates:
+   `requireApproval()` or `approvals.tools` gates a tool; the owner alone answers, by Telegram button, email reply, API
+   or `gbot chat`; a request is stored with a four-character code and denied after 24 hours by default; no standing
+   approvals *(PR (a))*.
 6. **Hardening:** Postgres storage, helpers as child conversations, shell-command auto-review, telemetry.
 7. **Evaluation:** eval runner, graders, simulated world; then the Gym agent endpoint and online evaluation.
 

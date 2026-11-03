@@ -261,7 +261,7 @@ export default defineConfig({
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `agent` | required, unless `agents` | The agent this server hosts |
-| `agents` | none | Several agents, each `{ agent, model?, computer?, router?, routines?, email?, telegram? }`; see [Several agents on one server](#several-agents-on-one-server). Give either `agents` or the one agent's fields at the top level |
+| `agents` | none | Several agents, each `{ agent, model?, computer?, router?, routines?, email?, telegram?, approvals? }`; see [Several agents on one server](#several-agents-on-one-server). Give either `agents` or the one agent's fields at the top level |
 | `model` | the agent's | Replaces the agent's model, for example to run it on Haiku 5.5 or Sonnet 5.5 |
 | `storage` | `.data` | Storage directory. Relative paths in the config are relative to the config file |
 | `computer` | `"local"` | `"local"` (a directory per conversation under `<storage>/computer`), or a function that returns a computer, such as `({ storage }) => firecrackerComputer({ stateDir: storage, image: "desktop" })`. The server closes it on exit |
@@ -272,6 +272,8 @@ export default defineConfig({
 | `routines` | none | Routines the server keeps in step with this list; see [Routines](#routines) |
 | `email` | off | `{ from, owners, fromName?, apiKey?, inboundSecret?, notify?, requireAuth? }`; see [Email](#email) |
 | `telegram` | off | `{ owners, botToken?, webhookSecret?, webhookUrl?, notify? }`; see [Telegram](#telegram) |
+| `approvals.tools` | none | Tools that need the owner's approval besides those marked with `requireApproval()`, by name, such as `["bash"]`; see [Approvals](#approvals) |
+| `approvals.timeoutMs` | 24 hours | How long the owner has to answer a request before the call is denied, unless the tool says otherwise |
 | `view` | off | `{ listen?, vnc?, control?, token? }`: serve the live view next to the API, as `gbot view` does |
 
 Keep secrets out of the file. Read them from the environment, as `token: process.env.GBOT_TOKEN` does.
@@ -406,6 +408,9 @@ WebSocket at `/v1/agents/researcher/events`.
 | `POST /v1/messages` | Body `{ text, id?, wait? }`. Answers `202 { id, status }` at once, or with `wait: true` (or `?wait=true`) `200 { id, status: "done", text }` once answered |
 | `GET /v1/messages/:id` | The message's status: `waiting` (batching), `submitted`, `done` with `text`, or `unanswered` with `reason`. `?wait=true` waits. `404` for a message this process has not seen |
 | `GET /v1/transcript` | `{ items: [{ entryId, role, text }] }`: the active transcript's inputs (`user`), answers (`assistant`) and `send_to_user` messages |
+| `GET /v1/approvals` | `{ approvals: [request] }`: pending requests, oldest first, then the last 200 decided ones; see [Approvals](#approvals) |
+| `GET /v1/approvals/:code` | One request, or `404` |
+| `POST /v1/approvals/:code` | Body `{ decision: "approve" \| "deny" }`. `200` with the request, `404` for an unknown code, `409` for a request already decided or expired |
 | `GET /v1/events` (WebSocket) | Pushes events as JSON; takes the token as `?token=` too, since browsers cannot set its headers |
 
 A WebSocket client sends `{ "type": "message", "text": "...", "id": "..." }` and receives:
@@ -416,6 +421,7 @@ A WebSocket client sends `{ "type": "message", "text": "...", "id": "..." }` and
 | `{ type: "accepted", id }` | An owner message was taken in |
 | `{ type: "answer", ids, status, text, answerId? }` | Owner messages were answered (`text` is the reason when `status` is `unanswered`). A steer and the input it joined share one answer, so two events can carry the same `answerId`; show it once |
 | `{ type: "message", text }` | The agent called `send_to_user` |
+| `{ type: "approval", request }` | A gated tool call asks the owner; answer it with `POST /v1/approvals/:code` |
 
 ```bash
 curl -s localhost:8080/v1/messages -H "Authorization: Bearer $GBOT_TOKEN" \
@@ -796,6 +802,52 @@ Keep tool descriptions short and the tool list stable: tools are part of the cac
 mid-turn invalidates the cache.
 
 Example: [custom-tool](../examples/custom-tool/src/main.ts).
+
+### Approvals
+
+Some calls should not happen unless the owner says yes: publishing, paying, deleting, writing to someone else. Mark
+such a tool with `requireApproval()`, and every call waits for the owner's approval:
+
+```typescript
+import { defineAgent, requireApproval } from "@gbot/sdk";
+
+const publishPost = requireApproval(
+	defineTool({ name: "publish_post", description: "Publish a post.", parameters, execute }),
+	{ timeoutMs: 3_600_000 }, // optional: the owner has an hour; default 24 hours (the config's approvals.timeoutMs)
+);
+export default defineAgent({ name: "blog-assistant", model, tools: [publishPost] });
+```
+
+A tool of an extension, such as `bash` from `CodingTools`, is gated by name in the config: `approvals: { tools:
+["bash"] }`.
+
+What happens on each call:
+
+1. The model gives the call's arguments and one more, `approval_reason`: a line for the owner on why it needs the call.
+   gbot adds that parameter to the tool's schema and removes it before the tool runs.
+2. gbot stores a request with a four-character code, such as `K7Q2`, and sends it to the owner on every channel the
+   agent has, in the same commit, as a [durable delivery](#delivery): on Telegram with Approve and Deny buttons, by
+   email with the subject `Approval needed [K7Q2]: publish_post`. The request shows the tool, its full arguments, the
+   reason, and when it expires. WebSocket clients get an `approval` event.
+3. The owner answers with a tap on Telegram, a message `approve K7Q2` or `deny K7Q2` on Telegram, an email reply whose
+   first line is `yes` or `no`, `POST /v1/approvals/K7Q2`, or by typing `approve K7Q2` in `gbot chat`. Only owners'
+   answers count; an answer to a request that is no longer pending changes nothing.
+4. Approved, the tool runs and its result goes to the model as usual. Denied, or not answered in time, the tool does
+   not run and the model gets an error result saying so, so it can tell the owner.
+
+Requests are durable. A server that restarts while a call waits keeps the request: the call runs again (gated tools
+are replay-safe), finds the stored request instead of asking twice, and waits for the rest of its time. A decision made
+while the server was down, through another process, is found the same way. The tool itself still runs at most once:
+if the process dies while an approved call runs, the model is told the call was cut off and may have run.
+
+While a call waits, the agent's run waits with it: the owner's other messages are taken in and answered once the call
+is decided. Keep the timeout short for tools the agent uses in conversation.
+
+Without a gbot server or `gbot chat` to ask the owner, as when a test opens an `AgentHost` on its own, a tool marked
+with `requireApproval()` refuses every call; it never runs unapproved.
+
+Example: [approval-agent](../examples/approval-agent/src/main.ts) approves one post with a tap on Telegram and denies
+another through the API.
 
 ## 8. Durable tasks
 
@@ -1623,6 +1675,8 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `agentChoices` | `(agent) => AgentChange` | pi-durable agent choices for a conversation |
 | `agentExtensions` | `(agent) => Extension[]` | Every extension to install, in selection order |
 | `agentExtension` | `(agent) => Extension` | The agent's own extension, `gbot.agent.<name>`; the same object every call |
+| `requireApproval` | `(tool, { timeoutMs? }?) => tool` | Each call waits for the owner's approval; see [Approvals](#approvals) |
+| `approvalOf` | `(tool) => { settings, tool } \| undefined` | The settings and original tool of a gated tool |
 
 ### `@gbot/server`
 
@@ -1647,11 +1701,14 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `loadConfig`, `resolveConfig` | `(path?) => Promise<ResolvedConfig>`; `(config, base?, file?) => ResolvedConfig` | Import a config file; make a config's paths absolute |
 | `agentConfigs` | `(config) => AgentConfig[]` | The config's agents: `agents`, or the one at its top level |
 | `configuredAgent`, `configuredComputer` | `(agentConfig) => AgentDefinition`; `(config, agentConfig?) => env` | The agent with `model` applied; the computer the config names for it |
-| `startGbot` | `(config, { models?, storage?, onReport?, onLog?, now?, setTimer?, retryDelaysMs?, sendgrid?, telegram? }?) => Promise<Gbot>` | What `gbot serve` runs; `Gbot` is `{ agents, agent(name), host, router, routines, email?, telegram?, api, view?, close() }`. With several agents, `storage` is a function of the agent's name |
+| `startGbot` | `(config, { models?, storage?, onReport?, onLog?, now?, setTimer?, retryDelaysMs?, sendgrid?, telegram? }?) => Promise<Gbot>` | What `gbot serve` runs; `Gbot` is `{ agents, agent(name), host, router, routines, approvals, email?, telegram?, api, view?, close() }`. With several agents, `storage` is a function of the agent's name |
 | `Router` | `new Router(host, { batchMs?, maxBatch?, outbox? })` | `accept(message)`, `status(id)`, `wait(id)`, `subscribe(listener)`, `close()`; see [The router](#the-router) |
 | `EmailChannel` | `new EmailChannel({ ...settings, router, agentName, outbox?, apiBase?, fetch?, onLog? })` | `webhook`, `receive(email)`, `send(email)`, `close()`; `gbot.email` is the server's. See [Email](#email) |
 | `Delivery` | `new Delivery({ retryDelaysMs?, onLog? })` | Durable sends for an agent's channels: `extension`, `attach(host)`, `register(channel, send)`, `deliver({ channel, target, key?, submissionId? \| text })`, `wait(id)`. See [Delivery](#delivery) |
 | `RETRY_DELAYS_MS` | | The default waits between attempts |
+| `Approvals` | `new Approvals({ agent, tools?, timeoutMs?, delivery?, onLog? })` | An agent's approval gates: `extension`, `attach(host)`, `notifyOn(channel, target)`, `subscribe(listener)`, `list()`, `get(code)`, `decide(code, "approve" \| "deny", by)`, `tools`; `gbot.approvals` is the server's. See [Approvals](#approvals) |
+| `ApprovalRequest` | `{ code, agent, tool, args, reason, createdAt, expiresAt, status, decidedAt?, decidedBy?, run? }` | `status` is `pending`, `approved`, `denied`, `expired` or `cancelled` |
+| `approvalAnswer`, `requestText` | | Reads `approve K7Q2` or a `yes` under a request's subject; the text that asks the owner |
 | `emailWebhook` | `(secret, channels, onLog?) => Webhook` | One Inbound Parse webhook for several agents' email channels, routing by recipient |
 | `address`, `authenticated`, `header`, `recipients`, `stripQuoted` | | The email helpers, exported for tests |
 | `TelegramChannel` | `new TelegramChannel({ ...settings, router, outbox?, apiBase?, fetch?, onLog? })` | `webhook`, `register()`, `receive(update)`, `send(chatId, text, replyTo?)`, `close()`; `gbot.telegram` is the server's. See [Telegram](#telegram) |
@@ -1708,6 +1765,6 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 
 | Feature | Milestone |
 | --- | --- |
-| Layered memory, compaction while the cache is warm, approval gates, MCP, a `send_email` tool for third parties (allowlist plus owner approval), NeMo Gym rollout export | 5 |
+| Layered memory, compaction while the cache is warm, MCP, a `send_email` tool for third parties (allowlist plus owner approval), NeMo Gym rollout export | 5 (approval gates have landed) |
 | Postgres storage, helpers, shell-command auto-review, telemetry | 6 |
 | Eval runner, graders, simulated world | 7 |

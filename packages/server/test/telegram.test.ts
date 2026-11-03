@@ -150,7 +150,7 @@ describe("telegram channel", () => {
 			body: {
 				url: "https://gbot.example.com/v1/telegram/webhook",
 				secret_token: SECRET,
-				allowed_updates: ["message"],
+				allowed_updates: ["message", "callback_query"],
 			},
 		});
 		gbot!.router.accept({ channel: "routine", text: "Make the report.", priority: "background" });

@@ -6,6 +6,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { EntryId, EntryRecord } from "@earendil-works/pi-durable";
 import { type WebSocket, WebSocketServer } from "ws";
 import type { AgentHost } from "./agent-host.ts";
+import type { ApprovalRequest, Approvals } from "./approvals.ts";
 import type { Router, RouterEvent } from "./router.ts";
 import type { RoutineSpec, Routines } from "./routines.ts";
 import type { HostPort } from "./view.ts";
@@ -16,6 +17,8 @@ export interface ApiAgent {
 	readonly router: Router;
 	/** Serves its `/routines` when given. */
 	readonly routines?: Routines;
+	/** Serves its `/approvals` when given. */
+	readonly approvals?: Approvals;
 }
 
 export interface ApiServerOptions {
@@ -115,7 +118,7 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		if (request.method === "GET" && url.pathname === "/v1/agents") return json(response, 200, { agents: names });
 		const routed = route(url.pathname);
 		if ("error" in routed) return json(response, 404, { error: routed.error });
-		const { host, router, routines } = routed.agent;
+		const { host, router, routines, approvals } = routed.agent;
 		const path = routed.path;
 
 		if (request.method === "POST" && path === "/v1/messages") {
@@ -169,6 +172,37 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 				: json(response, 404, { error: `no routine ${name}` });
 		}
 
+		if (approvals !== undefined && request.method === "GET" && path === "/v1/approvals") {
+			return json(response, 200, { approvals: await approvals.list() });
+		}
+		const approval = /^\/v1\/approvals\/([^/]+)$/.exec(path);
+		if (approvals !== undefined && approval !== null) {
+			const code = decodeURIComponent(approval[1] ?? "");
+			if (request.method === "GET") {
+				const found = await approvals.get(code);
+				return found === undefined
+					? json(response, 404, { error: `no request ${code}` })
+					: json(response, 200, found);
+			}
+			if (request.method === "POST") {
+				let body: { decision?: unknown };
+				try {
+					body = JSON.parse(await readBody(request)) as typeof body;
+				} catch (error) {
+					return json(response, 400, { error: `the body must be JSON: ${(error as Error).message}` });
+				}
+				if (body.decision !== "approve" && body.decision !== "deny") {
+					return json(response, 400, { error: '`decision` must be "approve" or "deny"' });
+				}
+				const result = await approvals.decide(code, body.decision, "api");
+				if (result.ok) return json(response, 200, result.request);
+				return json(response, result.request === undefined ? 404 : 409, {
+					error: result.reason,
+					...(result.request === undefined ? {} : { request: result.request }),
+				});
+			}
+		}
+
 		if (request.method === "GET" && path === "/v1/transcript") {
 			return json(response, 200, { items: await transcript(host) });
 		}
@@ -191,12 +225,22 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		sockets.handleUpgrade(request, socket, head, (ws) => client(ws, agent));
 	});
 
-	function client(ws: WebSocket, { host, router }: ApiAgent): void {
-		const send = (event: RouterEvent | { type: "error"; error: string } | { type: "ready"; agent: string }) => {
+	function client(ws: WebSocket, { host, router, approvals }: ApiAgent): void {
+		const send = (
+			event:
+				| RouterEvent
+				| { type: "error"; error: string }
+				| { type: "ready"; agent: string }
+				| { type: "approval"; request: ApprovalRequest },
+		) => {
 			if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(event));
 		};
 		const stop = router.subscribe(send);
-		ws.on("close", stop);
+		const stopApprovals = approvals?.subscribe((request) => send({ type: "approval", request }));
+		ws.on("close", () => {
+			stop();
+			stopApprovals?.();
+		});
 		ws.on("message", (data) => {
 			let message: { type?: unknown; text?: unknown; id?: unknown };
 			try {
