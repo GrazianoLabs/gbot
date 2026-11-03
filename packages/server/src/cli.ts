@@ -4,6 +4,9 @@
 //   node packages/server/src/cli.ts chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]
 //   node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]
 //   node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--since <date>] [--until <date>] [--no-email-bodies] [--out <file>]
+//   node packages/server/src/cli.ts eval run <suite-module> [--k <n>] [--model <id>] [--concurrency <n>] [--only <ids>] [--out <dir>] [--keep] [--faux]
+//   node packages/server/src/cli.ts eval report <run-dir>
+//   node packages/server/src/cli.ts eval gym <suite-module> [--out <file>]
 //
 // `serve` runs the gbot server for a config file (default ./gbot.config.ts): its agents, their routers and channels,
 // and the HTTP and WebSocket API, until Ctrl-C. See "The gbot server" in docs/PROGRAMMERS_MANUAL.md.
@@ -18,12 +21,16 @@
 //
 // `export` writes the agent's turns as NeMo Gym rollout JSONL: from the running server's API when it is up (it owns the
 // storage), else from the storage itself. See "Exporting rollouts" in docs/PROGRAMMERS_MANUAL.md.
+//
+// `eval` runs an eval suite (the module's default export or `suite`, made with defineSuite()) and writes its results
+// under <dir> (default .eval); `eval report` prints a run's report; `eval gym` writes the suite as NeMo Gym input
+// JSONL. See "Evaluating agents" in docs/PROGRAMMERS_MANUAL.md.
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { networkInterfaces } from "node:os";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -47,6 +54,7 @@ import {
 } from "./config.ts";
 import { Delivery } from "./delivery.ts";
 import { address } from "./email.ts";
+import { gymLines, runSuite, type Suite } from "./eval.ts";
 import { Helpers } from "./helpers.ts";
 import { Reviewer } from "./review.ts";
 import { exportAgentRollouts, rolloutLines } from "./rollouts.ts";
@@ -61,6 +69,9 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
        gbot chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]
        gbot view [--listen <host:port>] [--vnc <host:port>] [--control]
        gbot export [--config <file>] [--agent <name>] [--since <date>] [--until <date>] [--no-email-bodies] [--out <file>]
+       gbot eval run <suite-module> [--k <n>] [--model <id>] [--concurrency <n>] [--only <ids>] [--out <dir>] [--keep] [--faux]
+       gbot eval report <run-dir>
+       gbot eval gym <suite-module> [--out <file>]
 
   serve                run the gbot server for the config file until Ctrl-C: its agents and the HTTP and WebSocket API
   --config <file>      the config file (default ./${CONFIG_FILE}); it exports defineConfig({ agent, ... }) or
@@ -84,6 +95,17 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
   --no-email-bodies    replace the bodies of emails the agent received or sent with send_email
   --out <file>         write to a file instead of stdout
 
+  eval run             run an eval suite (the module's default export or \`suite\`) and write results.jsonl,
+                       rollouts.jsonl, summary.json and report.md to a new directory under --out (default .eval)
+  --k <n>              samples per case (default: the suite's, else 1)
+  --model <id>         run on this Claude model instead of the agent's, such as claude-sonnet-5-5
+  --concurrency <n>    samples at once (default: the suite's, else 4)
+  --only <ids>         only these comma-separated case IDs or tags
+  --keep               keep each sample's storage and working directory
+  --faux               the suite module's \`fauxModels()\` if it exports one, else the offline echo model
+  eval report <dir>    print a run's report
+  eval gym             write the suite's cases as NeMo Gym input JSONL (stdout unless --out)
+
   -h, --help           show this text`;
 
 async function main(argv: string[]): Promise<number> {
@@ -105,6 +127,8 @@ async function main(argv: string[]): Promise<number> {
 		if (command === "serve" && positionals.length === 1) return await serve(values);
 		if (command === "chat" && positionals.length <= 2) return await chat(modulePath, values);
 		if (command === "export" && positionals.length === 1) return await exportCommand(values);
+		if (command === "eval" && positionals.length === 3)
+			return await evalCommand(positionals[1], positionals[2], values);
 	} catch (error) {
 		console.error(`gbot: ${(error as Error).message}`);
 		return 1;
@@ -411,6 +435,11 @@ function parseCli(argv: string[]) {
 			until: { type: "string" },
 			out: { type: "string" },
 			"no-email-bodies": { type: "boolean", default: false },
+			k: { type: "string" },
+			model: { type: "string" },
+			concurrency: { type: "string" },
+			only: { type: "string" },
+			keep: { type: "boolean", default: false },
 			help: { type: "boolean", short: "h", default: false },
 		},
 	});
@@ -477,6 +506,65 @@ function reachable(target: HostPort): Promise<boolean> {
 		});
 		socket.once("error", () => done(false));
 	});
+}
+
+async function evalCommand(sub: string | undefined, target: string | undefined, values: Values): Promise<number> {
+	if (target === undefined) return 2;
+	if (sub === "report") {
+		console.log((await readFile(join(resolve(target), "report.md"), "utf8")).trimEnd());
+		return 0;
+	}
+	if (sub !== "run" && sub !== "gym") return 2;
+	const module = (await import(pathToFileURL(resolve(target)).href)) as {
+		default?: Suite;
+		suite?: Suite;
+		fauxModels?: () => { models: Models; model?: { provider: string; modelId: string } };
+	};
+	const suite = module.default ?? module.suite;
+	if (suite === undefined || typeof suite.name !== "string" || !Array.isArray(suite.cases)) {
+		throw new Error(`${target} must export a suite made with defineSuite(), as default or as \`suite\``);
+	}
+	if (sub === "gym") {
+		const text = gymLines(suite);
+		if (values.out === undefined) process.stdout.write(text);
+		else await writeFile(values.out, text);
+		return 0;
+	}
+	const count = (value: string | undefined, flag: string) => {
+		if (value === undefined) return undefined;
+		const n = Number(value);
+		if (!Number.isInteger(n) || n < 1) throw new Error(`${flag} wants a whole number, 1 or more, not ${value}`);
+		return n;
+	};
+	let chosen: { models: Models; model?: { provider: string; modelId: string } };
+	if (values.faux) chosen = module.fauxModels?.() ?? echoModels();
+	else if (!process.env.ANTHROPIC_API_KEY) {
+		console.error("ANTHROPIC_API_KEY is not set. Set it, or pass --faux for an offline model.");
+		return 2;
+	} else {
+		chosen = {
+			models: anthropicModels(),
+			...(values.model === undefined ? {} : { model: { provider: "anthropic", modelId: values.model } }),
+		};
+	}
+	const run = await runSuite(suite, {
+		models: chosen.models,
+		...(chosen.model === undefined ? {} : { model: chosen.model }),
+		k: count(values.k, "--k"),
+		concurrency: count(values.concurrency, "--concurrency"),
+		...(values.only === undefined ? {} : { only: values.only.split(",").map((id) => id.trim()) }),
+		outDir: values.out ?? ".eval",
+		keep: values.keep,
+		onResult: (result) => {
+			const reward = result.reward === null ? "" : ` reward ${result.reward.toFixed(2)}`;
+			console.error(
+				`${result.status.padEnd(5)} ${result.case} #${result.sample}${reward}${result.error ? ` (${result.error})` : ""}`,
+			);
+		},
+	});
+	console.log((await readFile(join(run.dir as string, "report.md"), "utf8")).trimEnd());
+	console.log(`\nresults: ${run.dir}`);
+	return 0;
 }
 
 async function loadAgent(modulePath: string): Promise<AgentDefinition> {

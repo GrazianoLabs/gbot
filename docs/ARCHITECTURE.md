@@ -80,7 +80,7 @@ next one). Nothing extra is stored while the agent runs; pi-durable keeps every 
 | `schema` | `gbot-rollout/1`. New fields keep the version; a rename or removal bumps it |
 | `responses_create_params` | The turn's first request as the OpenAI Responses API takes it: `input` (a `developer` message with the system prompt and sections in effect, then the context the model saw, as `message`, `function_call` and `function_call_output` items), `tools` (`type: "function"`), `model`, `parallel_tool_calls` |
 | `response` | `output` items after the input: `reasoning` (thinking), `function_call`, `function_call_output`, assistant `message`s; `status`; summed `usage` |
-| `reward` | `null` for now. Rewards from the owner's feedback or graders start the evaluation work (M7) |
+| `reward` | `null` in an export; the sample's reward in the rollouts an eval run writes (M7). Rewards from the owner's feedback come in M7 (g) |
 | `agent_ref` | `{ "type": "responses_api_agents", "name": "<agent>" }` |
 | `gbot` | Agent, conversation, turn index, input entry, trigger (`message` with its channels, or `routine`), times, whether the context was compacted, each request's model, finish reason and tokens, and signals: tool calls, tool errors, unanswered, error |
 
@@ -91,9 +91,11 @@ log probabilities are not available from Anthropic's API and are left out.
 ## Evaluation
 
 1. **Eval suites and runner:** run an agent over NeMo Gym input JSONL in fresh conversations and clean computers;
-   write rollouts plus aggregate metrics (mean reward, pass@k).
+   write rollouts plus aggregate metrics (mean reward, pass@k). *(M7 (a): `defineSuite()` in TypeScript, Gym JSONL in
+   and out, `gbot eval run`, a fresh SQLite storage and working directory per sample, k samples, results directory)*
 2. **Graders:** exact match, regex, JSON schema, tool-call assertions, state checks on the computer, LLM-as-judge
-   rubrics, and NeMo Gym resources servers through `/verify`.
+   rubrics, and NeMo Gym resources servers through `/verify`. *(M7 (a): answer, JSON, tool-call, budget and command
+   graders, the last in any language, such as Python; scores from 0 to 1, weighted, with required graders)*
 3. **Simulated world:** fake clock for routines, simulated users, mocked connectors, policy-answered approvals.
 4. **NeMo Gym agent endpoint:** expose `/run` so Gym can drive gbot agents for benchmarks and RL.
 5. **Online evaluation:** score a sample of live runs; turn approvals, rejections and edits into rewards.
@@ -187,7 +189,13 @@ log probabilities are not available from Anthropic's API and are left out.
    everything stored; (e) helpers: one `helper` tool over named profiles, in the background, one level deep, sharing
    the agent's computer; (f) Postgres: pi-durable's `Storage` on `pg`, a schema per agent, an advisory lock, no
    migration command.
-7. **Evaluation:** eval runner, graders, simulated world; then the Gym agent endpoint and online evaluation.
+7. **Evaluation:** eval runner, graders, simulated world; then the Gym agent endpoint and online evaluation. Marco
+   settled the details on 2026-11-03 in the
+   [milestone 7 decisions](https://claude.ai/artifact/MTWxxZDGkBYL36rdoGXiGR): all as recommended, graders in any
+   language. PRs in order: (a) runner and basic graders; (b) clean computers per case and state checks; (c) simulated
+   world (fake clock, fake channels, approval policies, simulated users); (d) LLM judge and Gym `/verify`; (e)
+   regression gates and variants; (f) durability evals; (g) owner feedback as rewards, sampled online grading, and an
+   SFT export of high-reward turns; (h) the NeMo Gym `/run` endpoint.
 
 Every milestone updates the Programmer's Manual and the examples.
 

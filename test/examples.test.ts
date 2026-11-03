@@ -490,6 +490,37 @@ describe("examples", () => {
 		}
 	});
 
+	it("eval-basics runs a suite, grades it and writes rollouts with rewards", async () => {
+		const out = await example("eval-basics");
+		expect(out).toContain("| pass@2 | 100% |");
+		expect(out).toContain("| pass^2 | 75% |");
+		// Which of the two samples gets the wrong total depends on the order they run in.
+		expect(out).toMatch(/\*\*basket-json\*\* \(sample [01], fail\): basket total is 9\.80: total 17\.6/);
+		expect(out).toContain("| receipt-file | 2/2 | 1.000 | 0 |");
+		expect(out).toMatch(/rollouts\.jsonl: 8 lines; the first is \S+ with reward [01]/);
+		expect(out).toContain("gym: 4 lines, read back as price-of-bread, basket-json, receipt-file, small-talk");
+	});
+
+	it("gbot eval runs a suite module with its faux models and prints the report", async () => {
+		const outDir = await mkdtemp(join(tmpdir(), "gbot-eval-cli-"));
+		try {
+			const out = await cli(
+				"eval-basics",
+				["eval", "run", "src/suite.ts", "--faux", "--only", "prices", "--k", "1", "--out", outDir],
+				"",
+			);
+			expect(out).toContain("| price-of-bread | 1/1 | 1.000 | 0 |");
+			expect(out).toContain(`results: ${outDir}`);
+			const gym = await cli("eval-basics", ["eval", "gym", "src/suite.ts"], "");
+			expect(JSON.parse(gym.split("\n")[0] as string)).toMatchObject({
+				gbot_case: "price-of-bread",
+				expected_answer: "2.25",
+			});
+		} finally {
+			await rm(outDir, { recursive: true, force: true });
+		}
+	});
+
 	it("durable-reminder fires after a server restart", async () => {
 		const out = await example("durable-reminder");
 		expect(out.indexOf("scheduled; server 1 stopped")).toBeLessThan(out.indexOf("reminder: stand up and stretch"));
