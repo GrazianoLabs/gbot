@@ -45,6 +45,7 @@ export {
 	type ResolvedConfig,
 	type RouterSettings,
 	resolveConfig,
+	type TelemetrySettings,
 } from "./config.ts";
 export {
 	Delivery,
@@ -128,6 +129,22 @@ export {
 	type TelegramSettings,
 	type TelegramUpdate,
 } from "./telegram.ts";
+export {
+	GbotTelemetry,
+	type GbotTelemetryOptions,
+	honeycomb,
+	type Measurement,
+	type OtlpOptions,
+} from "./telemetry.ts";
+export {
+	type BudgetOptions,
+	type DayUsage,
+	dayOf,
+	overBudget,
+	Usage,
+	UsageDoc,
+	type UsageOptions,
+} from "./usage.ts";
 export {
 	type HostPort,
 	startViewServer,

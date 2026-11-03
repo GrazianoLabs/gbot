@@ -409,6 +409,15 @@ importers:
         specifier: workspace:*
         version: link:../../packages/server
 
+  examples/telemetry:
+    dependencies:
+      '@gbot/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+      '@gbot/server':
+        specifier: workspace:*
+        version: link:../../packages/server
+
   examples/vm-computer:
     dependencies:
       '@earendil-works/pi-ai':
@@ -441,6 +450,9 @@ importers:
       '@earendil-works/pi-env':
         specifier: 1.4.0
         version: 1.4.0(@aws-sdk/credential-provider-node@3.972.92)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(ws@8.22.1)(zod@4.6.7)
+      '@earendil-works/pi-telemetry':
+        specifier: 1.4.0
+        version: 1.4.0
       typebox:
         specifier: 1.3.27
         version: 1.3.27
@@ -466,6 +478,9 @@ importers:
       '@earendil-works/pi-durable':
         specifier: 1.4.0
         version: 1.4.0(@aws-sdk/credential-provider-node@3.972.92)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(ws@8.22.1)(zod@4.6.7)
+      '@earendil-works/pi-telemetry':
+        specifier: 1.4.0
+        version: 1.4.0
       '@gbot/computer':
         specifier: workspace:*
         version: link:../computer
