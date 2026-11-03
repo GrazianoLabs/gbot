@@ -3,12 +3,13 @@
 //   node packages/server/src/cli.ts serve [--config <file>] [--data <dir>] [--faux]
 //   node packages/server/src/cli.ts chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]
 //   node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]
-//   node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--since <date>] [--until <date>] [--no-email-bodies] [--out <file>]
+//   node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>]] [--out <file>]
 //   node packages/server/src/cli.ts eval run <suite-module> [--k <n>] [--model <id>] [--concurrency <n>] [--only <ids>] [--out <dir>] [--keep] [--faux]
 //   node packages/server/src/cli.ts eval report <run-dir>
 //   node packages/server/src/cli.ts eval compare <baseline> <run> [--max-drop <share>]
 //   node packages/server/src/cli.ts eval chaos <suite-module> [--kills <n>] [--events <n>] [--seed <n>] [--faux] ...
 //   node packages/server/src/cli.ts eval gym <suite-module> [--out <file>]
+//   node packages/server/src/cli.ts eval capture <turn> [--config <file>] [--agent <name>] [--out <file>]
 //
 // `serve` runs the gbot server for a config file (default ./gbot.config.ts): its agents, their routers and channels,
 // and the HTTP and WebSocket API, until Ctrl-C. See "The gbot server" in docs/PROGRAMMERS_MANUAL.md.
@@ -22,7 +23,11 @@
 // watch unless `--control` is given. The page's link carries a token: GBOT_VIEW_TOKEN, or a new random one.
 //
 // `export` writes the agent's turns as NeMo Gym rollout JSONL: from the running server's API when it is up (it owns the
-// storage), else from the storage itself. See "Exporting rollouts" in docs/PROGRAMMERS_MANUAL.md.
+// storage), else from the storage itself. With `--sft`, it writes the turns rewarded at least `--min-reward` (default
+// 0.8) as chat-format SFT JSONL instead. See "Exporting rollouts" in docs/PROGRAMMERS_MANUAL.md.
+//
+// `eval capture` writes a suite file with one case made from a live turn, such as one the owner rated badly. See
+// "Feedback and online evaluation" in docs/PROGRAMMERS_MANUAL.md.
 //
 // `eval` runs an eval suite (the module's default export or `suite`, made with defineSuite()) and writes its results
 // under <dir> (default .eval); `eval report` prints a run's report; `eval gym` writes the suite as NeMo Gym input
@@ -32,7 +37,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { networkInterfaces } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -57,11 +62,13 @@ import {
 import { Delivery } from "./delivery.ts";
 import { address } from "./email.ts";
 import { gymLines, runSuite, type Suite, type SuiteSummary } from "./eval.ts";
+import { captureCase, findTurn } from "./eval-capture.ts";
 import { runChaos } from "./eval-chaos.ts";
 import { compareSummaries, loadSummary, runVariants } from "./eval-compare.ts";
+import { Feedback, type TurnRef, thumbs } from "./feedback.ts";
 import { Helpers } from "./helpers.ts";
 import { Reviewer } from "./review.ts";
-import { exportAgentRollouts, rolloutLines } from "./rollouts.ts";
+import { exportAgentRollouts, type Rollout, rolloutLines, sftExamples } from "./rollouts.ts";
 import { Outbox } from "./router.ts";
 import { Routines } from "./routines.ts";
 import { Secrets } from "./secrets.ts";
@@ -72,13 +79,15 @@ import { type HostPort, startViewServer, viewUrl } from "./view.ts";
 const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
        gbot chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]
        gbot view [--listen <host:port>] [--vnc <host:port>] [--control]
-       gbot export [--config <file>] [--agent <name>] [--since <date>] [--until <date>] [--no-email-bodies] [--out <file>]
+       gbot export [--config <file>] [--agent <name>] [--since <date>] [--until <date>] [--no-email-bodies]
+                   [--sft [--min-reward <r>]] [--out <file>]
        gbot eval run <suite-module> [--k <n>] [--model <id>] [--variants <names>] [--concurrency <n>] [--only <ids>]
                      [--out <dir>] [--keep] [--faux] [--baseline <file>] [--save-baseline <file>] [--max-drop <share>]
        gbot eval report <run-dir>
        gbot eval compare <baseline> <run> [--max-drop <share>]
        gbot eval chaos <suite-module> [--kills <n>] [--events <n>] [--seed <n>] [--k <n>] [--only <ids>] [--out <dir>] [--faux]
        gbot eval gym <suite-module> [--out <file>]
+       gbot eval capture <turn> [--config <file>] [--agent <name>] [--out <file>]
 
   serve                run the gbot server for the config file until Ctrl-C: its agents and the HTTP and WebSocket API
   --config <file>      the config file (default ./${CONFIG_FILE}); it exports defineConfig({ agent, ... }) or
@@ -89,6 +98,7 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
   chat [<agent-module>] talk to an agent on stdin: the module's (default export or \`agent\`), else the config's
   --agent <name>       which of the config's agents (default: the first)
   --data <dir>         storage directory; the agent lives in <dir>/<name>.sqlite (default: the config's, else .data)
+                       in chat, /good or /bad (with an optional note) rates the last answer
 
   view                 serve a page that shows the agent's screen, until Ctrl-C
   --listen <host:port> where the page listens (default 127.0.0.1:6080; 0.0.0.0:6080 for other machines)
@@ -100,6 +110,7 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
                        server (token: http.token, else GBOT_TOKEN), else reads the storage while the server is stopped
   --since, --until     only turns whose input arrived in [since, until): a date or an ISO time
   --no-email-bodies    replace the bodies of emails the agent received or sent with send_email
+  --sft                write the turns rewarded at least --min-reward (default 0.8) as chat-format SFT JSONL
   --out <file>         write to a file instead of stdout
 
   eval run             run an eval suite (the module's default export or \`suite\`) and write results.jsonl,
@@ -121,6 +132,8 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
                        events (commits and recorded effects, from 1 to --events, default 30), restarted until it
                        finishes, then graded; --seed repeats the kill points
   eval gym             write the suite's cases as NeMo Gym input JSONL (stdout unless --out)
+  eval capture <turn>  write a suite file (stdout unless --out) with one case made from a live turn: its index, a
+                       message ID such as telegram:4711, or entry:<id>
 
   -h, --help           show this text`;
 
@@ -145,6 +158,8 @@ async function main(argv: string[]): Promise<number> {
 		if (command === "export" && positionals.length === 1) return await exportCommand(values);
 		if (command === "eval" && positionals[1] === "compare" && positionals.length === 4)
 			return await compareCommand(positionals[2] as string, positionals[3] as string, values);
+		if (command === "eval" && positionals[1] === "capture" && positionals.length === 3)
+			return await captureCommand(positionals[2] as string, values);
 		if (command === "eval" && positionals.length === 3)
 			return await evalCommand(positionals[1], positionals[2], values);
 	} catch (error) {
@@ -283,6 +298,12 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 	await sendEmail?.attach(host);
 	await memory?.attach(host);
 	compaction?.attach(host);
+	// `/good` and `/bad` rate the last answer; approvals and corrections count as implicit feedback.
+	const feedback =
+		entry.feedback === false ? undefined : new Feedback({ ...entry.feedback, judge: undefined, agent: agent.name });
+	feedback?.attach(host);
+	feedback?.watch({ approvals });
+	let lastAnswer: TurnRef | undefined;
 	approvals.subscribe((request) => console.log(`approval> ${requestText(request, "chat")}`));
 	// Helpers' reports reach the agent as inputs of their own: show them indented, and the agent's answer to each.
 	helpers?.subscribe((event) => {
@@ -333,9 +354,26 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 				const instructions = text.slice("/compact".length).trim();
 				await compaction.compact(instructions === "" ? undefined : instructions);
 				console.log("compaction> started; the summary takes effect at the next turn");
+			} else if (feedback !== undefined && /^\/(good|bad)(\s|$)/.test(text)) {
+				const [word, ...note] = text.split(/\s+/);
+				if (lastAnswer === undefined) console.log("feedback> no answer to rate yet");
+				else {
+					await feedback.record(lastAnswer, {
+						score: thumbs(word as string) as number,
+						source: "chat",
+						note: note.join(" "),
+					});
+					console.log(`feedback> ${word === "/good" ? "thumbs up" : "thumbs down"} on the last answer`);
+				}
 			} else if (text !== "") {
+				const previous = lastAnswer;
 				later(async () => {
-					console.log(`agent> ${show(await host.ask(text, { requestId: `cli:${randomUUID()}` }))}`);
+					if (previous !== undefined) await feedback?.ownerMessage(text, previous);
+					const result = await host.ask(text, { requestId: `cli:${randomUUID()}` });
+					if (result.status === "done" && result.answerId !== undefined) {
+						lastAnswer = { entry: Number(result.answerId) };
+					}
+					console.log(`agent> ${show(result)}`);
 					lines.prompt();
 				});
 			}
@@ -353,6 +391,55 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 }
 
 async function exportCommand(values: Values): Promise<number> {
+	const minReward = values["min-reward"] === undefined ? 0.8 : Number(values["min-reward"]);
+	if (!(minReward >= 0 && minReward <= 1)) throw new Error("--min-reward must be from 0 to 1");
+	if (values["min-reward"] !== undefined && !values.sft) throw new Error("--min-reward goes with --sft");
+	const loaded = await loadRollouts(values);
+	if (typeof loaded === "number") return loaded;
+	const { rollouts, skipped, source, name } = loaded;
+	const text = values.sft
+		? sftExamples(rollouts, minReward)
+				.map((example) => `${JSON.stringify(example)}\n`)
+				.join("")
+		: rolloutLines(rollouts);
+	const count = text === "" ? 0 : text.trimEnd().split("\n").length;
+	if (values.out !== undefined) await writeFile(values.out, text, { mode: 0o600 });
+	else process.stdout.write(text);
+	const what = values.sft
+		? `${count} SFT examples (of ${rollouts.length} turns, reward >= ${minReward})`
+		: `${count} rollouts`;
+	console.error(
+		`gbot: ${what} of ${name} from ${source}${skipped > 0 ? `, ${skipped} turns without a request left out` : ""}` +
+			(values.out === undefined ? "" : `, written to ${values.out}`),
+	);
+	return 0;
+}
+
+async function captureCommand(turn: string, values: Values): Promise<number> {
+	const configPath = resolve(values.config ?? CONFIG_FILE);
+	const loaded = await loadRollouts({ ...values, since: undefined, until: undefined, "no-email-bodies": false });
+	if (typeof loaded === "number") return loaded;
+	const rollout = findTurn(loaded.rollouts, turn);
+	if (rollout === undefined) {
+		console.error(`gbot: ${loaded.name} has no turn ${turn} (give its index, a message ID, or entry:<id>)`);
+		return 1;
+	}
+	const from = values.out === undefined ? process.cwd() : dirname(resolve(values.out));
+	let configImport = relative(from, configPath).split(sep).join("/");
+	if (!configImport.startsWith(".")) configImport = `./${configImport}`;
+	const text = captureCase(rollout, { agent: loaded.name, configImport });
+	if (values.out !== undefined) {
+		if (existsSync(values.out)) throw new Error(`${values.out} exists; give another --out`);
+		await writeFile(values.out, text);
+		console.error(`gbot: turn ${rollout.gbot.turn_index} of ${loaded.name} written to ${values.out} as a case`);
+	} else process.stdout.write(text);
+	return 0;
+}
+
+/** The agent's rollouts: from the running server when it is up, else from the storage. */
+async function loadRollouts(
+	values: Values,
+): Promise<{ rollouts: Rollout[]; skipped: number; source: string; name: string } | number> {
 	let config = await loadConfig(values.config ?? CONFIG_FILE);
 	if (values.data !== undefined) config = { ...config, storage: resolve(values.data) };
 	const entries = agentConfigs(config);
@@ -372,7 +459,7 @@ async function exportCommand(values: Values): Promise<number> {
 	const until = time(values.until, "--until");
 	const dropEmailBodies = values["no-email-bodies"];
 
-	let text: string;
+	let rollouts: Rollout[];
 	let skipped: number;
 	let source: string;
 	// The server owns the storage while it runs, so ask it first.
@@ -395,7 +482,11 @@ async function exportCommand(values: Values): Promise<number> {
 			);
 			return 1;
 		}
-		text = await response.text();
+		const text = await response.text();
+		rollouts = text
+			.split("\n")
+			.filter((line) => line.trim() !== "")
+			.map((line) => JSON.parse(line) as Rollout);
 		skipped = Number(response.headers.get("x-gbot-skipped") ?? 0);
 		source = `the server at ${host}:${listen.port}`;
 	} else {
@@ -420,21 +511,14 @@ async function exportCommand(values: Values): Promise<number> {
 				until,
 				dropEmailBodies,
 			});
-			text = rolloutLines(result.rollouts);
+			rollouts = result.rollouts;
 			skipped = result.skipped;
 		} finally {
 			await harness.close(BACKGROUND_CONTEXT);
 		}
 		source = storagePath;
 	}
-	const count = text === "" ? 0 : text.trimEnd().split("\n").length;
-	if (values.out !== undefined) await writeFile(values.out, text, { mode: 0o600 });
-	else process.stdout.write(text);
-	console.error(
-		`gbot: ${count} rollouts of ${name} from ${source}${skipped > 0 ? `, ${skipped} turns without a request left out` : ""}` +
-			(values.out === undefined ? "" : `, written to ${values.out}`),
-	);
-	return 0;
+	return { rollouts, skipped, source, name };
 }
 
 function parseCli(argv: string[]) {
@@ -462,6 +546,8 @@ function parseCli(argv: string[]) {
 			baseline: { type: "string" },
 			"save-baseline": { type: "string" },
 			"max-drop": { type: "string" },
+			sft: { type: "boolean", default: false },
+			"min-reward": { type: "string" },
 			kills: { type: "string" },
 			events: { type: "string" },
 			seed: { type: "string" },

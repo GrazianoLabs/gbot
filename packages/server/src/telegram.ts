@@ -5,6 +5,7 @@ import type { Webhook } from "./api.ts";
 import { type Approvals, approvalAnswer } from "./approvals.ts";
 import type { Delivery } from "./delivery.ts";
 import { sameSecret } from "./email.ts";
+import type { Feedback } from "./feedback.ts";
 import type { MessageStatus, Outbox, Router, RouterEvent } from "./router.ts";
 
 export interface TelegramSettings {
@@ -36,7 +37,7 @@ export interface TelegramUpdate {
 		readonly text?: string;
 		readonly caption?: string;
 	};
-	/** A tap on a button of an approval request. */
+	/** A tap on a button: of an approval request, or a thumbs up or down under an answer. */
 	readonly callback_query?: {
 		readonly id: string;
 		readonly from: { readonly id: number };
@@ -56,6 +57,8 @@ export interface TelegramChannelOptions extends TelegramSettings {
 	readonly delivery?: Delivery;
 	/** Send the agent's approval requests to the first owner, with Approve and Deny buttons. Needs `delivery`. */
 	readonly approvals?: Approvals;
+	/** Take thumbs up and down on answers; with `feedback.buttons`, answers carry the buttons. */
+	readonly feedback?: Feedback;
 	/** The webhook's path. Default `/v1/telegram/webhook`; a server with several agents uses `/v1/telegram/<agent>/webhook`. */
 	readonly path?: string;
 	/** The Bot API. Default `https://api.telegram.org`; tests point it at a fake. */
@@ -138,6 +141,7 @@ export class TelegramChannel {
 				text,
 				typeof target.replyTo === "number" ? target.replyTo : undefined,
 				typeof target.approval === "string" ? target.approval : undefined,
+				typeof target.feedback === "string" ? target.feedback : undefined,
 			),
 		);
 		options.approvals?.notifyOn("telegram", { chatId: options.owners[0] as number, replyTo: null });
@@ -187,9 +191,10 @@ export class TelegramChannel {
 
 	/**
 	 * Send a text to a chat, split into Telegram-sized messages; the first replies to `replyTo` when given. With
-	 * `approval`, the last carries Approve and Deny buttons for that request.
+	 * `approval`, the last carries Approve and Deny buttons for that request; with `feedback` (the ID of the message
+	 * it answers), thumbs up and down buttons.
 	 */
-	async send(chatId: number, text: string, replyTo?: number, approval?: string): Promise<void> {
+	async send(chatId: number, text: string, replyTo?: number, approval?: string, feedback?: string): Promise<void> {
 		const parts = splitText(text.trim() === "" ? "(no answer)" : text);
 		for (const [index, part] of parts.entries()) {
 			await this.call("sendMessage", {
@@ -209,9 +214,56 @@ export class TelegramChannel {
 								],
 							},
 						}
-					: {}),
+					: index === parts.length - 1 && feedback !== undefined && feedbackData(feedback, 1) !== undefined
+						? {
+								reply_markup: {
+									inline_keyboard: [
+										[
+											{ text: "👍", callback_data: feedbackData(feedback, 1) },
+											{ text: "👎", callback_data: feedbackData(feedback, 0) },
+										],
+									],
+								},
+							}
+						: {}),
 			});
 		}
+	}
+
+	/**
+	 * Take a tap on an answer's thumbs up or down. Resolves with what happened, or `undefined` when the update is not
+	 * one.
+	 */
+	async rate(update: TelegramUpdate): Promise<string | undefined> {
+		const query = update.callback_query;
+		const feedback = this.options.feedback;
+		const match = /^gbot:fb:([01]):(.+)$/.exec(query?.data ?? "");
+		if (query === undefined || match === null) return undefined;
+		if (!this.owners.has(query.from.id) || feedback === undefined) {
+			await this.call("answerCallbackQuery", { callback_query_id: query.id, text: "Not taken." });
+			return `a rating from user ${query.from.id} was not taken`;
+		}
+		const score = Number(match[1]) as 0 | 1;
+		const id = match[2] as string;
+		await feedback.record({ message: id }, { score, source: "telegram" });
+		await this.call("answerCallbackQuery", { callback_query_id: query.id, text: "Thanks!" });
+		const message = query.message;
+		if (message !== undefined) {
+			// Keep the answer; show the choice in place of the buttons, so it can be changed.
+			await this.call("editMessageReplyMarkup", {
+				chat_id: message.chat.id,
+				message_id: message.message_id,
+				reply_markup: {
+					inline_keyboard: [
+						[
+							{ text: score === 1 ? "👍 ✓" : "👍", callback_data: feedbackData(id, 1) },
+							{ text: score === 0 ? "👎 ✓" : "👎", callback_data: feedbackData(id, 0) },
+						],
+					],
+				},
+			}).catch(() => undefined);
+		}
+		return `${id}: ${score === 1 ? "thumbs up" : "thumbs down"}`;
 	}
 
 	/**
@@ -281,7 +333,11 @@ export class TelegramChannel {
 		try {
 			await delivery.deliver({
 				channel: "telegram",
-				target: { chatId: chat.chatId, replyTo: chat.messageId },
+				target: {
+					chatId: chat.chatId,
+					replyTo: chat.messageId,
+					...(this.options.feedback?.buttons === true ? { feedback: id } : {}),
+				},
 				key: `chat:${chat.chatId}`,
 				submissionId,
 			});
@@ -321,7 +377,8 @@ export class TelegramChannel {
 			this.replied.add(key);
 			if (this.replied.size > CHATS_KEPT) this.replied.delete(this.replied.values().next().value as string);
 			const text = event.status === "done" ? event.text : `I could not answer this: ${event.text}`;
-			this.track(this.send(chat.chatId, text, chat.messageId));
+			const rated = event.status === "done" && this.options.feedback?.buttons === true ? id : undefined;
+			this.track(this.send(chat.chatId, text, chat.messageId, undefined, rated));
 		}
 	}
 
@@ -341,6 +398,16 @@ export class TelegramChannel {
 			if (typeof update?.update_id !== "number") throw new Error("no update_id");
 		} catch (error) {
 			return reply(response, 400, `not a Telegram update: ${(error as Error).message}`);
+		}
+		let rated: string | undefined;
+		try {
+			rated = await this.rate(update);
+		} catch (error) {
+			return reply(response, 503, `could not take the rating: ${(error as Error).message}`);
+		}
+		if (rated !== undefined) {
+			this.options.onLog?.(`telegram: feedback ${rated}`);
+			return reply(response, 200, "ok");
 		}
 		let answered: string | undefined;
 		try {
@@ -364,6 +431,12 @@ export class TelegramChannel {
 		if (stored?.status === "unanswered") return reply(response, 503, stored.reason);
 		reply(response, 200, "ok");
 	}
+}
+
+/** A thumbs button's data, or `undefined` when the message ID makes it longer than Telegram's 64 bytes. */
+function feedbackData(id: string, score: 0 | 1): string | undefined {
+	const data = `gbot:fb:${score}:${id}`;
+	return Buffer.byteLength(data) <= 64 ? data : undefined;
 }
 
 function capitalize(text: string): string {

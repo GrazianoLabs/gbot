@@ -21,6 +21,7 @@ import {
 } from "./config.ts";
 import { Delivery } from "./delivery.ts";
 import { address, EmailChannel, emailWebhook } from "./email.ts";
+import { Feedback } from "./feedback.ts";
 import { Helpers } from "./helpers.ts";
 import type { Mcp } from "./mcp.ts";
 import type { Memory } from "./memory.ts";
@@ -85,6 +86,8 @@ export interface GbotAgent {
 	readonly telegram?: TelegramChannel;
 	/** What the agent spends, per day and model, and its budget. */
 	readonly usage: Usage;
+	/** Feedback on the agent's turns, unless `feedback: false`. */
+	readonly feedback?: Feedback;
 }
 
 export interface Gbot {
@@ -113,6 +116,8 @@ export interface Gbot {
 	readonly view?: ViewServer;
 	/** The first agent's spending. */
 	readonly usage: Usage;
+	/** The first agent's feedback, unless `feedback: false`. */
+	readonly feedback?: Feedback;
 	/** Spans and metrics of every agent: `prometheus()` is what `/metrics` serves. */
 	readonly telemetry: GbotTelemetry;
 	/** One agent by name. */
@@ -160,6 +165,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 	const closeAgents = async () => {
 		for (const agent of opened) {
 			agent.approvals.close();
+			await agent.feedback?.close();
 			await agent.router.close();
 			await agent.usage.close();
 			await agent.email?.close();
@@ -235,6 +241,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 		api: started,
 		view,
 		usage: first.usage,
+		feedback: first.feedback,
 		telemetry,
 		agent: (name) => agents.find((agent) => agent.name === name),
 		close: async () => {
@@ -342,6 +349,12 @@ async function openAgent(
 		refuseBackground: () =>
 			usage.over ? "the agent's daily budget is used up; it takes background work tomorrow" : undefined,
 	});
+	const feedback =
+		entry.feedback === false
+			? undefined
+			: new Feedback({ ...entry.feedback, agent: agent.name, models, budget: usage, onLog, now: options.now });
+	feedback?.attach(host);
+	feedback?.watch({ router, approvals });
 	let email: EmailChannel | undefined;
 	let telegram: TelegramChannel | undefined;
 	try {
@@ -353,6 +366,7 @@ async function openAgent(
 				delivery,
 				approvals,
 				sendEmail,
+				feedback,
 				agentName: agent.name,
 				...options.sendgrid,
 				onLog,
@@ -365,6 +379,7 @@ async function openAgent(
 				outbox,
 				delivery,
 				approvals,
+				feedback,
 				...(several ? { path: `/v1/telegram/${agent.name}/webhook` } : {}),
 				...options.telegram,
 				onLog,
@@ -376,7 +391,9 @@ async function openAgent(
 		if (entry.telegram !== undefined) {
 			usage.notifyOn("telegram", { chatId: entry.telegram.owners[0] as number, replyTo: null });
 		}
+		feedback?.start();
 	} catch (error) {
+		await feedback?.close();
 		await router.close();
 		await usage.close();
 		await email?.close();
@@ -401,6 +418,7 @@ async function openAgent(
 		email,
 		telegram,
 		usage,
+		feedback,
 		env,
 	};
 }

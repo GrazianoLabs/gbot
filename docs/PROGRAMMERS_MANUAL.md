@@ -283,6 +283,7 @@ export default defineConfig({
 | `approvals.timeoutMs` | 24 hours | How long the owner has to answer a request before the call is denied, unless the tool says otherwise |
 | `view` | off | `{ listen?, vnc?, control?, token? }`: serve the live view next to the API, as `gbot view` does |
 | `budget` | none | `{ dailyUsd }`: the agent's daily spending limit; see [Telemetry, cost and budgets](#telemetry-cost-and-budgets) |
+| `feedback` | on | `{ buttons?, emailHint?, implicit?, implicitWeight?, judge? }`, or `false`: thumbs, implicit signals and the nightly judge; see [Feedback and online evaluation](#feedback-and-online-evaluation) |
 | `telemetry` | off | `{ otlp?, serviceName? }` for the whole server: send spans and metrics to an OpenTelemetry collector, such as `otlp: honeycomb()`; see [Telemetry, cost and budgets](#telemetry-cost-and-budgets) |
 
 Keep secrets out of the file. Read them from the environment, as `token: process.env.GBOT_TOKEN` does.
@@ -428,6 +429,8 @@ WebSocket at `/v1/agents/researcher/events`.
 | `GET /v1/approvals` | `{ approvals: [request] }`: pending requests, oldest first, then the last 200 decided ones; see [Approvals](#approvals) |
 | `GET /v1/approvals/:code` | One request, or `404` |
 | `POST /v1/approvals/:code` | Body `{ decision: "approve" \| "deny" }`. `200` with the request, `404` for an unknown code, `409` for a request already decided or expired |
+| `POST /v1/feedback` | Body `{ message \| entry, score, note? }`: `score` from 0 to 1, or `good`, `bad`, `+1`, `-1`. `200 { ref, signal }`; see [Feedback and online evaluation](#feedback-and-online-evaluation) |
+| `GET /v1/feedback` | `{ turns: [{ ref, signals: [{ score, kind, source, weight, at, note? }] }] }` |
 | `GET /v1/usage` | `{ budget: { dailyUsd, over } \| null, days: [{ day, usd, requests, tokens, models }] }`: the agent's spending, newest day first; `?days=1..92`, default 7. See [Telemetry, cost and budgets](#telemetry-cost-and-budgets) |
 | `GET /metrics` | Every agent's metrics in Prometheus's text format, with the token; not under `/v1/agents/<name>/` |
 | `GET /v1/helpers` | `{ helpers: [{ name, profile, model, status, conversationId, createdAt, messages, tokens }] }`; see [Helpers](#helpers) |
@@ -740,8 +743,10 @@ Each line has the fields NeMo Gym reads, in OpenAI Responses API shape, plus gbo
   summary, as it did for the model.
 - `tools` are the tools offered at that request.
 - `output` holds tool calls and results, the agent's text, and its thinking as `reasoning` items.
-- `reward` is `null` in an export; the rollouts an eval run writes carry the sample's reward (see
-  [Evaluating agents](#evaluating-agents)). Rewards from the owner's feedback come later in milestone 7.
+- `reward` comes from the owner's feedback and the online judge (see
+  [Feedback and online evaluation](#feedback-and-online-evaluation)), else it is `null`; the rollouts an eval run
+  writes carry the sample's reward (see [Evaluating agents](#evaluating-agents)).
+- `--sft --min-reward 0.8` writes the well-rated turns as SFT JSONL instead.
 - `gbot.requests` gives each model request's model, finish reason, tokens and `cost_usd` (at the model's catalog price).
 - `gbot.signals` counts tool calls and tool errors, and flags a turn that ended without an answer or with an error.
 - `--no-email-bodies` (or `?email_bodies=drop`) replaces the bodies of emails the agent received, and of emails it
@@ -753,6 +758,68 @@ Each line has the fields NeMo Gym reads, in OpenAI Responses API shape, plus gbo
 Rollouts hold whatever the owner and the agent said. Keep them on the host unless you have checked them.
 
 Example: [rollout-export](../examples/rollout-export/src/main.ts) exports two turns, with and without email bodies.
+
+### Feedback and online evaluation
+
+The owner's opinion of the agent's turns, kept in the agent's storage and turned into rewards in the rollout export:
+
+| Signal | How | Kind |
+| --- | --- | --- |
+| 👍 or 👎 under a Telegram answer | Tap a button; a second tap changes the rating | explicit |
+| An email reply of `+1` or `-1` (or 👍, 👎) | Reply to the answer; words after it are kept as a note: `-1 too long` | explicit |
+| `POST /v1/feedback` | `{ "message": "telegram:4711", "score": "good", "note": "..." }`, or `{ "entry": 812, "score": 0.5 }` | explicit |
+| `/good` or `/bad` in `gbot chat` | Rates the last answer; `/bad wrong date` keeps a note | explicit |
+| An approval the owner grants or denies | A 1 or a 0 on the turn that asked | implicit |
+| A next message that reads like a correction | Within 30 minutes of an answer, `No, ...`, `That's wrong`, `I said ...`, `Actually, ...`: a 0 on that answer's turn | implicit |
+| The nightly judge, when `feedback.judge` is set | Haiku 5.5 reads a sample of yesterday's turns and scores them on a rubric | judge |
+
+```typescript
+export default defineConfig({
+	agent,
+	feedback: {
+		buttons: true,            // thumbs under Telegram answers (default)
+		emailHint: true,          // "Reply +1 or -1 to rate this answer." under email answers (default false)
+		implicitWeight: 0.3,      // an implicit signal's weight next to 1 for a thumbs (default)
+		judge: { sample: 0.1, at: "03:00", model: { provider: "anthropic", modelId: "claude-haiku-5-5" } },
+	},
+	budget: { dailyUsd: 2 },
+});
+```
+
+- Feedback is on unless `feedback: false`. Without `judge`, nothing runs at night. A message ID is the router's
+  (`telegram:<update_id>`, `email:<Message-ID>`, `http:<id>`): `POST /v1/messages` returns it, and an exported turn
+  lists its own in `gbot.message_ids`.
+- Signals live in the `gbot.feedback` document, keyed by the turn they judge: a message it answered, one of its entries,
+  or a time during it (an approval's). The owner's newest thumbs on a turn replaces the older one; implicit and judge
+  signals add up. `GET /v1/feedback` lists them.
+- An email rating finds its turn through the reply's `References` header (the owner's message the answer replied to),
+  so reply to the answer itself.
+- **Rewards.** In the export, a turn's `reward` is the weighted mean of the owner's signals (a thumbs weighs 1, an
+  implicit signal `implicitWeight`); a turn the owner said nothing about takes the judge's score; else `null`.
+  `gbot.reward` gives the source (`feedback`, `implicit` or `judge`) and the signals. The schema stays
+  `gbot-rollout/1`.
+- **The online judge.** Each night at `judge.at` (server time, default `03:00`) it judges a sample of yesterday's turns
+  (`sample`, default 0.1; the same turn is in or out every time) against `rubric` (default: did what the owner asked,
+  correctly and to the point, without unwanted actions). Its requests count against the daily budget, and it skips a
+  night when the budget is used up. A night missed while the server was down is judged at the next start.
+  `gbot.feedback.judgeDay("2026-11-03")` runs one day now.
+- **SFT data.** `gbot export --sft --min-reward 0.8` writes the turns rewarded at least 0.8 as chat-format SFT JSONL,
+  one turn a line: `messages` (`system`, `user`, `assistant` with `tool_calls`, `tool`), `tools`, and `metadata`
+  (agent, conversation, turn, reward and its source). This is rejection sampling, the usual step before RL on an
+  open-weights model; Anthropic's terms limit using Claude's outputs to train competing models.
+- **A bad turn becomes a test.** `gbot eval capture <turn>` writes a suite file with one case: the turn's message
+  after the two before it, the answer it gave and its rating as comments, and a grader stub to replace. `<turn>` is a
+  turn index, a message ID or `entry:<id>`. The agent's memory, files and routines at the time are not captured; add
+  a `setup` when the answer depends on them.
+
+```bash
+gbot export --sft --min-reward 0.8 --out sft.jsonl
+gbot eval capture telegram:4711 --out evals/date-bug.ts
+gbot eval run evals/date-bug.ts
+```
+
+Example: [feedback-agent](../examples/feedback-agent/src/main.ts) rates one answer over HTTP, corrects another, runs
+the judge, and shows each turn's reward, the SFT examples and the captured case.
 
 ### Postgres storage
 
@@ -2603,6 +2670,13 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `refreshingToken` | `({ clientId, clientSecret?, refreshToken, tokenUrl?, marginMs? }) => () => Promise<string>` | `Bearer <token>`, renewed before it expires; a header value |
 | `exportRollouts` | `(conversation, { agent, since?, until?, dropEmailBodies? }, context?) => Promise<{ rollouts, skipped }>` | The rollouts of a conversation, such as `gbot.host.root`; see [Exporting rollouts](#exporting-rollouts) |
 | `rolloutLines`, `ROLLOUT_SCHEMA`, `redactEmail` | | JSONL text; `gbot-rollout/1`; the email redaction |
+| `Feedback` | `new Feedback({ agent, models?, budget?, ...FeedbackSettings })` | An agent's feedback: `attach(host)`, `record(ref, { score, kind?, source, note? })`, `list()`, `watch({ router?, approvals? })`, `ownerMessage(text, previous?)`, `start()`, `judgeDay(day, { once? })`, `close()`; `gbot.feedback` is the server's. See [Feedback and online evaluation](#feedback-and-online-evaluation) |
+| `FeedbackDoc`, `TurnRef`, `FeedbackSignal`, `TurnFeedback`, `RewardInfo` | | The `gbot.feedback` document and its shapes |
+| `rewardOf`, `signalsForTurn`, `refKey`, `thumbs`, `looksLikeCorrection` | | How signals become a reward, find their turn, are keyed, and are read from words |
+| `sftExamples` | `(rollouts, minReward = 0.8) => SftExample[]` | The turns rewarded at least `minReward` as chat-format SFT examples |
+| `captureCase`, `findTurn` | `(rollout, { agent, configImport, context? }) => string`; `(rollouts, turn) => Rollout \| undefined` | What `gbot eval capture` writes, and the turn it names |
+| `judgeRollout`, `rolloutTranscript` | `(rollout, rubric, models, { model?, context? }?) => Promise<Verdict>` | The judge on one exported turn, as the online judge runs it |
+| `router.observe`, `approvals.onDecided`, `usage.charge` | | Hooks the feedback uses: each new message with its text, each decision, a cost made outside a turn |
 | `defineSuite` | `(suite: Suite) => Suite` | `{ name, agent, cases, graders?, k?, concurrency?, extensions?, computer?, machine?, world?, variants? }`, checked; see [Evaluating agents](#evaluating-agents) |
 | `EvalCase` | `{ id, input?, steps?, user?, graders?, setup?, tags?, expected?, timeoutMs? }` | `input` is a message or several, `steps` messages and `{ wait }`/`{ until }`, `user` a `SimulatedUser`; `setup({ workdir, env, exec, case, sample })` runs first |
 | `World`, `SimulatedUser`, `Step`, `WorldRecord`, `ApprovalPolicy` | | A suite's simulated world, its user, a case's steps, what `run.world` holds, how approvals are answered |
@@ -2656,7 +2730,8 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `RoutineTask`, `routineInput`, `nextRun`, `missedRuns`, `chooseRuns` | | The task and its scheduling rules, exported for tests |
 | CLI | `node packages/server/src/cli.ts serve [--config <file>] [--data <dir>] [--faux]` | Section 6 |
 | CLI | `node packages/server/src/cli.ts chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]` | Section 6; `pnpm gbot` from the repo root |
-| CLI | `node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--data <dir>] [--since <date>] [--until <date>] [--no-email-bodies] [--out <file>]` | [Exporting rollouts](#exporting-rollouts) |
+| CLI | `node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--data <dir>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>]] [--out <file>]` | [Exporting rollouts](#exporting-rollouts) |
+| CLI | `node packages/server/src/cli.ts eval capture <turn> [--config <file>] [--agent <name>] [--out <file>]` | [Feedback and online evaluation](#feedback-and-online-evaluation) |
 | CLI | `node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]` | Section 6; token from `GBOT_VIEW_TOKEN` or random |
 
 ### `@gbot/computer`
@@ -2698,4 +2773,4 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 | Feature | Milestone |
 | --- | --- |
 | MCP servers inside the microVM, OAuth sign-in for MCP servers | Later |
-| Stub MCP servers in a simulated world, feedback rewards, NeMo Gym endpoint | 7 |
+| Stub MCP servers in a simulated world, NeMo Gym endpoint | 7 |

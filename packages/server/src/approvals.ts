@@ -103,6 +103,7 @@ export class Approvals {
 	private readonly targets: { channel: string; target: DeliveryTarget }[] = [];
 	private readonly waiters = new Map<string, Set<(request: ApprovalRequest) => void>>();
 	private readonly listeners = new Set<(request: ApprovalRequest) => void>();
+	private readonly decisions = new Set<(request: ApprovalRequest) => void>();
 	private host?: AgentHost;
 	private closing = false;
 
@@ -149,6 +150,12 @@ export class Approvals {
 		return () => this.listeners.delete(listener);
 	}
 
+	/** Hear each request the owner approves or denies, such as to read it as feedback. Returns a function that stops. */
+	onDecided(listener: (request: ApprovalRequest) => void): () => void {
+		this.decisions.add(listener);
+		return () => this.decisions.delete(listener);
+	}
+
 	/** Pending requests first, oldest first, then decided ones, newest first. */
 	async list(context: Context = BACKGROUND_CONTEXT): Promise<ApprovalRequest[]> {
 		const store = await this.requireHost().harness.snapshot(ApprovalsDoc, context);
@@ -191,7 +198,16 @@ export class Approvals {
 			return { ok: true, request: next };
 		}, context);
 		if (result.request !== undefined && result.request.status !== "pending") this.wake(result.request);
-		if (result.ok) this.options.onLog?.(`approvals: ${key} ${result.request.status} (${by})`);
+		if (result.ok) {
+			this.options.onLog?.(`approvals: ${key} ${result.request.status} (${by})`);
+			for (const listener of this.decisions) {
+				try {
+					listener(result.request);
+				} catch {
+					// A listener must not change the decision.
+				}
+			}
+		}
 		return result;
 	}
 

@@ -4,6 +4,7 @@
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
 import type { Conversation, EntryRecord, Harness } from "@earendil-works/pi-durable";
+import { FeedbackDoc, type RewardInfo, rewardOf, signalsForTurn, type TurnFeedback } from "./feedback.ts";
 import { HelpersDoc } from "./helpers.ts";
 
 export const ROLLOUT_SCHEMA = "gbot-rollout/1";
@@ -17,6 +18,8 @@ export interface RolloutOptions {
 	readonly until?: Date;
 	/** Replace the bodies of emails the agent received, and of emails it sent with `send_email`. Default false. */
 	readonly dropEmailBodies?: boolean;
+	/** The feedback on the turns, which becomes their `reward`; `exportAgentRollouts()` reads the agent's own. */
+	readonly feedback?: readonly TurnFeedback[];
 }
 
 type Item = Record<string, unknown>;
@@ -44,7 +47,10 @@ export interface Rollout {
 			readonly input_tokens_details: { readonly cached_tokens: number };
 		};
 	};
-	/** `null` in an export; a case's reward from 0 to 1 in the rollouts an eval run writes. */
+	/**
+	 * From 0 to 1: in an export, from the feedback on the turn (`gbot.reward` says which), else `null`; in the
+	 * rollouts an eval run writes, the case's reward.
+	 */
 	readonly reward: number | null;
 	readonly agent_ref: { readonly type: "responses_api_agents"; readonly name: string };
 	readonly gbot: {
@@ -62,6 +68,8 @@ export interface Rollout {
 			readonly parent_turn_index: number | null;
 		};
 		readonly channels: string[];
+		/** The router's IDs of the messages the turn answered, such as `telegram:4711`. */
+		readonly message_ids?: string[];
 		readonly routine?: string;
 		readonly started_at: string;
 		readonly ended_at: string;
@@ -87,6 +95,8 @@ export interface Rollout {
 			readonly error: boolean;
 		};
 		readonly email_bodies_dropped: boolean;
+		/** Where an exported turn's reward came from, and the signals behind it; absent when it has none. */
+		readonly reward?: RewardInfo;
 	};
 }
 
@@ -110,14 +120,19 @@ export async function exportAgentRollouts(
 	options: RolloutOptions,
 	context: Context = BACKGROUND_CONTEXT,
 ): Promise<RolloutExport> {
-	const main = await exportRollouts(root, options, context);
+	const feedback = options.feedback ?? Object.values((await harness.snapshot(FeedbackDoc, context))?.turns ?? {});
+	const main = await exportRollouts(root, { ...options, feedback }, context);
 	const rollouts = [...main.rollouts];
 	let skipped = main.skipped;
 	const state = await harness.snapshot(HelpersDoc, root.id, context);
 	for (const [name, helper] of Object.entries(state?.helpers ?? {})) {
 		const conversation = await harness.conversation(helper.conversationId, context);
 		if (conversation === undefined) continue;
-		const result = await exportRollouts(conversation, { ...options, agent: `${options.agent}/${name}` }, context);
+		const result = await exportRollouts(
+			conversation,
+			{ ...options, agent: `${options.agent}/${name}`, feedback: [] },
+			context,
+		);
 		skipped += result.skipped;
 		for (const rollout of result.rollouts) {
 			const sentAt = helper.sent[rollout.gbot.turn_index];
@@ -221,6 +236,20 @@ export async function exportRollouts(
 		);
 		const routine =
 			input.kind === "gbot.routine" ? String((input.data as { name?: unknown })?.name ?? "") : undefined;
+		const next = entries[starts[turn + 1] ?? -1];
+		const nextAt = (next?.model?.[0] as { timestamp?: number } | undefined)?.timestamp ?? Number.POSITIVE_INFINITY;
+		const ids = (input.data as { ids?: unknown } | undefined)?.ids;
+		const { reward, info } =
+			options.feedback === undefined || options.feedback.length === 0
+				? { reward: null, info: undefined }
+				: rewardOf(
+						signalsForTurn(options.feedback, {
+							messageIds: Array.isArray(ids) ? ids.map(String) : [],
+							entryIds: new Set(turnEntries.map((entry) => Number(entry.id))),
+							from: startedAt,
+							to: nextAt,
+						}),
+					);
 		rollouts.push({
 			schema: ROLLOUT_SCHEMA,
 			responses_create_params: {
@@ -243,7 +272,7 @@ export async function exportRollouts(
 					input_tokens_details: { cached_tokens: sum((request) => request.cache_read_tokens) },
 				},
 			},
-			reward: null,
+			reward,
 			agent_ref: { type: "responses_api_agents", name: options.agent },
 			gbot: {
 				agent: options.agent,
@@ -252,6 +281,7 @@ export async function exportRollouts(
 				input_entry_id: Number(input.id),
 				trigger: routine === undefined ? "message" : "routine",
 				channels: channelsOf(input),
+				...(Array.isArray(ids) && ids.length > 0 ? { message_ids: ids.map(String) } : {}),
 				...(routine === undefined ? {} : { routine }),
 				started_at: new Date(startedAt).toISOString(),
 				ended_at: new Date(endedAt).toISOString(),
@@ -264,6 +294,7 @@ export async function exportRollouts(
 					error: answers.some((answer) => answer.stopReason === "error" || answer.stopReason === "aborted"),
 				},
 				email_bodies_dropped: options.dropEmailBodies === true,
+				...(info === undefined ? {} : { reward: info }),
 			},
 		});
 	}
@@ -396,4 +427,73 @@ export function redactEmail(text: string, emailTexts: ReadonlySet<string>): stri
 		out = [...subjects, REMOVED].join("\n\n");
 	}
 	return out;
+}
+
+/** One line of an SFT export: a turn as chat messages, with the tools the agent had. */
+export interface SftExample {
+	readonly messages: Record<string, unknown>[];
+	readonly tools: Record<string, unknown>[];
+	readonly metadata: {
+		readonly agent: string;
+		readonly conversation_id: string;
+		readonly turn_index: number;
+		readonly reward: number;
+		readonly reward_source: string;
+	};
+}
+
+/**
+ * The turns whose reward is at least `minReward`, as supervised fine-tuning examples in the chat format (`messages`
+ * with `system`, `user`, `assistant` with `tool_calls`, and `tool` roles, plus `tools`): rejection sampling, the
+ * usual first step before RL. Turns without a reward are left out.
+ */
+export function sftExamples(rollouts: readonly Rollout[], minReward = 0.8): SftExample[] {
+	const examples: SftExample[] = [];
+	for (const rollout of rollouts) {
+		if (rollout.reward === null || rollout.reward < minReward) continue;
+		const messages: Record<string, unknown>[] = [];
+		let assistant: { role: "assistant"; content: string; tool_calls?: Record<string, unknown>[] } | undefined;
+		const flush = () => {
+			if (assistant !== undefined) messages.push(assistant);
+			assistant = undefined;
+		};
+		const items = [...rollout.responses_create_params.input, ...rollout.response.output];
+		for (const item of items) {
+			if (item.type === "message") {
+				const text = (item.content as { text?: string }[]).map((part) => part.text ?? "").join("");
+				if (item.role === "assistant") {
+					assistant ??= { role: "assistant", content: "" };
+					assistant.content = assistant.content === "" ? text : `${assistant.content}\n\n${text}`;
+				} else {
+					flush();
+					messages.push({ role: item.role === "developer" ? "system" : String(item.role), content: text });
+				}
+			} else if (item.type === "function_call") {
+				assistant ??= { role: "assistant", content: "" };
+				assistant.tool_calls = [
+					...(assistant.tool_calls ?? []),
+					{ id: item.call_id, type: "function", function: { name: item.name, arguments: item.arguments } },
+				];
+			} else if (item.type === "function_call_output") {
+				flush();
+				messages.push({ role: "tool", tool_call_id: item.call_id, content: String(item.output ?? "") });
+			}
+		}
+		flush();
+		examples.push({
+			messages,
+			tools: rollout.responses_create_params.tools.map((tool) => ({
+				type: "function",
+				function: { name: tool.name, description: tool.description, parameters: tool.parameters },
+			})),
+			metadata: {
+				agent: rollout.gbot.agent,
+				conversation_id: rollout.gbot.conversation_id,
+				turn_index: rollout.gbot.turn_index,
+				reward: rollout.reward,
+				reward_source: rollout.gbot.reward?.source ?? "eval",
+			},
+		});
+	}
+	return examples;
 }

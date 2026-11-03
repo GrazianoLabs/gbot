@@ -171,7 +171,7 @@ describe("durable delivery", () => {
 		await until(() => delivered().length === 1, "the answer");
 		await new Promise((resolve) => setTimeout(resolve, 300));
 		expect(delivered()).toHaveLength(1);
-		expect(delivered()[0]!.body).toEqual({
+		expect(delivered()[0]!.body).toMatchObject({
 			chat_id: 42,
 			text: "echo: Hello\n\nare you there?",
 			reply_parameters: { message_id: 10, allow_sending_without_reply: true },
