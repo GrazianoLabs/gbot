@@ -11,7 +11,7 @@ import type { AgentHost } from "./agent-host.ts";
 import type { ApprovalRequest } from "./approvals.ts";
 import { type Criterion, judgeRollout } from "./judges.ts";
 import { exportRollouts, type Rollout } from "./rollouts.ts";
-import type { Router } from "./router.ts";
+import type { MessageRouter } from "./router.ts";
 import { dayOf } from "./usage.ts";
 
 /**
@@ -155,7 +155,8 @@ export function thumbs(text: string): 1 | 0 | undefined {
 export class Feedback {
 	readonly options: FeedbackOptions;
 	private host?: AgentHost;
-	private readonly lastAnswer: { ids: readonly string[]; at: number } = { ids: [], at: 0 };
+	/** Each user's last answer, by user name (`""` for an agent without `users`). */
+	private readonly lastAnswers = new Map<string, { ids: readonly string[]; at: number }>();
 	private readonly stops: (() => void)[] = [];
 	private timer: NodeJS.Timeout | undefined;
 	private judging: Promise<unknown> = Promise.resolve();
@@ -228,7 +229,7 @@ export class Feedback {
 	 * owner's message that reads like a correction, within 30 minutes of an answer, is a 0 on that answer's turn.
 	 */
 	watch(sources: {
-		readonly router?: Router;
+		readonly router?: MessageRouter;
 		readonly approvals?: { onDecided(listener: (request: ApprovalRequest) => void): () => void };
 	}): void {
 		if (this.options.implicit === false) return;
@@ -237,12 +238,12 @@ export class Feedback {
 			this.stops.push(
 				router.subscribe((event) => {
 					if (event.type === "answer" && event.status === "done") {
-						this.lastAnswer.ids = event.ids;
-						this.lastAnswer.at = this.now();
+						this.lastAnswers.set(event.user ?? "", { ids: event.ids, at: this.now() });
 					}
 				}),
 				router.observe((message) => {
-					if (message.priority === "owner") void this.ownerMessage(message.text).catch(() => undefined);
+					if (message.priority === "owner")
+						void this.ownerMessage(message.text, undefined, message.user).catch(() => undefined);
 				}),
 			);
 		}
@@ -271,12 +272,13 @@ export class Feedback {
 	 * An owner's message: a correction of the last answer is a 0 on its turn. `gbot chat`, which has no router, passes
 	 * the turn it answered last.
 	 */
-	async ownerMessage(text: string, previous?: TurnRef): Promise<boolean> {
+	async ownerMessage(text: string, previous?: TurnRef, user = ""): Promise<boolean> {
 		if (this.options.implicit === false || thumbs(text) !== undefined || !looksLikeCorrection(text)) return false;
 		let ref = previous;
 		if (ref === undefined) {
-			const id = this.lastAnswer.ids[0];
-			if (id === undefined || this.now() - this.lastAnswer.at > CORRECTION_WINDOW_MS) return false;
+			const last = this.lastAnswers.get(user);
+			const id = last?.ids[0];
+			if (last === undefined || id === undefined || this.now() - last.at > CORRECTION_WINDOW_MS) return false;
 			ref = { message: id };
 		}
 		await this.record(ref, { score: 0, kind: "implicit", source: "correction", note: text.slice(0, 200) });

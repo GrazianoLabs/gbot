@@ -271,8 +271,10 @@ export default defineConfig({
 | `router.batchMs` | `800` | How long the router waits for more messages before submitting a batch; `0` submits each at once |
 | `router.maxBatch` | `4` | A batch this full is submitted at once |
 | `routines` | none | Routines the server keeps in step with this list; see [Routines](#routines) |
-| `email` | off | `{ from, owners, fromName?, apiKey?, inboundSecret?, notify?, requireAuth?, send? }`; see [Email](#email). `send` turns on the `send_email` tool: see [Emailing other people](#emailing-other-people) |
-| `telegram` | off | `{ owners, botToken?, webhookSecret?, webhookUrl?, notify? }`; see [Telegram](#telegram) |
+| `email` | off | `{ from, owners, fromName?, apiKey?, inboundSecret?, notify?, requireAuth?, send? }`; see [Email](#email). `send` turns on the `send_email` tool: see [Emailing other people](#emailing-other-people). With `users`, leave out `owners` |
+| `telegram` | off | `{ owners, botToken?, webhookSecret?, webhookUrl?, notify? }`; see [Telegram](#telegram). With `users`, leave out `owners` |
+| `users` | one owner | The people the agent serves, by name: `{ role?, email?, telegram?, token?, tools? }`, each in a conversation of their own; see [Users and roles](#users-and-roles) |
+| `roles` | none | `{ owner?, member?, guest? }`, each `{ tools: { allow?, deny? } }`: changes to what a role may use; needs `users` |
 | `approvals.tools` | none | Tools that need the owner's approval besides those marked with `requireApproval()`, by name, such as `["bash"]`; see [Approvals](#approvals) |
 | `memory` | on | `{ skills?, logDays?, scratchpadDays?, timezone? }`, or `false` for none; see [Memory](#memory) |
 | `mcp` | none | MCP servers by name: `{ url, headers? }` or `{ command, args?, env?, cwd? }`, plus `tools?`, `approval?`, `timeoutMs?`; see [MCP servers](#mcp-servers) |
@@ -365,6 +367,63 @@ boot and keeps it, and so its guest address, until its `stateDir` is deleted. Se
 Example: [multi-agent](../examples/multi-agent/src/main.ts) serves two agents, talks to each over HTTP, and emails the
 researcher through the shared Inbound Parse URL.
 
+### Users and roles
+
+Without `users`, an agent has one owner: the addresses in `email.owners` and `telegram.owners`, and whoever holds the
+server's token. With `users`, it serves several people, each by name, each with a role and the addresses they write
+from:
+
+```typescript
+export default defineConfig({
+	agent: assistant,
+	http: { listen: "127.0.0.1:8080", token: process.env.GBOT_TOKEN },
+	email: { from: "bot@agent.example.com" },        // no owners: they come from users
+	telegram: { webhookUrl: "https://gbot.example.com/v1/telegram/webhook" },
+	users: {
+		marco: { role: "owner", email: ["marco@example.com"], telegram: [123456789], token: process.env.GBOT_TOKEN_MARCO },
+		ann: { role: "member", email: ["ann@example.com"], token: process.env.GBOT_TOKEN_ANN },
+		gus: { role: "guest", telegram: [777000111], tools: { allow: ["send_to_user", "web_search"] } },
+	},
+	roles: { member: { tools: { deny: ["bash"] } } },
+});
+```
+
+Each user talks to the agent in a conversation of their own. The first owner keeps the agent's root conversation,
+where routines run; everyone else gets one at the first start that lists them, and keeps it across restarts. So users
+see neither each other's messages nor each other's context, and each answer and `send_to_user` message goes back to
+the user whose conversation it came from, on the channel they wrote on (for `send_to_user`, their first email address
+or Telegram ID). What the agent knows is shared: its notes, skills, daily logs and the owner's core profile, as are its
+computer and its approvals.
+
+| Role | May use | Approvals |
+| --- | --- | --- |
+| `owner` | Every tool | Gets approval requests and answers them, on email, Telegram or the API |
+| `member` (default) | Every tool except `schedule` and `memory_profile` (`OWNER_TOOLS`): routines run in the first owner's conversation, and the profile is theirs | A gated call waits for an owner, as the owner's own calls do |
+| `guest` | Only `send_to_user`, `memory_search`, `note_read` and `skill_load` (`GUEST_TOOLS`): no shell, files, computer, MCP or email | |
+
+`roles.<role>.tools` changes a role for all its users, and a user's own `tools` changes it for them; each `allow`
+replaces the list and each `deny` takes tools away, in that order. A user's conversation is offered only the tools
+they may use, set again at every start, and a call to any other is refused whatever the model asks. A helper a user
+starts gets that user's tools.
+
+| Channel | Who is let in | Where answers go |
+| --- | --- | --- |
+| Email | Mail from any user's `email` addresses, DKIM- or SPF-checked as before | A reply to the sender |
+| Telegram | Private messages from any user's `telegram` IDs | The same chat |
+| HTTP and WebSocket | The server's token, as the first owner; a user's `token`, as that user | An owner's token reaches every route; a member's or a guest's only `POST /v1/messages`, `GET /v1/messages/:id` (their own), `GET /v1/transcript` (their own) and `/v1/events`, which carries only their own events. Other routes answer `403` |
+
+Router events carry `user`, the user they are for. `GET /v1/rollouts` and `gbot export` take every user's turns, each
+naming its user in `gbot.user`; `?user=` and `--user <name>` keep one user's. Names are lower case letters, digits and
+dashes; addresses, IDs and tokens may each belong to one user only, and the server refuses to start otherwise. Read
+tokens from the environment, and make each at least 16 characters.
+
+Not yet per user: the core profile and the daily budget, which stay the agent's; Telegram group chats, which are still
+dropped.
+
+Example: [users-agent](../examples/users-agent/src/main.ts) serves an owner, a member and a guest over HTTP: each has
+a conversation of their own, the guest's call to the family calendar is refused, the member's token gets `403` on
+`/v1/routines`, and the export counts each user's turns.
+
 ### `gbot serve`
 
 ```bash
@@ -409,7 +468,8 @@ only from the owners listed in the config and drop the rest.
 
 ### The HTTP and WebSocket API
 
-Every route except `/v1/health` needs `Authorization: Bearer <token>`. The routes below are for a server with one agent;
+Every route except `/v1/health` needs `Authorization: Bearer <token>`: the server's token, or with `users` a user's
+(see [Users and roles](#users-and-roles) for what a user's token reaches). The routes below are for a server with one agent;
 with several, each agent's are under `/v1/agents/<name>/`, such as `POST /v1/agents/researcher/messages` and the
 WebSocket at `/v1/agents/researcher/events`.
 
@@ -426,7 +486,7 @@ WebSocket at `/v1/agents/researcher/events`.
 | `GET /v1/memory/search?q=` | `{ hits: [{ kind, id, title, snippet }] }`: full-text search over notes and logs |
 | `GET /v1/memory/notes/:id` | One note `{ id, title, text, createdAt, updatedAt }`, or `404` |
 | `POST /v1/compact` | Body `{ instructions? }` (optional). `202 { taskId }`: summarize the older context now; see [Context and compaction](#context-and-compaction) |
-| `GET /v1/rollouts` | NeMo Gym rollout JSONL (`application/x-ndjson`), one line per turn; `?since=`, `?until=` (dates or ISO times), `?email_bodies=drop`. The header `x-gbot-skipped` counts turns without a model request; see [Exporting rollouts](#exporting-rollouts) |
+| `GET /v1/rollouts` | NeMo Gym rollout JSONL (`application/x-ndjson`), one line per turn; `?since=`, `?until=` (dates or ISO times), `?email_bodies=drop`, `?user=<name>`. The header `x-gbot-skipped` counts turns without a model request; see [Exporting rollouts](#exporting-rollouts) |
 | `GET /v1/approvals` | `{ approvals: [request] }`: pending requests, oldest first, then the last 200 decided ones; see [Approvals](#approvals) |
 | `GET /v1/approvals/:code` | One request, or `404` |
 | `POST /v1/approvals/:code` | Body `{ decision: "approve" \| "deny" }`. `200` with the request, `404` for an unknown code, `409` for a request already decided or expired |
@@ -448,6 +508,7 @@ A WebSocket client sends `{ "type": "message", "text": "...", "id": "..." }` and
 | `{ type: "accepted", id }` | An owner message was taken in |
 | `{ type: "answer", ids, status, text, answerId? }` | Owner messages were answered (`text` is the reason when `status` is `unanswered`). A steer and the input it joined share one answer, so two events can carry the same `answerId`; show it once |
 | `{ type: "message", text }` | The agent called `send_to_user` |
+| `user` on the three above | With `users`: the user the event is for. A user's own WebSocket gets only theirs, and only an owner's gets `approval` |
 | `{ type: "approval", request }` | A gated tool call asks the owner; answer it with `POST /v1/approvals/:code` |
 
 ```bash
@@ -745,6 +806,8 @@ Each line has the fields NeMo Gym reads, in OpenAI Responses API shape, plus gbo
   memory, skills) as one `developer` message, then the context. After a compaction that context starts with the
   summary, as it did for the model.
 - `tools` are the tools offered at that request.
+- With `users`, each user's conversation is exported too, and `gbot.user` names whose turn it is; `--user <name>`
+  keeps one user's turns.
 - `output` holds tool calls and results, the agent's text, and its thinking as `reasoning` items.
 - `reward` comes from the owner's feedback and the online judge (see
   [Feedback and online evaluation](#feedback-and-online-evaluation)), else it is `null`; the rollouts an eval run
@@ -2814,7 +2877,12 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `Usage` | `new Usage({ budget?, delivery?, onLog? })` | One agent's spending: `attach(host, telemetry)`, `notifyOn(channel, target)`, `over`, `days(n)`, `report(n)`, `flush()`, `close()`; `gbot.usage` and each `GbotAgent.usage` |
 | `UsageDoc`, `dayOf`, `overBudget` | | The session doc that holds the totals; a local `YYYY-MM-DD`; the budget check routines run |
 | `AgentHostOptions.telemetry` | pi-telemetry `TelemetryContext` | Where the Harness records spans and metrics, such as `telemetry.forAgent(name)` |
-| `Router` | `new Router(host, { batchMs?, maxBatch?, outbox? })` | `accept(message)`, `status(id)`, `wait(id)`, `subscribe(listener)`, `close()`; see [The router](#the-router) |
+| `Router` | `new Router(host, { batchMs?, maxBatch?, outbox?, conversation? })` | `accept(message)`, `status(id)`, `wait(id)`, `subscribe(listener)`, `close()`; its messages go to `conversation` (default the root); see [The router](#the-router) |
+| `MessageRouter` | interface | What channels and the API need of a router: `Router`, or `UserRouters` |
+| `Users` | `new Users(users, roles?)` | An agent's users: `list`, `primary` (the first owner), `owners`, `get(name)`, `byEmail`, `byTelegram`, `byToken`, `may(user, tool)`. See [Users and roles](#users-and-roles) |
+| `UserConversations` | `new UserConversations(users)` | Each user's conversation: `extension` (refuses what a user may not call), `attach(host)`, `conversation(name)`, `userOf(conversationId)`, `list`; `gbot.users` is the server's |
+| `UserRouters` | `new UserRouters(users, routers)` | A `MessageRouter` with a `Router` per user: `accept({ ..., user })`, `router(name)`, `userOf(messageId)` |
+| `validateUsers`, `ROLES`, `GUEST_TOOLS`, `OWNER_TOOLS`, `UsersDoc` | | The config check, the roles, what guests get, what only owners get, the session doc of user conversations |
 | `EmailChannel` | `new EmailChannel({ ...settings, router, agentName, outbox?, apiBase?, fetch?, onLog? })` | `webhook`, `receive(email)`, `send(email)`, `close()`; `gbot.email` is the server's. See [Email](#email) |
 | `Delivery` | `new Delivery({ retryDelaysMs?, onLog? })` | Durable sends for an agent's channels: `extension`, `attach(host)`, `register(channel, send)`, `deliver({ channel, target, key?, submissionId? \| text })`, `wait(id)`. See [Delivery](#delivery) |
 | `RETRY_DELAYS_MS` | | The default waits between attempts |
@@ -2866,7 +2934,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `Secrets` | `new Secrets({ secrets, environment?, onLog? })` | An agent's secrets: `extension` (installed before the approval gates), `names`, `redact(text)`, `redactJson(value)`; `gbot.secrets` is the server's. See [Secrets](#secrets) |
 | `variableOf` | `(name) => string` | `GBOT_SECRET_<NAME>` |
 | `Helpers` | `new Helpers({ agent, profiles?, maxRunning?, tokenBudget?, exclude?, onLog? })` | An agent's helpers: `extensions` (the tool and the token budget), `attach(host)`, `list()`, `conversation(name)`, `sent(name)`, `subscribe(listener)`; `gbot.helpers` is the server's. See [Helpers](#helpers) |
-| `exportAgentRollouts` | `(harness, root, options, context?) => Promise<{ rollouts, skipped }>` | The agent's rollouts, then its helpers', linked to the agent's turns |
+| `exportAgentRollouts` | `(harness, root, options, context?) => Promise<{ rollouts, skipped }>` | The agent's rollouts, then its helpers', linked to the agent's turns; with `options.users` (`gbot.users.list`) every user's, named in `gbot.user`, and `options.user` keeps one |
 | `conversationTranscript` | `(conversation) => Promise<TranscriptItem[]>` | The transcript of any conversation, such as a helper's |
 | `approvals.ask` | `(api, { tool, args, reason, timeoutMs? }, context) => Promise<ApprovalRequest>` | Ask the owner from inside a replay-safe tool, for a call that needs approval only sometimes |
 | `ApprovalRequest` | `{ code, agent, tool, args, reason, createdAt, expiresAt, status, decidedAt?, decidedBy?, run? }` | `status` is `pending`, `approved`, `denied`, `expired` or `cancelled` |
@@ -2934,6 +3002,5 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 
 | Feature | Milestone |
 | --- | --- |
-| Several users per agent, with roles | 8 |
 | MCP servers inside the microVM, OAuth sign-in for MCP servers | 8 |
 | Stub MCP servers in a simulated world | 7 |

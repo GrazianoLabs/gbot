@@ -6,16 +6,20 @@ import type { Webhook } from "./api.ts";
 import { type Approvals, approvalAnswer } from "./approvals.ts";
 import type { Delivery, DeliveryTarget } from "./delivery.ts";
 import type { Feedback } from "./feedback.ts";
-import type { MessageStatus, Outbox, Router, RouterEvent } from "./router.ts";
+import type { MessageRouter, MessageStatus, Outbox, RouterEvent } from "./router.ts";
 import type { SendEmail, SendEmailSettings } from "./send-email.ts";
+import type { UserConversations } from "./users.ts";
 
 export interface EmailSettings {
 	/** The agent's address, such as `bot@agent.example.com`; its domain must be authenticated in SendGrid. */
 	readonly from: string;
 	/** The name shown with it. Default: the agent's name. */
 	readonly fromName?: string;
-	/** Addresses of the owner. Mail from anyone else is dropped. */
-	readonly owners: readonly string[];
+	/**
+	 * Addresses of the owner. Mail from anyone else is dropped. With the config's `users`, leave it out: every user's
+	 * `email` addresses are taken, and owners' addresses get approval requests.
+	 */
+	readonly owners?: readonly string[];
 	/** SendGrid API key with Mail Send permission. Default: `SENDGRID_API_KEY`. */
 	readonly apiKey?: string;
 	/**
@@ -24,7 +28,7 @@ export interface EmailSettings {
 	 * Default: `GBOT_EMAIL_SECRET`. Without one the agent sends mail but takes none in.
 	 */
 	readonly inboundSecret?: string;
-	/** Also email `send_to_user` messages to the first owner. Default true. */
+	/** Also email `send_to_user` messages to the user of the conversation that sent them (the first owner). Default true. */
 	readonly notify?: boolean;
 	/**
 	 * Take mail only when SendGrid saw it pass DKIM for the sender's domain, or SPF with an envelope sender of the
@@ -67,7 +71,9 @@ export interface OutboundEmail {
 }
 
 export interface EmailChannelOptions extends EmailSettings {
-	readonly router: Router;
+	readonly router: MessageRouter;
+	/** The agent's users: who each address is, and whose conversation a `send_to_user` came from. */
+	readonly users?: UserConversations;
 	readonly outbox?: Outbox;
 	/** Used for `fromName` when that is not set. */
 	readonly agentName: string;
@@ -109,6 +115,9 @@ export class EmailChannel {
 	readonly address: string;
 	private readonly options: EmailChannelOptions;
 	private readonly owners: Set<string>;
+	private readonly firstOwner: string | undefined;
+	/** With `users`: each user's addresses, lowercased, to their name. */
+	private readonly members = new Map<string, string>();
 	private readonly apiKey: string;
 	private readonly threads = new Map<string, Thread>();
 	private readonly replied = new Set<string>();
@@ -124,8 +133,17 @@ export class EmailChannel {
 		this.apiKey = apiKey;
 		if (!isAddress(options.from)) throw new Error(`email.from ${JSON.stringify(options.from)} is not an address`);
 		this.address = address(options.from);
-		if (options.owners.length === 0) throw new Error("email.owners: list at least one owner address");
-		this.owners = new Set(options.owners.map((owner) => address(owner)));
+		const owners = (
+			options.users === undefined ? (options.owners ?? []) : options.users.users.owners.flatMap((user) => user.email)
+		).map((owner) => address(owner));
+		if (options.users === undefined && owners.length === 0) {
+			throw new Error("email.owners: list at least one owner address");
+		}
+		this.owners = new Set(owners);
+		this.firstOwner = owners[0];
+		for (const user of options.users?.users.list ?? []) {
+			for (const mail of user.email) this.members.set(address(mail), user.name);
+		}
 		const secret = options.inboundSecret ?? (process.env.GBOT_EMAIL_SECRET || undefined);
 		if (secret !== undefined && !/^[\w-]{16,}$/.test(secret)) {
 			throw new Error("the email inbound secret must be at least 16 letters, digits, - or _");
@@ -144,11 +162,15 @@ export class EmailChannel {
 			}),
 		);
 		// The subject is the request's own: `Approval needed [K7Q2]: <tool>`.
-		options.approvals?.notifyOn("email", { to: options.owners[0] ?? "" });
+		if (this.firstOwner !== undefined) options.approvals?.notifyOn("email", { to: this.firstOwner });
 		if (options.outbox !== undefined && (options.notify ?? true)) {
 			this.unsubscribe.push(
-				options.outbox.subscribe((text) => {
-					const target = { to: options.owners[0] ?? "", subject: `From ${this.fromName()}` };
+				options.outbox.subscribe((text, conversationId) => {
+					// To the user whose conversation sent it, or the first owner for any other conversation.
+					const user = options.users?.userOf(conversationId);
+					const to = user === undefined ? this.firstOwner : user.email[0];
+					if (to === undefined) return;
+					const target = { to, subject: `From ${this.fromName()}` };
 					if (delivery === undefined) this.track(this.send({ ...target, text }));
 					else this.track(delivery.deliver({ channel: "email", target, text }).then(() => undefined));
 				}),
@@ -165,6 +187,7 @@ export class EmailChannel {
 		if (rated !== undefined) return rated;
 		const approvals = this.options.approvals;
 		if (approvals === undefined || this.refused(email) !== undefined) return undefined;
+		if (!this.owners.has(address(email.from))) return undefined; // only owners decide approvals
 		const body = stripQuoted(email.text ?? htmlToText(email.html ?? ""));
 		const answer = approvalAnswer(body, email.subject);
 		if (answer === undefined) return undefined;
@@ -194,10 +217,16 @@ export class EmailChannel {
 		return `feedback ${score === 1 ? "+1" : "-1"} on ${answered}`;
 	}
 
-	/** Why an email is not taken: not from an owner, or not authenticated. */
+	/** Whether mail from this address is taken: an owner's, or with `users`, any user's. */
+	private knows(sender: string): boolean {
+		return this.options.users === undefined ? this.owners.has(sender) : this.members.has(sender);
+	}
+
+	/** Why an email is not taken: not from a user, or not authenticated. */
 	private refused(email: InboundEmail): string | undefined {
 		const sender = address(email.from);
-		if (!this.owners.has(sender)) return `${sender} is not an owner`;
+		if (!this.knows(sender))
+			return `${sender} is not ${this.options.users === undefined ? "an owner" : "a user of this agent"}`;
 		if ((this.options.requireAuth ?? true) && !authenticated(email, sender)) {
 			return `mail from ${sender} passed neither DKIM nor SPF for its domain`;
 		}
@@ -208,14 +237,21 @@ export class EmailChannel {
 	receive(email: InboundEmail): { id: string } | { dropped: string } {
 		const sender = address(email.from);
 		const refused = this.refused(email);
-		if (refused !== undefined && this.owners.has(sender)) return { dropped: refused };
+		if (refused !== undefined && this.knows(sender)) return { dropped: refused };
 		if (refused !== undefined) return this.reply(email, sender) ?? { dropped: refused };
 		const messageId = header(email.headers, "Message-ID");
 		const body = stripQuoted(email.text ?? htmlToText(email.html ?? ""));
 		const subject = (email.subject ?? "").trim();
 		const text = [subject && `Subject: ${subject}`, body].filter(Boolean).join("\n\n");
 		if (text.trim() === "") return { dropped: "the email is empty" };
-		const id = this.options.router.accept({ channel: "email", id: messageId ?? undefined, text, priority: "owner" });
+		const user = this.members.get(sender);
+		const id = this.options.router.accept({
+			channel: "email",
+			id: messageId ?? undefined,
+			text,
+			priority: "owner",
+			...(user === undefined ? {} : { user }),
+		});
 		this.threads.set(id, { to: sender, subject, messageId: messageId ?? undefined });
 		if (this.threads.size > THREADS_KEPT) this.threads.delete(this.threads.keys().next().value as string);
 		return { id };
@@ -249,7 +285,7 @@ export class EmailChannel {
 			text,
 			priority: "background",
 		});
-		const owner = this.options.owners[0];
+		const owner = this.firstOwner;
 		const notice = `${sender} replied to "${thread.subject}". ${this.fromName()} has the reply.\n\n${body}`;
 		if (owner !== undefined && this.options.delivery !== undefined) {
 			const target = { to: owner, subject: `Reply from ${sender}: ${subject || thread.subject}` };

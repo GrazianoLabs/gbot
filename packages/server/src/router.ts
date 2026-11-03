@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
+	type Conversation,
+	type ConversationId,
 	defineExtension,
 	defineTool,
 	type EntryId,
@@ -27,12 +29,14 @@ export interface InboundMessage {
 	 * the agent reaches the user only by calling `send_to_user`. Default `owner`.
 	 */
 	readonly priority?: "owner" | "background";
+	/** Who sent it, by the name in the config's `users`. Default: the first owner. */
+	readonly user?: string;
 }
 
 /** What the router tells the owner's clients. */
 export type RouterEvent =
 	/** A message was taken in; it is not answered yet. */
-	| { readonly type: "accepted"; readonly id: string }
+	| { readonly type: "accepted"; readonly id: string; readonly user?: string }
 	/**
 	 * The answer to owner messages: a batch shares one. A steer joins the run already going, so its answer and the
 	 * answer to the input it joined are the same entry, with the same `answerId`; show it once.
@@ -44,15 +48,18 @@ export type RouterEvent =
 			/** The answer, or why there is none. */
 			readonly text: string;
 			readonly answerId?: EntryId;
+			/** The user the answer is for. */
+			readonly user?: string;
 	  }
 	/** The agent called `send_to_user`. */
-	| { readonly type: "message"; readonly text: string };
+	| { readonly type: "message"; readonly text: string; readonly user?: string };
 
 /** A message the router took in, as `observe()` shows it. */
 export interface ObservedMessage {
 	readonly id: string;
 	readonly text: string;
 	readonly priority: "owner" | "background";
+	readonly user?: string;
 }
 
 /** Where a message stands. */
@@ -64,7 +71,7 @@ export type MessageStatus =
 /** Delivers the agent's `send_to_user` messages. Make one, pass `outbox.extension` to the agent, then subscribe. */
 export class Outbox {
 	readonly extension: Extension;
-	private readonly listeners = new Set<(text: string) => void>();
+	private readonly listeners = new Set<(text: string, conversationId: ConversationId) => void>();
 
 	constructor() {
 		this.extension = defineExtension({
@@ -77,7 +84,7 @@ export class Outbox {
 						"routine. Your final answer to a message from the user reaches them without this tool.",
 					parameters: Type.Object({ text: Type.String({ description: "The message, in Markdown." }) }),
 					// Not replay-safe: after a crash mid-call the agent is told, instead of the user getting it twice.
-					execute: async ({ text }) => {
+					execute: async ({ text }, api) => {
 						if (this.listeners.size === 0) {
 							return {
 								output: [
@@ -85,7 +92,7 @@ export class Outbox {
 								],
 							};
 						}
-						for (const listener of this.listeners) listener(text);
+						for (const listener of this.listeners) listener(text, api.conversationId);
 						return { output: [{ type: "text", text: "Sent." }] };
 					},
 				}),
@@ -93,7 +100,8 @@ export class Outbox {
 		});
 	}
 
-	subscribe(listener: (text: string) => void): () => void {
+	/** Hear each `send_to_user` message, with the conversation that sent it. */
+	subscribe(listener: (text: string, conversationId: ConversationId) => void): () => void {
 		this.listeners.add(listener);
 		return () => this.listeners.delete(listener);
 	}
@@ -118,13 +126,29 @@ interface Record {
 
 const RECORDS_KEPT = 1000;
 
+/** What channels need of a router: `Router` for one conversation, `UserRouters` for an agent's users. */
+export interface MessageRouter {
+	accept(message: InboundMessage): string;
+	status(id: string): MessageStatus | undefined;
+	stored(id: string): Promise<MessageStatus | undefined>;
+	submission(id: string): SubmissionId | undefined;
+	wait(id: string): Promise<MessageStatus | undefined>;
+	subscribe(listener: (event: RouterEvent) => void): () => void;
+	observe(observer: (message: ObservedMessage) => void): () => void;
+	close(): Promise<void>;
+	/** Who sent a message, by user name, for a router of several users. */
+	userOf?(id: string): string | undefined;
+}
+
 /**
  * Turns inbound messages into agent inputs. It drops repeats, batches messages that arrive close together into one
  * input, lets the owner's messages steer a running turn while background ones queue behind it, and decides who hears
  * the answer: the owner's clients hear answers to the owner's messages, and nothing else.
  */
-export class Router {
+export class Router implements MessageRouter {
 	readonly host: AgentHost;
+	/** The conversation its messages go to. Default: the agent's root conversation. */
+	readonly conversation: Conversation;
 	readonly batchMs: number;
 	readonly maxBatch: number;
 	private readonly listeners = new Set<(event: RouterEvent) => void>();
@@ -141,13 +165,21 @@ export class Router {
 			readonly outbox?: Outbox;
 			/** Why background messages are refused now, such as a used-up budget; `undefined` admits them. */
 			readonly refuseBackground?: () => string | undefined;
+			readonly conversation?: Conversation;
 		} = {},
 	) {
 		this.host = host;
+		this.conversation = settings.conversation ?? host.root;
 		this.refuseBackground = settings.refuseBackground;
 		this.batchMs = settings.batchMs ?? 800;
 		this.maxBatch = settings.maxBatch ?? 4;
-		settings.outbox?.subscribe((text) => this.emit({ type: "message", text }));
+		// Its own conversation's messages; the root's router also hears any not sent from a user's conversation.
+		settings.outbox?.subscribe((text, conversationId) => {
+			const own =
+				conversationId === this.conversation.id ||
+				(this.conversation.id === host.root.id && !host.isMain(conversationId));
+			if (own) this.emit({ type: "message", text });
+		});
 	}
 
 	/** Listen to what the owner's clients should hear. Returns a function that stops listening. */
@@ -255,7 +287,7 @@ export class Router {
 	private async submit(batch: Pending, priority: "owner" | "background"): Promise<SubmissionId> {
 		// One message keeps its own request ID, so pi-durable also drops a repeat that arrives after a restart.
 		const requestId = batch.ids.length === 1 ? batch.ids[0] : `batch:${batch.ids.join(",")}`;
-		const submission = await this.host.root.submit(
+		const submission = await this.conversation.submit(
 			{
 				type: "input",
 				content: batch.texts.join("\n\n"),
@@ -274,7 +306,7 @@ export class Router {
 	}
 
 	private async answer(batch: Pending, priority: "owner" | "background", submissionId: SubmissionId): Promise<void> {
-		const result = await this.host.waitForSubmission(submissionId, BACKGROUND_CONTEXT);
+		const result = await this.host.waitForSubmission(submissionId, BACKGROUND_CONTEXT, this.conversation);
 		for (const id of batch.ids) this.settle(id, toStatus(id, result));
 		if (priority !== "owner") return;
 		this.emit(

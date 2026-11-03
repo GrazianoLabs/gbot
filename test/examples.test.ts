@@ -89,6 +89,18 @@ describe("examples", () => {
 		expect(out).toContain('rejected "It is Sydney." (0)');
 	});
 
+	it("users-agent keeps each user in their own conversation and a guest to its tools", async () => {
+		const out = await example("users-agent");
+		expect(out).toContain("-> 1 message(s) here; my tools: family_calendar, helper, memory_log, memory_profile,");
+		expect(out).toContain("-> The tool answered: Saturday: Ann's recital at 4 pm.");
+		expect(out).toMatch(
+			/ann: Thanks!\n {2}-> 2 message\(s\) here; my tools: family_calendar, helper, memory_log, memory_search,/,
+		);
+		expect(out).toContain("[error] Tool family_calendar is not available");
+		expect(out).toContain("ann reads the routines: 403");
+		expect(out).toContain("turns per user: marco 1, ann 2, gus 1");
+	});
+
 	it("the CLI prints usage for --help", async () => {
 		const out = await cli("cli-chat", ["--help"], "");
 		expect(out).toContain("usage: gbot serve [--config <file>]");

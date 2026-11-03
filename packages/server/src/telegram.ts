@@ -6,13 +6,17 @@ import { type Approvals, approvalAnswer } from "./approvals.ts";
 import type { Delivery } from "./delivery.ts";
 import { sameSecret } from "./email.ts";
 import type { Feedback } from "./feedback.ts";
-import type { MessageStatus, Outbox, Router, RouterEvent } from "./router.ts";
+import type { MessageRouter, MessageStatus, Outbox, RouterEvent } from "./router.ts";
+import type { UserConversations } from "./users.ts";
 
 export interface TelegramSettings {
 	/** The bot's token from @BotFather. Default: `TELEGRAM_BOT_TOKEN`. */
 	readonly botToken?: string;
-	/** Telegram user IDs of the owner. Messages from anyone else are dropped. */
-	readonly owners: readonly number[];
+	/**
+	 * Telegram user IDs of the owner. Messages from anyone else are dropped. With the config's `users`, leave it out:
+	 * every user's `telegram` IDs are taken, and owners' IDs answer approvals.
+	 */
+	readonly owners?: readonly number[];
 	/**
 	 * The secret Telegram sends in `X-Telegram-Bot-Api-Secret-Token` with each update: 16 to 256 letters, digits, `-`
 	 * or `_`. Default: `GBOT_TELEGRAM_SECRET`. Without one the bot sends messages but takes none in.
@@ -23,7 +27,7 @@ export interface TelegramSettings {
 	 * with Telegram (`setWebhook`, with the secret) at each start. Leave it out to register the webhook yourself.
 	 */
 	readonly webhookUrl?: string;
-	/** Also send `send_to_user` messages to the first owner. Default true. */
+	/** Also send `send_to_user` messages to the user of the conversation that sent them (the first owner). Default true. */
 	readonly notify?: boolean;
 }
 
@@ -51,7 +55,9 @@ export interface TelegramUpdate {
 }
 
 export interface TelegramChannelOptions extends TelegramSettings {
-	readonly router: Router;
+	readonly router: MessageRouter;
+	/** The agent's users: who each Telegram ID is, and whose conversation a `send_to_user` came from. */
+	readonly users?: UserConversations;
 	readonly outbox?: Outbox;
 	/** Send answers and notifications as durable deliveries: retried after a failure, and sent after a restart. */
 	readonly delivery?: Delivery;
@@ -87,6 +93,9 @@ export class TelegramChannel {
 	readonly webhook: Webhook | undefined;
 	private readonly options: TelegramChannelOptions;
 	private readonly owners: Set<number>;
+	private readonly firstOwner: number | undefined;
+	/** With `users`: each user's Telegram IDs, to their name. */
+	private readonly members = new Map<number, string>();
 	/** The bot's ID, the public part of its token before the colon. */
 	readonly botId: string;
 	private readonly token: string;
@@ -106,10 +115,20 @@ export class TelegramChannel {
 		if (!/^\d+:[\w-]+$/.test(token)) throw new Error("telegram: the bot token does not look like <id>:<secret>");
 		this.token = token;
 		this.botId = token.slice(0, token.indexOf(":"));
-		if (options.owners.length === 0 || !options.owners.every((owner) => Number.isSafeInteger(owner))) {
+		const owners =
+			options.users === undefined
+				? (options.owners ?? [])
+				: options.users.users.owners.flatMap((user) => user.telegram);
+		if (
+			options.users === undefined &&
+			(owners.length === 0 || !owners.every((owner) => Number.isSafeInteger(owner)))
+		) {
 			throw new Error("telegram.owners: list the owner's Telegram user IDs, as numbers");
 		}
-		this.owners = new Set(options.owners);
+		this.owners = new Set(owners);
+		this.firstOwner = owners[0];
+		for (const user of options.users?.users.list ?? [])
+			for (const id of user.telegram) this.members.set(id, user.name);
 		const secret = options.webhookSecret ?? (process.env.GBOT_TELEGRAM_SECRET || undefined);
 		if (secret !== undefined && !/^[\w-]{16,256}$/.test(secret)) {
 			throw new Error("the Telegram webhook secret must be 16 to 256 letters, digits, - or _");
@@ -144,11 +163,16 @@ export class TelegramChannel {
 				typeof target.feedback === "string" ? target.feedback : undefined,
 			),
 		);
-		options.approvals?.notifyOn("telegram", { chatId: options.owners[0] as number, replyTo: null });
+		if (this.firstOwner !== undefined) {
+			options.approvals?.notifyOn("telegram", { chatId: this.firstOwner, replyTo: null });
+		}
 		if (options.outbox !== undefined && (options.notify ?? true)) {
-			const first = options.owners[0] as number;
 			this.unsubscribe.push(
-				options.outbox.subscribe((text) => {
+				options.outbox.subscribe((text, conversationId) => {
+					// To the user whose conversation sent it, or the first owner for any other conversation.
+					const user = options.users?.userOf(conversationId);
+					const first = user === undefined ? this.firstOwner : user.telegram[0];
+					if (first === undefined) return;
 					if (options.delivery === undefined) this.track(this.send(first, text));
 					else {
 						const target = { chatId: first, replyTo: null };
@@ -157,6 +181,11 @@ export class TelegramChannel {
 				}),
 			);
 		}
+	}
+
+	/** Whether a Telegram user may talk to the agent: an owner, or with `users`, any user. */
+	private knows(id: number): boolean {
+		return this.options.users === undefined ? this.owners.has(id) : this.members.has(id);
 	}
 
 	/** Register `webhookUrl` with Telegram, when it is set. `gbot serve` calls this at start. */
@@ -174,7 +203,10 @@ export class TelegramChannel {
 		const message = update.message;
 		if (message === undefined) return { dropped: "not a new message" };
 		const sender = message.from?.id;
-		if (sender === undefined || !this.owners.has(sender)) return { dropped: `user ${sender ?? "?"} is not an owner` };
+		if (sender === undefined || !this.knows(sender))
+			return {
+				dropped: `user ${sender ?? "?"} is not ${this.options.users === undefined ? "an owner" : "a user of this agent"}`,
+			};
 		if (message.chat.type !== "private") return { dropped: `a message in a ${message.chat.type} chat` };
 		const text = (message.text ?? message.caption ?? "").trim();
 		if (text === "") return { dropped: "the message has no text" };
@@ -183,6 +215,7 @@ export class TelegramChannel {
 			id: String(update.update_id),
 			text,
 			priority: "owner",
+			...(this.members.has(sender) ? { user: this.members.get(sender) } : {}),
 		});
 		this.chats.set(id, { chatId: message.chat.id, messageId: message.message_id });
 		if (this.chats.size > CHATS_KEPT) this.chats.delete(this.chats.keys().next().value as string);
@@ -239,7 +272,7 @@ export class TelegramChannel {
 		const feedback = this.options.feedback;
 		const match = /^gbot:fb:([01]):(.+)$/.exec(query?.data ?? "");
 		if (query === undefined || match === null) return undefined;
-		if (!this.owners.has(query.from.id) || feedback === undefined) {
+		if (!this.knows(query.from.id) || feedback === undefined) {
 			await this.call("answerCallbackQuery", { callback_query_id: query.id, text: "Not taken." });
 			return `a rating from user ${query.from.id} was not taken`;
 		}

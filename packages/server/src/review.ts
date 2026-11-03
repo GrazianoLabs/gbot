@@ -171,7 +171,7 @@ export class Reviewer {
 		tool: string,
 		args: JsonObject,
 		reason: string,
-		api: Pick<ToolExecutionApi, "models" | "env">,
+		api: Pick<ToolExecutionApi, "models" | "env" | "conversationId">,
 		context: Context,
 	): Promise<Review> {
 		const command = tool === "bash" && typeof args.command === "string" ? args.command : undefined;
@@ -192,7 +192,7 @@ export class Reviewer {
 			call: command ?? JSON.stringify(args, null, 2),
 			cwd: api.env?.cwd,
 			reason,
-			request: await this.latestRequest(),
+			request: await this.latestRequest(api.conversationId),
 		});
 		try {
 			const now = Date.now();
@@ -218,10 +218,10 @@ export class Reviewer {
 	}
 
 	/** The last user input of the agent's conversation: what the owner, or a routine, asked for. */
-	private async latestRequest(): Promise<string> {
+	private async latestRequest(conversationId: unknown): Promise<string> {
 		const host = this.host;
 		if (host === undefined) return "";
-		const view = await host.root.viewState(BACKGROUND_CONTEXT);
+		const view = await (host.main(conversationId) ?? host.root).viewState(BACKGROUND_CONTEXT);
 		try {
 			for (const entry of [...view.value.entries].reverse()) {
 				const text = userText(entry);

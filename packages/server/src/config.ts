@@ -20,6 +20,7 @@ import type { SecretSettings } from "./secrets.ts";
 import type { TelegramSettings } from "./telegram.ts";
 import type { OtlpOptions, TelemetryContext } from "./telemetry.ts";
 import type { BudgetOptions } from "./usage.ts";
+import { type RolesSettings, type UsersSettings, validateUsers } from "./users.ts";
 
 /**
  * Where the agent's computer comes from: `"local"`, or a function that builds one, such as `firecrackerComputer()`.
@@ -62,6 +63,14 @@ export interface AgentConfig {
 	readonly email?: EmailSettings;
 	/** The Telegram channel: the owner messages the agent's own bot. Each agent needs its own bot. */
 	readonly telegram?: TelegramSettings;
+	/**
+	 * The people the agent serves, by name: each with a role (`owner`, `member` or `guest`), the email addresses and
+	 * Telegram IDs they write from, and an API token. Each user talks to the agent in a conversation of their own. With
+	 * `users`, leave out the channels' `owners`. Without it, the channels' `owners` are the one owner.
+	 */
+	readonly users?: UsersSettings;
+	/** Changes to what each role may use, for every user with that role: `{ guest: { tools: { allow: [...] } } }`. */
+	readonly roles?: RolesSettings;
 	/**
 	 * Approval gates. Tools marked with `requireApproval()` always ask the owner first; `tools` gates more by name,
 	 * such as `bash`. `timeoutMs`: how long the owner has to answer before a call is denied (default 24 hours).
@@ -136,7 +145,7 @@ export interface ApprovalConfig {
 export interface GbotConfig extends Partial<AgentConfig> {
 	/**
 	 * The agents this server hosts, each with its own storage, router, routines and channels. Give either `agents` or
-	 * the fields of one agent (`agent`, `model`, `models`, `computer`, `router`, `routines`, `email`, `telegram`, `approvals`, `memory`,
+	 * the fields of one agent (`agent`, `model`, `models`, `computer`, `router`, `routines`, `email`, `telegram`, `users`, `roles`, `approvals`, `memory`,
 	 * `compaction`, `mcp`, `budget`) at the top level, not both.
 	 */
 	readonly agents?: readonly AgentConfig[];
@@ -228,6 +237,8 @@ export function agentConfigs(config: GbotConfig): readonly AgentConfig[] {
 		routines,
 		email,
 		telegram,
+		users,
+		roles,
 		approvals,
 		memory,
 		compaction,
@@ -249,6 +260,8 @@ export function agentConfigs(config: GbotConfig): readonly AgentConfig[] {
 			routines,
 			email,
 			telegram,
+			users,
+			roles,
 			approvals,
 			memory,
 			compaction,
@@ -363,6 +376,8 @@ function validate(config: GbotConfig, where: string): void {
 				"routines",
 				"email",
 				"telegram",
+				"users",
+				"roles",
 				"approvals",
 				"memory",
 				"compaction",
@@ -412,6 +427,22 @@ function validateAgent(config: AgentConfig, where: string): void {
 		throw new TypeError(`${where}: \`agent\` must be an agent made with defineAgent()`);
 	}
 	if (config.models !== undefined) validateJobModels(config.models, where);
+	if (config.users !== undefined) {
+		validateUsers(config.users, config.roles, where);
+		for (const channel of ["email", "telegram"] as const) {
+			if (config[channel]?.owners !== undefined) {
+				throw new TypeError(`${where}: with \`users\`, leave out ${channel}.owners and give each user's addresses`);
+			}
+		}
+	} else {
+		if (config.roles !== undefined) throw new TypeError(`${where}: \`roles\` needs \`users\``);
+		if (config.email !== undefined && (config.email.owners ?? []).length === 0) {
+			throw new TypeError(`${where}: email.owners: list at least one owner address, or give \`users\``);
+		}
+		if (config.telegram !== undefined && (config.telegram.owners ?? []).length === 0) {
+			throw new TypeError(`${where}: telegram.owners: list the owner's Telegram user IDs, or give \`users\``);
+		}
+	}
 	if (config.computer !== undefined && config.computer !== "local" && typeof config.computer !== "function") {
 		throw new TypeError(
 			`${where}: \`computer\` must be "local" or a function such as () => firecrackerComputer({ ... })`,
