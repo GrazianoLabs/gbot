@@ -9,7 +9,19 @@ export {
 	type Webhook,
 } from "./api.ts";
 export {
+	type ApprovalDecision,
+	type ApprovalRequest,
+	type ApprovalStatus,
+	Approvals,
+	type ApprovalsOptions,
+	approvalAnswer,
+	DEFAULT_APPROVAL_TIMEOUT_MS,
+	type DecideResult,
+	requestText,
+} from "./approvals.ts";
+export {
 	type AgentConfig,
+	type ApprovalConfig,
 	agentConfigs,
 	CONFIG_FILE,
 	type ComputerSetting,

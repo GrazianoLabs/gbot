@@ -25,6 +25,7 @@ import { parseArgs } from "node:util";
 import type { Models } from "@earendil-works/pi-ai/models";
 import type { AgentDefinition } from "@gbot/sdk";
 import { AgentHost, type AskResult } from "./agent-host.ts";
+import { Approvals, approvalAnswer, requestText } from "./approvals.ts";
 import {
 	agentConfigs,
 	CONFIG_FILE,
@@ -160,32 +161,61 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 	const env = configuredComputer(config, entry);
 	// The server's extensions too, so routines the server keeps in this storage stay runnable while chat has it.
 	const routines = new Routines();
+	// Approval requests are printed here, and answered by typing `approve <code>` or `deny <code>`.
+	const approvals = new Approvals({ agent, ...entry.approvals });
 	const host = await AgentHost.open({
 		agent,
 		storage: await openSqlite(storagePath),
 		models: chosen.models,
 		env,
 		// Deliveries the server stored wait here for their channel, and go out when the server runs again.
-		extensions: [new Outbox().extension, routines.extension, new Delivery().extension],
+		extensions: [new Outbox().extension, routines.extension, new Delivery().extension, approvals.extension],
 	});
 	routines.attach(host.harness, host.root);
+	approvals.attach(host);
+	approvals.subscribe((request) => console.log(`approval> ${requestText(request, "chat")}`));
 	console.error(`gbot: ${agent.name} ready, storage ${storagePath}. Type a message; Ctrl-D to quit.`);
 
 	try {
-		for (const input of await host.pending()) {
-			console.log(
-				`agent (resumed${input.requestId ? ` ${input.requestId}` : ""})> ${show(await host.waitForSubmission(input.submissionId))}`,
-			);
+		for (const request of await approvals.list()) {
+			if (request.status === "pending") console.log(`approval> ${requestText(request, "chat")}`);
 		}
+		// Inputs are answered one at a time while lines keep being read, so an approval can be typed while the agent
+		// waits for it.
+		let queue: Promise<void> = Promise.resolve();
+		const later = (work: () => Promise<void>) => {
+			queue = queue.then(work, work);
+		};
+		later(async () => {
+			for (const input of await host.pending()) {
+				console.log(
+					`agent (resumed${input.requestId ? ` ${input.requestId}` : ""})> ${show(await host.waitForSubmission(input.submissionId))}`,
+				);
+			}
+		});
 		const lines = createInterface({ input: process.stdin, terminal: process.stdin.isTTY });
 		if (process.stdin.isTTY) lines.setPrompt("you> ");
 		lines.prompt();
 		for await (const line of lines) {
 			const text = line.trim();
-			if (text !== "") console.log(`agent> ${show(await host.ask(text, { requestId: `cli:${randomUUID()}` }))}`);
+			const answer = approvalAnswer(text);
+			const decided =
+				answer === undefined ? undefined : await approvals.decide(answer.code, answer.decision, "chat");
+			if (decided !== undefined && (decided.ok || decided.request !== undefined)) {
+				console.log(
+					`approval> ${decided.ok ? `${decided.request.status} ${decided.request.code}` : decided.reason}`,
+				);
+			} else if (text !== "") {
+				later(async () => {
+					console.log(`agent> ${show(await host.ask(text, { requestId: `cli:${randomUUID()}` }))}`);
+					lines.prompt();
+				});
+			}
 			lines.prompt();
 		}
+		await queue;
 	} finally {
+		approvals.close();
 		await host.close();
 		const closable = env as { close?: () => Promise<void> };
 		if (typeof closable.close === "function") await closable.close();

@@ -2,6 +2,7 @@
 // See "Telegram" in docs/PROGRAMMERS_MANUAL.md.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Webhook } from "./api.ts";
+import { type Approvals, approvalAnswer } from "./approvals.ts";
 import type { Delivery } from "./delivery.ts";
 import { sameSecret } from "./email.ts";
 import type { MessageStatus, Outbox, Router, RouterEvent } from "./router.ts";
@@ -35,6 +36,17 @@ export interface TelegramUpdate {
 		readonly text?: string;
 		readonly caption?: string;
 	};
+	/** A tap on a button of an approval request. */
+	readonly callback_query?: {
+		readonly id: string;
+		readonly from: { readonly id: number };
+		readonly data?: string;
+		readonly message?: {
+			readonly message_id: number;
+			readonly chat: { readonly id: number };
+			readonly text?: string;
+		};
+	};
 }
 
 export interface TelegramChannelOptions extends TelegramSettings {
@@ -42,6 +54,8 @@ export interface TelegramChannelOptions extends TelegramSettings {
 	readonly outbox?: Outbox;
 	/** Send answers and notifications as durable deliveries: retried after a failure, and sent after a restart. */
 	readonly delivery?: Delivery;
+	/** Send the agent's approval requests to the first owner, with Approve and Deny buttons. Needs `delivery`. */
+	readonly approvals?: Approvals;
 	/** The webhook's path. Default `/v1/telegram/webhook`; a server with several agents uses `/v1/telegram/<agent>/webhook`. */
 	readonly path?: string;
 	/** The Bot API. Default `https://api.telegram.org`; tests point it at a fake. */
@@ -119,8 +133,14 @@ export class TelegramChannel {
 					};
 		this.unsubscribe.push(options.router.subscribe((event) => this.onEvent(event)));
 		options.delivery?.register("telegram", (target, text) =>
-			this.send(Number(target.chatId), text, typeof target.replyTo === "number" ? target.replyTo : undefined),
+			this.send(
+				Number(target.chatId),
+				text,
+				typeof target.replyTo === "number" ? target.replyTo : undefined,
+				typeof target.approval === "string" ? target.approval : undefined,
+			),
 		);
+		options.approvals?.notifyOn("telegram", { chatId: options.owners[0] as number, replyTo: null });
 		if (options.outbox !== undefined && (options.notify ?? true)) {
 			const first = options.owners[0] as number;
 			this.unsubscribe.push(
@@ -141,7 +161,7 @@ export class TelegramChannel {
 		await this.call("setWebhook", {
 			url: this.options.webhookUrl,
 			secret_token: this.secret,
-			allowed_updates: ["message"],
+			allowed_updates: ["message", "callback_query"],
 		});
 	}
 
@@ -165,8 +185,11 @@ export class TelegramChannel {
 		return { id };
 	}
 
-	/** Send a text to a chat, split into Telegram-sized messages; the first replies to `replyTo` when given. */
-	async send(chatId: number, text: string, replyTo?: number): Promise<void> {
+	/**
+	 * Send a text to a chat, split into Telegram-sized messages; the first replies to `replyTo` when given. With
+	 * `approval`, the last carries Approve and Deny buttons for that request.
+	 */
+	async send(chatId: number, text: string, replyTo?: number, approval?: string): Promise<void> {
 		const parts = splitText(text.trim() === "" ? "(no answer)" : text);
 		for (const [index, part] of parts.entries()) {
 			await this.call("sendMessage", {
@@ -175,8 +198,66 @@ export class TelegramChannel {
 				...(index === 0 && replyTo !== undefined
 					? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } }
 					: {}),
+				...(index === parts.length - 1 && approval !== undefined
+					? {
+							reply_markup: {
+								inline_keyboard: [
+									[
+										{ text: "Approve", callback_data: `gbot:approve:${approval}` },
+										{ text: "Deny", callback_data: `gbot:deny:${approval}` },
+									],
+								],
+							},
+						}
+					: {}),
 			});
 		}
+	}
+
+	/**
+	 * Take an owner's answer to an approval request: a tap on its buttons, or a message such as `approve K7Q2`.
+	 * Resolves with what happened, or `undefined` when the update is not an answer.
+	 */
+	async answer(update: TelegramUpdate): Promise<string | undefined> {
+		const approvals = this.options.approvals;
+		if (approvals === undefined) return undefined;
+		const query = update.callback_query;
+		if (query !== undefined) {
+			const match = /^gbot:(approve|deny):([A-Z0-9]{4})$/.exec(query.data ?? "");
+			if (match === null) return undefined;
+			if (!this.owners.has(query.from.id)) {
+				await this.call("answerCallbackQuery", { callback_query_id: query.id, text: "Only the owner can answer." });
+				return `user ${query.from.id} is not an owner`;
+			}
+			const code = match[2] as string;
+			const result = await approvals.decide(code, match[1] as "approve" | "deny", "telegram");
+			const shown = result.ok ? (result.request.status === "approved" ? "Approved" : "Denied") : result.reason;
+			await this.call("answerCallbackQuery", { callback_query_id: query.id, text: shown });
+			const message = query.message;
+			if (message !== undefined) {
+				// Replace the buttons with the outcome, so the request cannot be tapped again.
+				const outcome = result.request === undefined ? shown : `${capitalize(result.request.status)}.`;
+				await this.call("editMessageText", {
+					chat_id: message.chat.id,
+					message_id: message.message_id,
+					text: `${message.text ?? `Request ${code}`}\n\n${outcome}`,
+				}).catch(() => undefined);
+			}
+			return `${code}: ${shown}`;
+		}
+		const message = update.message;
+		const sender = message?.from?.id;
+		if (message === undefined || sender === undefined || !this.owners.has(sender)) return undefined;
+		const answer = approvalAnswer(message.text ?? "");
+		if (answer === undefined) return undefined;
+		const result = await approvals.decide(answer.code, answer.decision, "telegram");
+		// A word that only looks like an answer, such as "no idea", is an ordinary message.
+		if (!result.ok && result.request === undefined) return undefined;
+		const shown = result.ok
+			? `${capitalize(result.request.status)} ${answer.code}.`
+			: `${capitalize(result.reason)}.`;
+		await this.send(message.chat.id, shown, message.message_id);
+		return `${answer.code}: ${shown}`;
 	}
 
 	/**
@@ -261,6 +342,16 @@ export class TelegramChannel {
 		} catch (error) {
 			return reply(response, 400, `not a Telegram update: ${(error as Error).message}`);
 		}
+		let answered: string | undefined;
+		try {
+			answered = await this.answer(update);
+		} catch (error) {
+			return reply(response, 503, `could not take the answer: ${(error as Error).message}`);
+		}
+		if (answered !== undefined) {
+			this.options.onLog?.(`telegram: approval ${answered}`);
+			return reply(response, 200, "ok");
+		}
 		const result = this.receive(update);
 		if ("dropped" in result) {
 			this.options.onLog?.(`telegram: dropped: ${result.dropped}`);
@@ -273,6 +364,10 @@ export class TelegramChannel {
 		if (stored?.status === "unanswered") return reply(response, 503, stored.reason);
 		reply(response, 200, "ok");
 	}
+}
+
+function capitalize(text: string): string {
+	return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /** Split a text into parts of at most `max` characters, at a paragraph, line or space when there is one. */

@@ -38,6 +38,16 @@ export interface AgentConfig {
 	readonly email?: EmailSettings;
 	/** The Telegram channel: the owner messages the agent's own bot. Each agent needs its own bot. */
 	readonly telegram?: TelegramSettings;
+	/**
+	 * Approval gates. Tools marked with `requireApproval()` always ask the owner first; `tools` gates more by name,
+	 * such as `bash`. `timeoutMs`: how long the owner has to answer before a call is denied (default 24 hours).
+	 */
+	readonly approvals?: ApprovalConfig;
+}
+
+export interface ApprovalConfig {
+	readonly tools?: readonly string[];
+	readonly timeoutMs?: number;
 }
 
 /**
@@ -47,7 +57,7 @@ export interface AgentConfig {
 export interface GbotConfig extends Partial<AgentConfig> {
 	/**
 	 * The agents this server hosts, each with its own storage, router, routines and channels. Give either `agents` or
-	 * the fields of one agent (`agent`, `model`, `computer`, `router`, `routines`, `email`, `telegram`) at the top
+	 * the fields of one agent (`agent`, `model`, `computer`, `router`, `routines`, `email`, `telegram`, `approvals`) at the top
 	 * level, not both.
 	 */
 	readonly agents?: readonly AgentConfig[];
@@ -112,8 +122,8 @@ export function resolveConfig(config: GbotConfig, base = process.cwd(), file?: s
 export function agentConfigs(config: GbotConfig): readonly AgentConfig[] {
 	if (config.agents !== undefined) return config.agents;
 	if (config.agent === undefined) return [];
-	const { agent, model, computer, router, routines, email, telegram } = config;
-	return [{ agent, model, computer, router, routines, email, telegram }];
+	const { agent, model, computer, router, routines, email, telegram, approvals } = config;
+	return [{ agent, model, computer, router, routines, email, telegram, approvals }];
 }
 
 /** The agent as configured: its model replaced by `model` when set. */
@@ -142,9 +152,9 @@ export function configuredComputer(
 function validate(config: GbotConfig, where: string): void {
 	if (config === null || typeof config !== "object") throw new TypeError(`${where}: the config must be an object`);
 	if (config.agents !== undefined) {
-		const single = (["agent", "model", "computer", "router", "routines", "email", "telegram"] as const).filter(
-			(field) => config[field] !== undefined,
-		);
+		const single = (
+			["agent", "model", "computer", "router", "routines", "email", "telegram", "approvals"] as const
+		).filter((field) => config[field] !== undefined);
 		if (single.length > 0) {
 			throw new TypeError(
 				`${where}: with \`agents\`, put ${single.map((field) => `\`${field}\``).join(", ")} in an agent's entry`,
@@ -198,6 +208,14 @@ function validateAgent(config: AgentConfig, where: string): void {
 	const batchMs = config.router?.batchMs;
 	if (batchMs !== undefined && !(Number.isFinite(batchMs) && batchMs >= 0)) {
 		throw new TypeError(`${where}: \`router.batchMs\` must be a number of milliseconds, 0 or more`);
+	}
+	const timeoutMs = config.approvals?.timeoutMs;
+	if (timeoutMs !== undefined && !(Number.isFinite(timeoutMs) && timeoutMs > 0)) {
+		throw new TypeError(`${where}: \`approvals.timeoutMs\` must be a positive number of milliseconds`);
+	}
+	const gated = config.approvals?.tools;
+	if (gated !== undefined && !(Array.isArray(gated) && gated.every((name) => typeof name === "string"))) {
+		throw new TypeError(`${where}: \`approvals.tools\` must list tool names`);
 	}
 	const maxBatch = config.router?.maxBatch;
 	if (maxBatch !== undefined && !(Number.isInteger(maxBatch) && maxBatch >= 1)) {

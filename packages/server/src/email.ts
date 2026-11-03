@@ -3,6 +3,7 @@
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Webhook } from "./api.ts";
+import { type Approvals, approvalAnswer } from "./approvals.ts";
 import type { Delivery } from "./delivery.ts";
 import type { MessageStatus, Outbox, Router, RouterEvent } from "./router.ts";
 
@@ -63,6 +64,8 @@ export interface EmailChannelOptions extends EmailSettings {
 	readonly agentName: string;
 	/** Send replies and notifications as durable deliveries: retried after a failure, and sent after a restart. */
 	readonly delivery?: Delivery;
+	/** Email the agent's approval requests to the first owner, who answers by replying. Needs `delivery`. */
+	readonly approvals?: Approvals;
 	/** SendGrid's API. Default `https://api.sendgrid.com`; tests point it at a fake. */
 	readonly apiBase?: string;
 	readonly fetch?: typeof fetch;
@@ -126,6 +129,8 @@ export class EmailChannel {
 				...(typeof target.inReplyTo === "string" ? { inReplyTo: target.inReplyTo } : {}),
 			}),
 		);
+		// The subject is the request's own: `Approval needed [K7Q2]: <tool>`.
+		options.approvals?.notifyOn("email", { to: options.owners[0] ?? "" });
 		if (options.outbox !== undefined && (options.notify ?? true)) {
 			this.unsubscribe.push(
 				options.outbox.subscribe((text) => {
@@ -137,13 +142,36 @@ export class EmailChannel {
 		}
 	}
 
+	/**
+	 * Take an owner's reply to an approval request: a first line of `yes` or `no` under a subject that names the
+	 * request, or `approve K7Q2`. Resolves with what happened, or `undefined` when the email is not an answer.
+	 */
+	async answer(email: InboundEmail): Promise<string | undefined> {
+		const approvals = this.options.approvals;
+		if (approvals === undefined || this.refused(email) !== undefined) return undefined;
+		const body = stripQuoted(email.text ?? htmlToText(email.html ?? ""));
+		const answer = approvalAnswer(body, email.subject);
+		if (answer === undefined) return undefined;
+		const result = await approvals.decide(answer.code, answer.decision, "email");
+		if (!result.ok && result.request === undefined) return undefined;
+		return result.ok ? `${answer.code}: ${result.request.status}` : `${answer.code}: ${result.reason}`;
+	}
+
+	/** Why an email is not taken: not from an owner, or not authenticated. */
+	private refused(email: InboundEmail): string | undefined {
+		const sender = address(email.from);
+		if (!this.owners.has(sender)) return `${sender} is not an owner`;
+		if ((this.options.requireAuth ?? true) && !authenticated(email, sender)) {
+			return `mail from ${sender} passed neither DKIM nor SPF for its domain`;
+		}
+		return undefined;
+	}
+
 	/** Take one parsed email: an owner's becomes a message, anything else is dropped. Returns its message ID or why not. */
 	receive(email: InboundEmail): { id: string } | { dropped: string } {
 		const sender = address(email.from);
-		if (!this.owners.has(sender)) return { dropped: `${sender} is not an owner` };
-		if ((this.options.requireAuth ?? true) && !authenticated(email, sender)) {
-			return { dropped: `mail from ${sender} passed neither DKIM nor SPF for its domain` };
-		}
+		const refused = this.refused(email);
+		if (refused !== undefined) return { dropped: refused };
 		const messageId = header(email.headers, "Message-ID");
 		const body = stripQuoted(email.text ?? htmlToText(email.html ?? ""));
 		const subject = (email.subject ?? "").trim();
@@ -291,6 +319,16 @@ export function emailWebhook(
 			const sentTo = recipients(email);
 			const channel =
 				channels.length === 1 ? channels[0] : channels.find((candidate) => sentTo.includes(candidate.address));
+			let answered: string | undefined;
+			try {
+				answered = await channel?.answer(email);
+			} catch (error) {
+				return reply(response, 503, `could not take the answer: ${(error as Error).message}`);
+			}
+			if (answered !== undefined) {
+				onLog?.(`email: approval ${answered}`);
+				return reply(response, 200, "ok");
+			}
 			const result =
 				channel === undefined
 					? { dropped: `no agent has the address ${sentTo.join(", ") || "(none)"}` }
