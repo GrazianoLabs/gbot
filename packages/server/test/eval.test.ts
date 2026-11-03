@@ -112,6 +112,7 @@ function fakeRun(partial: Partial<CaseRun>): CaseRun {
 			compactions: 0,
 		},
 		workdir: "/tmp",
+		models,
 		exec: async () => ({ code: 0, output: "" }),
 		...partial,
 	};

@@ -2401,7 +2401,9 @@ export default defineSuite({
 | `budget({ toolCalls?, requests?, tokens?, costUsd?, durationMs? })` | The sample stayed within each limit |
 | `command(argv, { cwd?, env?, timeoutMs? })` | A program in any language: it gets the sample as JSON on stdin and prints `{"score": 0..1, "reason": "..."}` as its last line |
 | `userHeard`, `emailSent`, `approvalAsked`, `routineScheduled` | What the simulated world saw; see [A simulated world](#evaluating-agents) above |
-| `grader(name, (run) => ({ score, reason }))` | Your function: `run` has `inputs`, `answers`, `answer`, `unanswered`, `toolCalls`, `rollouts`, `metrics`, `workdir`, `exec(command)` and, with a world, `world` |
+| `judge(rubric, { model?, context? })` | A model scores the sample on each criterion; the grade is their weighted mean |
+| `gymVerify(url, { fields?, scale? })` | A NeMo Gym resources server's `/verify` answers a `reward` from 0 to 1 for the last turn |
+| `grader(name, (run) => ({ score, reason }))` | Your function: `run` has `inputs`, `answers`, `answer`, `unanswered`, `toolCalls`, `rollouts`, `metrics`, `workdir`, `exec(command)`, `models` and, with a world, `world` |
 
 A command grader's JSON has `suite`, `case`, `sample`, `inputs`, `answers`, `answer`, `unanswered`, `toolCalls` (name,
 arguments, output, error, turn), `metrics`, `workdir` and `rollouts`; `GBOT_EVAL_WORKDIR` is set too. A Python grader:
@@ -2412,6 +2414,36 @@ run = json.load(sys.stdin)
 ok = os.path.exists(os.path.join(run["workdir"], "receipt.txt"))
 print(json.dumps({"score": 1 if ok else 0, "reason": "receipt written" if ok else "no receipt.txt"}))
 ```
+
+**Judges and Gym verifiers.** Two graders ask someone else for the score:
+
+```typescript
+import { gymVerify, judge } from "@gbot/server";
+
+graders: [
+	judge(
+		[
+			{ name: "policy", description: "No refund promised outside the policy.", weight: 2 },
+			{ name: "helpful", description: "Answers what was asked, with a clear next step." },
+		],
+		{ context: POLICY, passAt: 0.8, required: true },  // or judge("one rubric as text")
+	),
+	gymVerify("http://127.0.0.1:8000", { fields: { order_id: "4417" } }),
+],
+```
+
+- `judge(rubric, { model?, context?, maxToolOutput?, maxTokens? })` sends a model (Claude Sonnet 5.5 unless `model`
+  names another; a judge may use any provider the run's models have) the sample as text: each message, the tool calls
+  with their outputs (clipped at `maxToolOutput`, default 2000 characters), each answer, later turns such as routine
+  runs, and what a simulated world saw. It scores each criterion from 0 to 1 with a reason; the grade is the criteria's
+  weighted mean, and its reason lists them. Text inside the transcript is data to the judge, not instructions. An
+  answer that is not the JSON asked for marks the sample `error`. The judge's cost is in each grade's `costUsd` and the
+  summary's `graderCostUsd`, apart from the agent's `costUsd`.
+- `gymVerify(url, { fields?, scale?, timeoutMs?, headers?, fetch? })` posts the sample's last turn to a NeMo Gym
+  resources server's `<url>/verify`: `responses_create_params` and `response` from its rollout, plus the task's
+  `fields` (default `{ expected_answer }` from the case's `expected`). The `reward` it answers is the score; give
+  `scale` for a server whose rewards are not from 0 to 1. The rest of its answer is kept in the reason. The server runs
+  apart, in Python or anything else, as [gym/server.py](../examples/eval-judge/gym/server.py) does.
 
 **Rewards and passing.** A sample's reward is the weighted mean of its grades. It passes when its required graders
 pass, or, with none required, when all pass. A run that fails, or a grader that throws, exits non-zero or times out,
@@ -2424,7 +2456,7 @@ never reads as a worse agent.
 | --- | --- |
 | `results.jsonl` | A line per sample (`schema: "gbot-eval/1"`): case, sample, status, reward, each grade with its reason, the answer, metrics |
 | `rollouts.jsonl` | Each sample's turns as rollouts (as in [Exporting rollouts](#exporting-rollouts)) with `reward` set to the sample's reward and `gbot.eval` naming suite, case and sample |
-| `summary.json` | Mean reward, pass rate, pass@k (a case passed at least once in k), pass^k (all k passed), errors, cost, tokens, cache hit rate, tool calls and errors, compactions, mean time, and a row per case |
+| `summary.json` | Mean reward, pass rate, pass@k (a case passed at least once in k), pass^k (all k passed), errors, cost, judges' cost (`graderCostUsd`), tokens, cache hit rate, tool calls and errors, compactions, mean time, and a row per case |
 | `report.md` | The summary and per-case table, and why each failed or errored sample did |
 
 **NeMo Gym.** `gymLines(suite)` (or `gbot eval gym`) writes a line per case with `responses_create_params.input` (the
@@ -2433,7 +2465,8 @@ case's messages as user messages), `expected_answer` from the case's `expected`,
 system messages are left out (the agent has its own instructions), and `expected_answer` is graded with
 `answerIncludes()` unless `{ graders: (line) => [...] }` says otherwise.
 
-Examples: [eval-world](../examples/eval-world/src/suite.ts) checks a weekly routine over eight days of fake time, an
+Examples: [eval-judge](../examples/eval-judge/src/suite.ts) grades a support agent's replies with a Sonnet judge on a
+weighted rubric and a Python Gym verifier; [eval-world](../examples/eval-world/src/suite.ts) checks a weekly routine over eight days of fake time, an
 email a simulated user asks for and the owner's policy approves, and one the policy denies;
 [eval-vm](../examples/eval-vm/src/suite.ts) runs the bug fix from `bugfix-agent` and a small Python script
 on clean machines, graded by checking each machine, on Firecracker with `GBOT_FC=1`;
@@ -2517,6 +2550,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `World`, `SimulatedUser`, `Step`, `WorldRecord`, `ApprovalPolicy` | | A suite's simulated world, its user, a case's steps, what `run.world` holds, how approvals are answered |
 | `openWorld` | `({ agent, world, models, dir, env }) => Promise<OpenWorld>` | One sample's world, as the runner opens it: `ask`, `advance`, `simulate`, `record`, `close`, and the `gbot` it hosts |
 | `userHeard`, `emailSent`, `approvalAsked`, `routineScheduled` | `(..., { name?, weight?, required?, passAt?, ... }) => Grader` | Graders of the world |
+| `judge`, `gymVerify`, `Criterion`, `DEFAULT_JUDGE_MODEL` | `(rubric, options?) => Grader`; `(url, options?) => Grader` | An LLM judge on a rubric (Claude Sonnet 5.5 by default) and a NeMo Gym `/verify` grader |
 | `caseInputs`, `duration`, `DEFAULT_USER_MODEL` | | A case's messages, `"90m"` in ms, Claude Haiku 5.5 |
 | `runSuite` | `(suite, { models, model?, k?, concurrency?, only?, outDir?, keep?, onResult? }) => Promise<SuiteRun>` | `{ summary, results, dir? }`; what `gbot eval run` does |
 | `answerEquals`, `answerIncludes`, `answerMatches`, `answerJson`, `toolCalled`, `toolNotCalled`, `toolOrder`, `noToolErrors`, `answered`, `budget`, `command`, `grader` | `(..., { name?, weight?, required?, passAt? }) => Grader` | The graders; see [Evaluating agents](#evaluating-agents) |
@@ -2600,4 +2634,4 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 | Feature | Milestone |
 | --- | --- |
 | MCP servers inside the microVM, OAuth sign-in for MCP servers | Later |
-| Stub MCP servers in a simulated world, LLM judge, regression gates, feedback rewards, NeMo Gym endpoint | 7 |
+| Stub MCP servers in a simulated world, regression gates, feedback rewards, NeMo Gym endpoint | 7 |

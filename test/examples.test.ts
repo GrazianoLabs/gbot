@@ -536,6 +536,16 @@ describe("examples", () => {
 		for (const id of ["weekly-summary", "lunch-invite", "denied-email"]) expect(out).toContain(`${id}: 2/2 passed`);
 	});
 
+	it("eval-judge grades replies with an LLM judge and a Python Gym verifier", async () => {
+		const out = await example("eval-judge");
+		expect(out).toMatch(/gym server: http:\/\/127\.0\.0\.1:\d+/);
+		expect(out).toContain("policy 0: promises a refund after 30 days");
+		expect(out).toContain("late-refund: 1/2 passed");
+		expect(out).toContain("where-is-it: 2/2 passed");
+		expect(out).toMatch(/pass@2 1, pass\^2 0\.666\d*, errors 0/);
+		expect(out).toContain("quotes the order 1.00");
+	});
+
 	it("durable-reminder fires after a server restart", async () => {
 		const out = await example("durable-reminder");
 		expect(out.indexOf("scheduled; server 1 stopped")).toBeLessThan(out.indexOf("reminder: stand up and stretch"));

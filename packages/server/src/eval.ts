@@ -186,6 +186,8 @@ export interface CaseRun {
 	exec(command: string): Promise<{ readonly code: number; readonly output: string }>;
 	/** What the simulated world saw, when the suite has a `world`: emails, approvals, routines, the user's messages. */
 	readonly world?: WorldRecord;
+	/** The run's models, for graders that ask a model, such as `judge()`. */
+	readonly models: Models;
 }
 
 export interface Grade {
@@ -195,6 +197,8 @@ export interface Grade {
 	readonly weight: number;
 	readonly required: boolean;
 	readonly reason?: string;
+	/** What the grader spent on a model, such as a judge's; not part of the agent's cost. */
+	readonly costUsd?: number;
 }
 
 export interface SampleResult {
@@ -239,6 +243,8 @@ export interface SuiteSummary {
 	/** Share of cases where all k samples passed. */
 	readonly passHatK: number | null;
 	readonly costUsd: number;
+	/** What graders spent on models, such as judges: apart from the agent's `costUsd`. */
+	readonly graderCostUsd: number;
 	readonly inputTokens: number;
 	readonly outputTokens: number;
 	/** Cache reads over all input tokens. */
@@ -467,6 +473,7 @@ async function runSample(
 				workdir,
 				exec,
 				...(seen === undefined ? {} : { world: seen }),
+				models,
 			};
 		} catch (error) {
 			failure = `run failed: ${(error as Error).message}`;
@@ -475,7 +482,7 @@ async function runSample(
 		if (run !== undefined) {
 			for (const grader of [...(suite.graders ?? []), ...(item.graders ?? [])]) {
 				try {
-					const { score, reason } = await grader.grade(run);
+					const { score, reason, costUsd } = await grader.grade(run);
 					if (typeof score !== "number" || !(score >= 0 && score <= 1)) {
 						throw new Error(`score ${score} is not from 0 to 1`);
 					}
@@ -486,6 +493,7 @@ async function runSample(
 						weight: grader.weight,
 						required: grader.required,
 						...(reason === undefined ? {} : { reason }),
+						...(costUsd === undefined ? {} : { costUsd }),
 					});
 				} catch (error) {
 					failure = `grader ${grader.name} failed: ${(error as Error).message}`;
@@ -627,6 +635,10 @@ export function summarize(
 		passAtK: mean(scored.map((item) => (item.passed > 0 ? 1 : 0))),
 		passHatK: mean(scored.map((item) => (item.passed === item.samples - item.errors ? 1 : 0))),
 		costUsd: total((metrics) => metrics.costUsd),
+		graderCostUsd: results.reduce(
+			(sum, result) => sum + result.grades.reduce((cost, grade) => cost + (grade.costUsd ?? 0), 0),
+			0,
+		),
 		inputTokens,
 		outputTokens: total((metrics) => metrics.outputTokens),
 		cacheHitRate: inputTokens === 0 ? null : total((metrics) => metrics.cacheReadTokens) / inputTokens,
@@ -656,6 +668,7 @@ export function report(summary: SuiteSummary, results: readonly SampleResult[]):
 		`| pass^${summary.k} | ${pct(summary.passHatK)} |`,
 		`| Errors | ${summary.errors} of ${summary.samples} samples |`,
 		`| Cost | $${summary.costUsd.toFixed(4)} |`,
+		...(summary.graderCostUsd > 0 ? [`| Grader cost (judges) | $${summary.graderCostUsd.toFixed(4)} |`] : []),
 		`| Tokens in / out | ${summary.inputTokens} / ${summary.outputTokens} |`,
 		`| Cache hit rate | ${pct(summary.cacheHitRate)} |`,
 		`| Tool calls (errors) | ${summary.toolCalls} (${summary.toolErrors}) |`,

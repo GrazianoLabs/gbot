@@ -152,6 +152,14 @@ export {
 	type HelpersOptions,
 } from "./helpers.ts";
 export {
+	type Criterion,
+	DEFAULT_JUDGE_MODEL,
+	type GymVerifyOptions,
+	gymVerify,
+	type JudgeOptions,
+	judge,
+} from "./judges.ts";
+export {
 	type HeaderValue,
 	Mcp,
 	type McpOptions,
