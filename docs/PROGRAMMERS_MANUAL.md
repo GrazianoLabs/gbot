@@ -273,6 +273,7 @@ export default defineConfig({
 | `routines` | none | Routines the server keeps in step with this list; see [Routines](#routines) |
 | `email` | off | `{ from, owners, fromName?, apiKey?, inboundSecret?, notify?, requireAuth?, send? }`; see [Email](#email). `send` turns on the `send_email` tool: see [Emailing other people](#emailing-other-people). With `users`, leave out `owners` |
 | `telegram` | off | `{ owners, botToken?, webhookSecret?, webhookUrl?, notify?, groups?, botUsername? }`; see [Telegram](#telegram). With `users`, leave out `owners`; `groups` takes mentions in group chats, see [Users and roles](#users-and-roles) |
+| `computerPerUser` | `account` | With `users`: `account`, `vm` or `shared`, whose computer each user works on; see [Users and roles](#users-and-roles) |
 | `users` | one owner | The people the agent serves, by name: `{ role?, email?, telegram?, token?, tools?, budget? }`, each in a conversation of their own; see [Users and roles](#users-and-roles) |
 | `approvals.approvers` | none | With `users`: users besides the owners who may decide a tool's requests, `{ <tool>: [names] }` |
 | `roles` | none | `{ owner?, member?, guest? }`, each `{ tools: { allow?, deny? } }`: changes to what a role may use; needs `users` |
@@ -400,7 +401,7 @@ where routines run; everyone else gets one at the first start that lists them, a
 see neither each other's messages nor each other's context, and each answer and `send_to_user` message goes back to
 the user whose conversation it came from, on the channel they wrote on (for `send_to_user`, their first email address
 or Telegram ID). What the agent knows is shared: its notes, skills, daily logs and the owner's core profile, as are its
-computer and its approvals. Each user other than the first owner also has a profile of their own: in their
+approvals. Each user other than the first owner also has a profile of their own: in their
 conversation the prompt shows the owner's profile and theirs, and `memory_profile` writes theirs.
 
 | Role | May use | Approvals |
@@ -429,6 +430,19 @@ owner decides their own call's request.
 their conversation and its helpers; once it is used up, that user's messages are refused until the next day, and the
 other users go on. `gbot.users.spent(name)` is what they spent today.
 
+**Computers.** `computerPerUser` decides whose computer each user's conversation, and each helper it starts, works on.
+Routines and other tasks work on the first owner's.
+
+| `computerPerUser` | Each user other than the first owner works | Isolation |
+| --- | --- | --- |
+| `account` (default) | On the agent's machine, as the Linux account `gbot-<name>`, made at their first tool call, in `/home/gbot-<name>/conversations/<conversation>`. The first owner keeps the machine's own account (`root` on a Firecracker VM) | One user's shell cannot read another's home or root's; all may write `/srv/shared`. With `computer: "local"` each user gets `<storage>/computer/accounts/gbot-<name>`, a directory but not an account, so nothing is enforced |
+| `vm` | On a machine of their own, built by the `computer` function with the agent name `<agent>-<user>` at their first tool call (use it in `stateDir`), and saved and closed like the agent's | A VM each; costs a tap device and memory per user |
+| `shared` | On the first owner's computer, as before | None between users |
+
+A `computer` function whose computer cannot make accounts (it has no `forAccount()`) needs `"shared"` or `"vm"`. User
+names are at most 27 characters, so that the account name fits Linux's 32. Computer use and browser use still drive
+the machine's one screen and browser, so give them only to owners (`roles.member.tools.deny`).
+
 Router events carry `user`, the user they are for. `GET /v1/rollouts` and `gbot export` take every user's turns, each
 naming its user in `gbot.user`; `?user=` and `--user <name>` keep one user's, and `?exclude_user=` and
 `--exclude-user <names>` leave out users who opted out of training data. Names are lower case letters, digits and
@@ -437,7 +451,8 @@ tokens from the environment, and make each at least 16 characters.
 
 Example: [users-agent](../examples/users-agent/src/main.ts) serves an owner, a member and a guest over HTTP: each has
 a conversation of their own, the guest's call to the family calendar is refused, the member's token gets `403` on
-`/v1/routines`, and the export counts each user's turns.
+`/v1/routines`, and the export counts each user's turns. [user-computers](../examples/user-computers/src/main.ts) shows
+the owner working as the machine's account and a member as `gbot-ann`, on a Firecracker VM with `GBOT_FC=1`.
 
 ### `gbot serve`
 
@@ -2895,7 +2910,8 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `Router` | `new Router(host, { batchMs?, maxBatch?, outbox?, conversation? })` | `accept(message)`, `status(id)`, `wait(id)`, `subscribe(listener)`, `close()`; its messages go to `conversation` (default the root); see [The router](#the-router) |
 | `MessageRouter` | interface | What channels and the API need of a router: `Router`, or `UserRouters` |
 | `Users` | `new Users(users, roles?)` | An agent's users: `list`, `primary` (the first owner), `owners`, `get(name)`, `byEmail`, `byTelegram`, `byToken`, `may(user, tool)`. See [Users and roles](#users-and-roles) |
-| `UserConversations` | `new UserConversations(users, { now? }?)` | Each user's conversation: `extension` (refuses what a user may not call, and counts what each user spends), `attach(host)`, `conversation(name)`, `userOf(conversationId)`, `list`, `spent(name)`, `charge(name, usd)`, `refusal(name)`; `gbot.users` is the server's |
+| `UserConversations` | `new UserConversations(users, { now? }?)` | Each user's conversation: `extension` (refuses what a user may not call, and counts what each user spends), `attach(host)`, `conversation(name)`, `userOf(conversationId)`, `ownerOf(conversationId, read)` (helpers included), `list`, `spent(name)`, `charge(name, usd)`, `refusal(name)`; `gbot.users` is the server's |
+| `userComputers` | `({ users, computer, perUser, build? }) => env` | The agent's computer per user, as `computerPerUser` sets it; `accountOf(name)` is `gbot-<name>` |
 | `UserRouters` | `new UserRouters(users, routers)` | A `MessageRouter` with a `Router` per user: `accept({ ..., user })`, `router(name)`, `userOf(messageId)` |
 | `validateUsers`, `ROLES`, `GUEST_TOOLS`, `OWNER_TOOLS`, `UsersDoc` | | The config check, the roles, what guests get, what only owners get, the session doc of user conversations |
 | `EmailChannel` | `new EmailChannel({ ...settings, router, agentName, outbox?, apiBase?, fetch?, onLog? })` | `webhook`, `receive(email)`, `send(email)`, `close()`; `gbot.email` is the server's. See [Email](#email) |
@@ -2983,12 +2999,12 @@ wrong, so pass@2 is 100% and pass^2 75%.
 
 | Export | Signature | Notes |
 | --- | --- | --- |
-| `localComputer` | `({ root }) => (target) => Promise<NodeExecutionEnv>` | One directory per conversation; no isolation |
+| `localComputer` | `({ root }) => LocalComputer` | One directory per conversation; no isolation. `forAccount(account)` gives the directories under `<root>/accounts/<account>` |
 | `firecrackerComputer` | `(options) => MicrovmComputer` | The agent's Firecracker microVM; see section 10 |
 | `firecrackerHostProblem` | `({ home?, tap?, image?, jailer? }?) => Promise<string \| undefined>` | Why this host cannot boot the VM, or `undefined` |
 | `firecrackerVm` | `(options) => MicroVm` | The Firecracker machine on its own |
 | `microvmComputer` | `(vm, { idleTimeoutMs?, idle?, onLog? }?) => MicrovmComputer` | Boot on first use, save or stop when idle, one directory per conversation |
-| `MicrovmComputer` | `(target) => Promise<RemoteExecutionEnv>` plus `start()`, `suspend()`, `stop()`, `close()`, `running`, `suspended`, `vm` | Pass it as `AgentHost.open({ env })` |
+| `MicrovmComputer` | `(target) => Promise<RemoteExecutionEnv>` plus `start()`, `suspend()`, `stop()`, `close()`, `running`, `suspended`, `vm`, `forAccount(account)` | Pass it as `AgentHost.open({ env })`. `forAccount` is the same machine as a Linux account, made if missing, for a `MicroVm` with `accountCommand()` and `accountWorkspace()` (Firecracker's and `testVm()`'s) |
 | `testVm` | `({ root, name?, snapshots? }) => TestVm` | A `MicroVm` stand-in on this machine for tests; counts `starts`, `stops`, `suspends` and `restores`; `failNextSuspend()`, `failNextRestore()` |
 | `microvmConfig`, `guestMac` | | Firecracker's config file and the guest MAC, exported for tests |
 | `tapPool`, `claimTap`, `DEFAULT_TAP` | `(home, { sysNet?, uid? }?) => Promise<TapLink[]>`; `(home, stateDir, pool, prefer?) => Promise<TapLink>` | The tap devices in `<home>/taps` this user owns, and the one a machine holds; see [Tap devices](#tap-devices) |

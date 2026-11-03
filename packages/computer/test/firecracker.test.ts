@@ -186,6 +186,34 @@ describe.runIf(process.env.GBOT_FC_TEST === "1")("firecrackerComputer on this ho
 		expect(text.ok && text.value).toBe("on the VM's disk");
 	}, 180_000);
 
+	it("runs an account's tools as that account, which cannot read root's or another account's files", async () => {
+		const run = async (env: Awaited<ReturnType<typeof computer>>, command: string) => {
+			let output = "";
+			const result = await env.exec(
+				command,
+				{
+					onOutput: (text) => {
+						output += text;
+					},
+				},
+				BACKGROUND_CONTEXT,
+			);
+			return { code: result.ok ? result.value.exitCode : -1, output };
+		};
+		const root = await computer(target("conv-a"));
+		expect((await root.writeFile("secret.txt", "root's", BACKGROUND_CONTEXT)).ok).toBe(true);
+		const ann = await computer.forAccount("gbot-ann")(target("conv-a"));
+		expect(ann.cwd).toBe("/home/gbot-ann/conversations/conv-a");
+		expect(await run(ann, "id -un; pwd; touch /srv/shared/from-ann")).toEqual({
+			code: 0,
+			output: "gbot-ann\n/home/gbot-ann/conversations/conv-a\n",
+		});
+		expect((await run(ann, "cat /root/conversations/conv-a/secret.txt")).code).not.toBe(0);
+		const bob = await computer.forAccount("gbot-bob")(target("conv-a"));
+		expect((await run(bob, "ls /home/gbot-ann")).code).not.toBe(0);
+		expect((await run(bob, "ls /srv/shared")).output).toBe("from-ann\n");
+	}, 180_000);
+
 	it("adopts a VM that a previous process left running", async () => {
 		await computer.start();
 		// A second computer on the same state directory, as after a gbot restart.
@@ -294,7 +322,7 @@ describe.runIf(process.env.GBOT_FC_TEST === "1" && jailerSetUp)("firecrackerComp
 		console.log(`[measure] jailed cold boot ready in ${Date.now() - started} ms`);
 		expect(await sh(env, "id -u")).toBe("0\n");
 		expect((await env.writeFile("kept.txt", "on the jailed VM's disk", BACKGROUND_CONTEXT)).ok).toBe(true);
-		expect(log.join("")).toContain(`booting (2 vCPUs, ${memMib} MiB, jailed)`);
+		expect(log.join("")).toContain(`booting (2 vCPUs, ${memMib} MiB, jailed,`);
 
 		const pid = (await readFile(join(stateDir, "firecracker.pid"), "utf8")).trim();
 		const status = await readFile(`/proc/${pid}/status`, "utf8");

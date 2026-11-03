@@ -227,7 +227,8 @@ log probabilities are not available from Anthropic's API and are left out.
    first owner keeps the root, where routines run), the conversation IDs kept in a session doc; a `beforeTool` hook
    refuses what a user may not call, helpers included; channels and the API route by user, with per-user API tokens;
    rollouts carry `gbot.user` (`--user`, `--exclude-user`); a private profile per user; per-user budgets; approvers
-   per tool; Telegram group mentions as background work, off unless `telegram.groups`.)*
+   per tool; Telegram group mentions as background work, off unless `telegram.groups`; a Linux account per user on the
+   agent's machine, or a VM per user, with `computerPerUser`.)*
 
 Every milestone updates the Programmer's Manual and the examples.
 

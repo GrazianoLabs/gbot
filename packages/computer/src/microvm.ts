@@ -30,7 +30,17 @@ export interface MicroVm {
 	 * machine without it is stopped when idle.
 	 */
 	suspend?(): Promise<"suspended" | "stopped">;
+	/**
+	 * The command that starts the daemon as `account`, a Linux account the machine makes if it does not have one yet,
+	 * from the command `start()` returned. Optional, with `accountWorkspace()`: a machine without them has one account.
+	 */
+	accountCommand?(command: readonly string[], account: string): readonly string[];
+	/** The directory inside the machine that holds `account`'s working directories, in its home. */
+	accountWorkspace?(account: string): string;
 }
+
+/** A Linux account name: lower case letters, digits, `-` and `_`, starting with a letter, at most 32 characters. */
+const ACCOUNT = /^[a-z][a-z0-9_-]{0,31}$/;
 
 export interface MicrovmComputerOptions {
 	/**
@@ -61,6 +71,11 @@ export interface MicrovmComputerOptions {
 export interface MicrovmComputer {
 	(target: EnvTarget, context?: Context): Promise<RemoteExecutionEnv>;
 	readonly vm: MicroVm;
+	/**
+	 * The same machine as the Linux account `account`: its tools run as that account, in working directories under
+	 * its home, so one user's shell cannot read another's files. Throws for a machine with one account.
+	 */
+	forAccount(account: string): (target: EnvTarget, context?: Context) => Promise<RemoteExecutionEnv>;
 	/** Whether the machine is up as far as this computer knows. */
 	readonly running: boolean;
 	/** Whether this computer saved the machine and the next tool call will restore it. */
@@ -93,7 +108,8 @@ export function microvmComputer(vm: MicroVm, options: MicrovmComputerOptions = {
 	const save = (options.idle ?? "snapshot") === "snapshot";
 	const log = options.onLog ?? (() => {});
 	const telemetry = options.telemetry ?? NOOP_TELEMETRY_CONTEXT;
-	let connection: TrackedConnection | undefined;
+	/** One daemon connection per account; `""` is the machine's own. */
+	const connections = new Map<string, TrackedConnection>();
 	let running = false;
 	let suspended = false;
 	let inFlight = 0;
@@ -132,8 +148,8 @@ export function microvmComputer(vm: MicroVm, options: MicrovmComputerOptions = {
 		serially(async () => {
 			clearTimeout(idleTimer);
 			idleTimer = undefined;
-			connection?.close();
-			connection = undefined;
+			for (const open of connections.values()) open.close();
+			connections.clear();
 			if (how === "suspend" && vm.suspend !== undefined) {
 				if (!running) return;
 				log(`${vm.name}: suspending (${why})\n`);
@@ -187,21 +203,44 @@ export function microvmComputer(vm: MicroVm, options: MicrovmComputerOptions = {
 		},
 	};
 
-	const current = (): TrackedConnection => {
-		connection ??= new TrackedConnection({ command: boot, onLog: options.onLog }, hooks);
-		return connection;
+	const current = (account = ""): TrackedConnection => {
+		let open = connections.get(account);
+		if (open === undefined) {
+			const command =
+				account === ""
+					? boot
+					: async () => (vm.accountCommand as NonNullable<MicroVm["accountCommand"]>)(await boot(), account);
+			open = new TrackedConnection({ command, onLog: options.onLog }, hooks);
+			connections.set(account, open);
+		}
+		return open;
 	};
 
-	const computer = async (target: EnvTarget, context: Context = BACKGROUND_CONTEXT) => {
-		const cwd = target.cwd ?? `${vm.workspace}/${safeSegment(String(target.conversationId))}`;
-		const env = new RemoteExecutionEnv({ connection: current(), id: `gbot-vm:${vm.name}`, cwd });
+	const environment = async (account: string, workspace: string, target: EnvTarget, context: Context) => {
+		const cwd = target.cwd ?? `${workspace}/${safeSegment(String(target.conversationId))}`;
+		const id = account === "" ? `gbot-vm:${vm.name}` : `gbot-vm:${vm.name}:${account}`;
+		const env = new RemoteExecutionEnv({ connection: current(account), id, cwd });
 		const created = await env.createDir(cwd, { recursive: true }, context);
 		if (!created.ok) throw created.error;
 		return env;
 	};
 
+	const computer = (target: EnvTarget, context: Context = BACKGROUND_CONTEXT) =>
+		environment("", vm.workspace, target, context);
+
+	const forAccount = (account: string) => {
+		if (vm.accountCommand === undefined || vm.accountWorkspace === undefined) {
+			throw new Error(`${vm.name} has one account: it cannot run tools as ${account}`);
+		}
+		if (!ACCOUNT.test(account)) throw new Error(`${account} is not a Linux account name`);
+		const workspace = vm.accountWorkspace(account);
+		return (target: EnvTarget, context: Context = BACKGROUND_CONTEXT) =>
+			environment(account, workspace, target, context);
+	};
+
 	return Object.defineProperties(computer, {
 		vm: { value: vm },
+		forAccount: { value: forAccount },
 		running: { get: () => running },
 		suspended: { get: () => suspended },
 		start: {

@@ -33,6 +33,19 @@ describe("microvmComputer", () => {
 		expect(env.id).toBe("gbot-vm:test-vm");
 	});
 
+	it("runs an account's tools in that account's home, on the same machine", async () => {
+		computer = microvmComputer(vm, { idleTimeoutMs: 0 });
+		const own = await computer(target("conv-a"));
+		const ann = await computer.forAccount("gbot-ann")(target("conv-a"));
+		expect(computer.running).toBe(true);
+		expect(ann.cwd).toBe(join(root, "home", "gbot-ann", "conversations", "conv-a"));
+		expect(ann.id).toBe("gbot-vm:test-vm:gbot-ann");
+		expect(own.cwd).toBe(join(root, "conv-a"));
+		expect(() => computer.forAccount("Root!")).toThrow("not a Linux account name");
+		const result = await ann.exec("pwd", {}, BACKGROUND_CONTEXT);
+		expect(result.ok && result.value.exitCode).toBe(0);
+	});
+
 	it("gives each conversation its own directory and runs commands there", async () => {
 		computer = microvmComputer(vm, { idleTimeoutMs: 0 });
 		const a = await computer(target("conv-a"));

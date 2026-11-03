@@ -64,6 +64,13 @@ export function testVm(options: TestVmOptions): TestVm {
 		failNextSuspend() {
 			failSuspend = true;
 		},
+		// No real accounts: each gets a directory of its own, as a home would be.
+		accountCommand(command: readonly string[]) {
+			return command;
+		},
+		accountWorkspace(account: string) {
+			return `${workspace}/home/${account}/conversations`;
+		},
 		async start() {
 			await mkdir(workspace, { recursive: true });
 			starts++;
