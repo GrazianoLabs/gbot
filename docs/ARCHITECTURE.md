@@ -53,19 +53,19 @@ From the lecture transcript, details the server must get right:
 
 ## Server subsystems
 
-| Subsystem | What it does | Built on |
-| --- | --- | --- |
-| Durable runtime | Commits, entries, documents, phased tasks, durable sleep, child tasks, restart limits, recovery on open | pi-durable `Harness`, `defineTask`, `defineDoc` |
-| Store | One Harness and one SQLite file per agent; Postgres later | pi-durable SQLite storage |
-| Agent loop | Generation and tool tasks; submissions with `requestId` dedup; inbox queue while busy | pi-durable built-in tasks, pi-ai models |
-| Router | Dedups inbound events, batches rapid messages into one turn, ranks DMs over background events | gbot task feeding `submit()` |
-| Messaging | Channel adapters in and out; the agent's only user-facing tool is `send_to_user` | HTTP and WebSocket first, then email and Telegram |
-| Scheduling | Cron routines and one-off reminders as sleeping tasks | `sleepUntil` tasks, cron parser |
-| Context manager | Stable, ordered prompt sections; long tool output offloaded to files; compaction while cache is warm | pi-durable sections and compaction |
-| Memory | Core profile in every prompt, dated logs, searchable notes, Markdown skills | `defineDoc` documents + files on the computer |
-| Tool gateway | Approval gates for irreversible actions, shell-command reviewer, secrets kept out of context | `defineTool`, `beforeTool` / `afterTool` hooks |
-| Computer manager | Boots, snapshots and restores the agent's Firecracker microVM, optionally under the jailer; live view | Firecracker and its jailer, pi-env `RemoteExecutionEnv` over SSH |
-| API | Create the agent, send input, stream a conversation, approve drafts, inspect the task graph | Hono on Node 22 |
+| Subsystem | What it does | Built on | Status |
+| --- | --- | --- | --- |
+| Durable runtime | Commits, entries, documents, phased tasks, durable sleep, child tasks, restart limits, recovery on open | pi-durable `Harness`, `defineTask`, `defineDoc` | Built (M2) |
+| Store | One Harness and one SQLite file per agent; Postgres later | pi-durable SQLite storage | SQLite built (M2); Postgres M6 |
+| Agent loop | Generation and tool tasks; submissions with `requestId` dedup; inbox queue while busy | pi-durable built-in tasks, pi-ai models | Built (M2) |
+| Router | Dedups inbound events, batches rapid messages into one turn, lets the owner steer, queues background events behind | gbot `Router` feeding `submit()` | Built (M4) |
+| Messaging | Channel adapters in and out; the agent's only user-facing tool is `send_to_user`; replies are durable deliveries, retried across restarts | HTTP and WebSocket, SendGrid email, Telegram webhooks | Built (M4) |
+| Scheduling | Cron routines and one-off reminders as sleeping tasks; the agent's `schedule` tool; catch-up for missed runs | `sleepUntil` tasks, `croner` | Built (M4) |
+| Context manager | Stable, ordered prompt sections; long tool output offloaded to files; compaction while cache is warm | pi-durable sections and compaction | Planned (M5) |
+| Memory | Core profile in every prompt, dated logs, searchable notes, Markdown skills | `defineDoc` documents + files on the computer | Planned (M5) |
+| Tool gateway | Approval gates for irreversible actions, shell-command reviewer, secrets kept out of context | `defineTool`, `beforeTool` / `afterTool` hooks | Planned (M5, M6) |
+| Computer manager | Boots, snapshots and restores the agent's Firecracker microVM, optionally under the jailer; live view | Firecracker and its jailer, pi-env `RemoteExecutionEnv` over SSH | Built (M3) |
+| API | Send input, stream a conversation, read the transcript, manage routines; later approve drafts and inspect the task graph | `node:http` and `ws` on Node 22 | Built (M4); approvals and task graph later |
 
 ## Trajectory export (NeMo Gym rollouts)
 
@@ -144,7 +144,8 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
      Firecracker as that user, in a fresh chroot under `/srv/gbot` that holds only `stateDir/jail` (bind-mounted in a
      private mount namespace), in a new PID namespace, and in a cgroup v2 that caps memory at `memMib` plus 256 MiB.
      *(#14)*
-4. **Server and channels:** router feeding submissions, HTTP and WebSocket, then email and Telegram; cron routines
+4. **Server and channels:** *(done; examples in `http-api`, `routines`, `email-agent`, `telegram-agent` and
+   `multi-agent`)* Router feeding submissions, HTTP and WebSocket, then email and Telegram; cron routines
    as sleeping tasks. Decisions (2026-11-02): config in `gbot.config.ts` (`defineConfig()`), read by `gbot serve` and
    `gbot chat`; owner-only to start (bearer token; owner email and Telegram IDs in the config), owner messages steer;
    answers go to the owner, background work speaks only through `send_to_user`; the agent gets a `schedule` tool, and a
@@ -156,18 +157,29 @@ never drops or duplicates a line. A CLI rebuilds rollouts for past runs.
    the `X-Telegram-Bot-Api-Secret-Token` header, owners by user ID in private chats, `setWebhook` at start, answers as
    plain-text replies split at 4096 characters) *(#20)*; several agents per server (Marco, 2026-11-02): `agents: [...]`,
    each with its own storage, API routes under `/v1/agents/<name>/`, email routed by recipient over one Inbound Parse
-   URL, and a Telegram bot per agent; durable deliveries for email and Telegram (a `gbot.delivery` task per reply,
-   stored before the webhook answers, retried with backoff for about 22 hours).
-5. **Memory and context:** layered memory, compaction while warm, file offload, approval gates, NeMo Gym rollout
-   export. With the approval gates: a `send_email` tool for third parties (config allowlist; anyone else needs the
+   URL, and a Telegram bot per agent *(#21)*; durable deliveries for email and Telegram (a `gbot.delivery` task per reply,
+   stored before the webhook answers, retried with backoff for about 22 hours) *(#22)*.
+5. **Memory and context:** layered memory, compaction while warm, file offload, approval gates, MCP (gbot as the
+   client; servers remote, on the host or in the VM), NeMo Gym rollout export. With the approval gates: a `send_email` tool for third parties (config allowlist; anyone else needs the
    owner's approval), decided 2026-11-02.
 6. **Hardening:** Postgres storage, helpers as child conversations, shell-command auto-review, telemetry.
 7. **Evaluation:** eval runner, graders, simulated world; then the Gym agent endpoint and online evaluation.
 
 Every milestone updates the Programmer's Manual and the examples.
 
+## Development deployment
+
+nucbox is behind NAT, so webhooks reach it through a Cloudflare Tunnel (`gbot-nucbox`) at `gbot.dialogika.ai`, and the
+agents' email domain is `agent.dialogika.ai` (MX to SendGrid). Bring-up steps: the manual's
+[Running gbot on a server](PROGRAMMERS_MANUAL.md#running-gbot-on-a-server).
+
 ## Open questions
 
-- Settled 2026-11-02: nucbox is behind NAT, so webhooks reach it through a Cloudflare Tunnel (`gbot-nucbox`) at
-  `gbot.dialogika.ai`, and the agent's email domain is `agent.dialogika.ai` (MX to SendGrid, address
-  `bot@agent.dialogika.ai`). Bring-up steps: the manual's "Running gbot on a server".
+- **Remote computer host.** Today gbot and the microVMs share one machine. A daemon on the KVM host that gbot drives
+  over the network would let gbot run elsewhere, such as on macOS; not decided.
+- **One TAP device.** `setup.sh` makes one tap device, so only one microVM runs per host unless you add devices and
+  pass `tap` and `guestIp`. Several agents with Firecracker computers need this automated.
+- **Jailer cgroups.** A jailed VM's cgroup caps memory at `memMib` plus 256 MiB, and a snapshot's I/O reaches that cap
+  (the kernel reclaims; nothing is killed). More headroom or `memory.high` may be better. Empty cgroups under
+  `/sys/fs/cgroup/gbot/` and jails under `/srv/gbot` are left behind per machine ID.
+- **Snapshot size.** A snapshot holds all of the guest's memory; a balloon device could shrink it.

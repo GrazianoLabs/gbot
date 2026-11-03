@@ -28,7 +28,7 @@ gbot is a server for durable, always-on agents. It follows the system model from
 [How always-on agents work](https://www.youtube.com/watch?v=L1OBRtfPS34), which has three parts:
 
 - **The agent:** your code. A model, instructions, tools and durable tasks, written with `@gbot/sdk`.
-- **The gbot server:** runs the agent loop and owns every piece of state: transcript, tasks, memory, schedules. It is
+- **The gbot server:** runs the agent loop and owns every piece of state: transcript, tasks, routines, pending replies. It is
   built on [pi-durable](https://github.com/earendil-works/pi/tree/main/packages/durable), which commits each step to
   storage before anything is shown, so a killed process resumes where it stopped. Package: `@gbot/server`.
 - **The agent's computer:** a machine the agent's tools run commands and edit files on. It holds no agent state, so it
@@ -54,9 +54,16 @@ Run an example:
 pnpm --filter @gbot/example-hello-agent start
 ANTHROPIC_API_KEY=sk-... pnpm --filter @gbot/example-hello-agent start   # with Claude
 pnpm gbot chat examples/cli-chat/src/agent.ts --faux                      # chat in the terminal (section 6)
-pnpm gbot view                                                            # watch the agent's screen (section 10)
+pnpm gbot view                                                            # watch the desktop VM's screen (section 10)
 pnpm --filter @gbot/example-http-api serve:faux                          # the HTTP and WebSocket API (section 6)
 ```
+
+What runs where:
+
+| Platform | Runs |
+| --- | --- |
+| Linux or macOS | `pnpm check`; every example without `GBOT_FC`, using `localComputer()` or `testVm()`; `gbot chat`; `gbot serve` with `computer: "local"`; `gbot view` pointed at a VNC server it can reach; the tunnel, email and Telegram. CI runs on Linux |
+| Linux x86_64 with KVM | `infra/firecracker/setup.sh`, `firecrackerComputer()`, the examples with `GBOT_FC=1`, and the `GBOT_FC_TEST=1` tests. Not macOS, WSL 1 or a container; see [On a new machine](#on-a-new-machine) |
 
 To run an agent around the clock, reachable by email and from your phone, follow
 [Running gbot on a server](#running-gbot-on-a-server).
@@ -510,7 +517,7 @@ DNS is on Cloudflare (the free plan is enough).
 4. Check it from another network: `curl https://gbot.<your domain>/v1/health`.
 
 The bearer token is the only lock on the API. To add a sign-in in front of it, protect the hostname with a Cloudflare
-Access application and add a bypass policy for the webhook paths (`/v1/email/inbound/*`, `/v1/telegram/webhook`), which check their own
+Access application and add a bypass policy for the webhook paths (`/v1/email/inbound/*` and `/v1/telegram/*`), which check their own
 secrets. Do not put the live view (`view.listen`) on a public hostname without Access in front: it shows the agent's
 screen.
 
@@ -636,8 +643,11 @@ pnpm check
 ```
 
 **2. Write the config.** Start from an example's `gbot.config.ts`, such as
-[email-agent](../examples/email-agent/gbot.config.ts), and keep it inside the checkout so it can import
-`@gbot/server`. It reads every secret and address from the environment.
+[email-agent](../examples/email-agent/gbot.config.ts). The config and the agent import `@gbot/server` and `@gbot/sdk`,
+which resolve only inside a workspace package: use the example's directory as it is, or copy it to
+`examples/<your agent>`, give its `package.json` a name of its own, and run `pnpm install`. A config anywhere else, even
+at the top of the checkout, fails with `Cannot find package '@gbot/server'`. The examples' configs read every secret
+and address from the environment.
 
 **3. Put the secrets in env files.** Give gbot only its own variables, and the tunnel only its token. Both files are
 `KEY=value` lines (no `export`), mode 600, outside the repository:
@@ -658,6 +668,8 @@ touch ~/.config/gbot/gbot.env ~/.config/gbot/tunnel.env && chmod 600 ~/.config/g
 | `TELEGRAM_BOT_TOKEN`, `GBOT_TELEGRAM_SECRET` | `gbot.env` | [Telegram](#telegram): the bot's token from @BotFather, and the webhook secret (`openssl rand -hex 32`) |
 | `GBOT_TELEGRAM_OWNERS`, `GBOT_TELEGRAM_WEBHOOK_URL` | `gbot.env` | The telegram-agent config: the owners' user IDs separated by commas, and the public webhook URL |
 | `GBOT_VIEW_TOKEN` | `gbot.env` | The live view's link, when `view` is set |
+| `GBOT_RESEARCH_FROM`, `GBOT_RESEARCH_MODEL` | `gbot.env` | The multi-agent config: the researcher's address and model |
+| `GBOT_LISTEN` | `gbot.env` | The http-api config: where the API listens, default `127.0.0.1:8080` |
 | `TUNNEL_TOKEN` | `tunnel.env` | The Cloudflare Tunnel connector |
 
 **4. Set up the outside.** [Cloudflare Tunnel](#reaching-the-server-from-the-internet-cloudflare-tunnel) for
@@ -745,6 +757,7 @@ whatever the previous process accepted but did not answer.
 | --- | --- |
 | The public health check gets Cloudflare's `502 Bad Gateway` | `cloudflared` runs but gbot does not, or listens on another port than the route's service |
 | The public health check gets `530` with Cloudflare error 1033 | `cloudflared` is not running (the tunnel shows Inactive) |
+| `gbot: Cannot find package '@gbot/server'` at start | The config is outside a workspace package; see step 2 |
 | `401` from `/v1/messages` | The client's token is not `GBOT_TOKEN`. A token printed at start changes at every start |
 | Email gets no reply, and the log says `email: dropped: ...` | The sender is not in `owners`, or its mail passed neither DKIM nor SPF |
 | The log says `email: sending failed: SendGrid answered 401: ... Maximum credits exceeded` | The account has no plan or no sending credits left; a trial that ended still accepts keys and Inbound Parse |
@@ -1655,7 +1668,7 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `RoutineSpec`, `RoutineInfo` | `{ name, prompt, cron? \| at?, timezone?, catchUp? }`; plus `id`, `source`, `next?` | See [Routines](#routines) |
 | `RoutineTask`, `routineInput`, `nextRun`, `missedRuns`, `chooseRuns` | | The task and its scheduling rules, exported for tests |
 | CLI | `node packages/server/src/cli.ts serve [--config <file>] [--data <dir>] [--faux]` | Section 6 |
-| CLI | `node packages/server/src/cli.ts chat [<agent-module>] [--config <file>] [--data <dir>] [--faux]` | Section 6; `pnpm gbot` from the repo root |
+| CLI | `node packages/server/src/cli.ts chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]` | Section 6; `pnpm gbot` from the repo root |
 | CLI | `node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]` | Section 6; token from `GBOT_VIEW_TOKEN` or random |
 
 ### `@gbot/computer`

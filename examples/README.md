@@ -1,7 +1,8 @@
 # gbot examples
 
 Each example is a small program you can run. Without `ANTHROPIC_API_KEY` they use pi-ai's faux provider with a
-scripted model, so they run offline and in CI. With the key set, the model-backed ones call Claude.
+scripted model, so they run offline and in CI. With the key set, the model-backed ones call Claude. Offline, every
+example runs on Linux or macOS; the `GBOT_FC=1` paths need a Linux x86_64 host with KVM.
 
 The three **real agents** (`bugfix-agent`, `research-agent`, `signup-agent`) are the place to start for what gbot is
 for: Claude does an open-ended task on its own Firecracker microVM, and the program then checks the outcome itself
@@ -32,12 +33,12 @@ GBOT_FC=1 GBOT_FC_JAILER=1 pnpm --filter @gbot/example-signup-agent start   # pr
 | [signup-agent](signup-agent/src/main.ts) | **A real agent.** Claude uses only computer use (screenshots, mouse, keyboard) to open Chrome and fill in a sign-up form on a site served inside the VM, while the live view shows it; the program checks the site's request log. Live with `GBOT_FC=1` and `ANTHROPIC_API_KEY` | `pnpm --filter @gbot/example-signup-agent start` |
 | [http-api](http-api/src/main.ts) | The gbot server from a `gbot.config.ts`: the HTTP and WebSocket API, a retry the router drops, and three quick messages it batches into one answer; `pnpm --filter @gbot/example-http-api serve` (or `serve:faux`) runs the same config with `gbot serve` | `pnpm --filter @gbot/example-http-api start` |
 | [routines](routines/src/main.ts) | Routines on a clock the program moves: a weekday briefing from the config, a reminder the agent schedules with its `schedule` tool, both reaching the user through `send_to_user`; after two days of downtime only the latest missed briefing runs | `pnpm --filter @gbot/example-routines start` |
-| [email-agent](email-agent/src/main.ts) | The email channel offline: the program plays SendGrid and the owner, posts emails to the Inbound Parse webhook, and prints the threaded reply; a retry, a stranger and a forged From are dropped. `gbot.config.ts` runs it for real | `pnpm --filter @gbot/example-email-agent start` |
-| [telegram-agent](telegram-agent/src/main.ts) | The Telegram channel offline: the program plays the Bot API and the owner, posts updates to the webhook, and prints the reply in the chat; a repeated update, a stranger and an update without the secret are dropped. `gbot.config.ts` runs it for real | `pnpm --filter @gbot/example-telegram-agent start` |
-| [multi-agent](multi-agent/src/main.ts) | One server hosting two agents: each answers under `/v1/agents/<name>/`, and one Inbound Parse URL sends each email to the agent it was addressed to. `gbot.config.ts` runs them for real | `pnpm --filter @gbot/example-multi-agent start` |
+| [email-agent](email-agent/src/main.ts) | The email channel offline: the program plays SendGrid and the owner, posts emails to the Inbound Parse webhook, and prints the threaded reply; a retry, a stranger and a forged From are dropped. `gbot.config.ts` runs it for real with `pnpm --filter @gbot/example-email-agent serve` | `pnpm --filter @gbot/example-email-agent start` |
+| [telegram-agent](telegram-agent/src/main.ts) | The Telegram channel offline: the program plays the Bot API and the owner, posts updates to the webhook, and prints the reply in the chat; a repeated update, a stranger and an update without the secret are dropped. `gbot.config.ts` runs it for real with `pnpm --filter @gbot/example-telegram-agent serve` | `pnpm --filter @gbot/example-telegram-agent start` |
+| [multi-agent](multi-agent/src/main.ts) | One server hosting two agents: each answers under `/v1/agents/<name>/`, and one Inbound Parse URL sends each email to the agent it was addressed to. `gbot.config.ts` runs them for real with `pnpm --filter @gbot/example-multi-agent serve` | `pnpm --filter @gbot/example-multi-agent start` |
 | [cli-chat](cli-chat/src/agent.ts) | An agent module for the `gbot chat` CLI | `pnpm --filter @gbot/example-cli-chat start` (or `start:faux` offline) |
 
-`test/examples.test.ts` runs every example in CI (cli-chat and `gbot serve` with `--faux`) and checks its output, so an example that stops working fails the
-build. The Firecracker paths (`GBOT_FC=1`) need a host prepared as in
+`test/examples.test.ts` runs every example in CI (cli-chat and `gbot serve` with `--faux`) and checks its output, so
+an example that stops working fails the build. The Firecracker paths (`GBOT_FC=1`) need a host prepared as in
 [Setting up the Firecracker host](../docs/PROGRAMMERS_MANUAL.md#setting-up-the-firecracker-host). When you add an example, add a row here, a case there, and a section in the
 [Programmer's Manual](../docs/PROGRAMMERS_MANUAL.md).
