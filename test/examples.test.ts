@@ -360,8 +360,8 @@ describe("examples", () => {
 			'turn 0 reward: null, signals: {"tool_calls":1,"tool_errors":0,"unanswered":false,"error":false}',
 		);
 		expect(out).toContain("turn 1 channels: email, history items: 4");
-		expect(out).toContain("full export has the insurance number: true");
-		expect(out).toContain("redacted export has the insurance number: false");
+		expect(out).toContain("full export has the email body: true");
+		expect(out).toContain("redacted export has the email body: false");
 		expect(out).toContain("redacted export keeps the subject: true");
 	});
 

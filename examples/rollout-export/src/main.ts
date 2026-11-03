@@ -69,10 +69,12 @@ try {
 	console.log(
 		`turn 1 channels: ${second.gbot.channels.join(", ")}, history items: ${second.responses_create_params.input.length - 2}`,
 	);
-	console.log(`full export has the insurance number: ${JSON.stringify(full.rollouts).includes("99-1234")}`);
+	const body = "The dentist moved my appointment";
+	console.log(`full export has the email body: ${JSON.stringify(full.rollouts).includes(body)}`);
 
 	const redacted = await exportRollouts(gbot.host.root, { agent: agent.name, dropEmailBodies: true });
-	console.log(`redacted export has the insurance number: ${JSON.stringify(redacted.rollouts).includes("99-1234")}`);
+	// Only the email itself is removed: what the agent repeated from it in its own words stays.
+	console.log(`redacted export has the email body: ${JSON.stringify(redacted.rollouts).includes(body)}`);
 	console.log(`redacted export keeps the subject: ${JSON.stringify(redacted.rollouts).includes("Subject: Dentist")}`);
 } finally {
 	await gbot.close();
