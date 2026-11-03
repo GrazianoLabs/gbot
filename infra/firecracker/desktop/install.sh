@@ -51,6 +51,11 @@ fi
 # gbot-cdp.service passes the host's DevTools connections to Chrome with systemd's own proxy.
 [ -x /usr/lib/systemd/systemd-socket-proxyd ] || { echo "this image has no systemd-socket-proxyd" >&2; exit 1; }
 
+echo "== Playwright's MCP server"
+# Against the desktop's own Chrome (gbot-playwright-mcp), so it downloads no browser.
+PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install --global --no-fund --no-audit "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION:?}"
+command -v playwright-mcp >/dev/null || { echo "npm installed no playwright-mcp" >&2; exit 1; }
+
 echo "== The agent user and its desktop"
 id agent >/dev/null 2>&1 || useradd --create-home --shell /bin/bash --comment "gbot desktop" agent
 cp -R "$HERE/files/." /

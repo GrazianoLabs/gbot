@@ -104,6 +104,11 @@ export class Secrets {
 		});
 	}
 
+	/** A secret's value, for code that hands it on itself, such as an MCP server's `secrets`. */
+	value(name: string): string | undefined {
+		return this.secrets.find((secret) => secret.name === name)?.value;
+	}
+
 	/** The secrets' names, and the placeholder of each. */
 	get names(): readonly { readonly name: string; readonly placeholder: string; readonly tools: readonly string[] }[] {
 		return this.secrets.map((secret) => ({

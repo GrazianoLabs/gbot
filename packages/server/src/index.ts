@@ -202,8 +202,10 @@ export {
 	type Verdict,
 } from "./judges.ts";
 export {
+	computerScript,
 	type HeaderValue,
 	Mcp,
+	type McpComputer,
 	type McpOptions,
 	type McpServerSettings,
 	type McpTool,

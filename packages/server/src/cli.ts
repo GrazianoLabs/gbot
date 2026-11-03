@@ -260,13 +260,13 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 	// The server's extensions too, so routines the server keeps in this storage stay runnable while chat has it.
 	const routines = new Routines();
 	// Approval requests are printed here, and answered by typing `approve <code>` or `deny <code>`.
-	const mcp = await configuredMcp(config, entry, (line) => console.error(`gbot: ${line}`));
+	const secrets = entry.secrets === undefined ? undefined : new Secrets({ secrets: entry.secrets });
+	const mcp = await configuredMcp(config, entry, (line) => console.error(`gbot: ${line}`), { computer: env, secrets });
 	const approvals = new Approvals({
 		agent,
 		...entry.approvals,
 		tools: [...(entry.approvals?.tools ?? []), ...(mcp?.gated ?? [])],
 	});
-	const secrets = entry.secrets === undefined ? undefined : new Secrets({ secrets: entry.secrets });
 	const reviewer =
 		entry.review === false
 			? undefined

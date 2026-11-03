@@ -362,6 +362,11 @@ class FirecrackerVm implements MicroVm {
 		return [...command.slice(0, -1), script];
 	}
 
+	/** The script, over the same SSH connection the daemon uses, in root's login shell. */
+	shellCommand(command: readonly string[], script: string): readonly string[] {
+		return [...command.slice(0, -1), script];
+	}
+
 	accountWorkspace(account: string): string {
 		return `/home/${account}/conversations`;
 	}

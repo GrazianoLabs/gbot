@@ -345,6 +345,18 @@ describe("examples", () => {
 		expect(out).toContain("agent: web-3 is in rack C; it logged the payments timeout.");
 	});
 
+	it("vm-mcp runs an MCP server on the agent's machine, with only the secrets it names, again after a save", async () => {
+		const out = await example("vm-mcp");
+		const answers = [
+			...out.matchAll(
+				/The server says: host \S+, user \S+, pid (\d+); given GREETING, NOTES_TOKEN; greeting: hello/g,
+			),
+		];
+		expect(answers).toHaveLength(2);
+		expect(answers[0]?.[1]).not.toBe(answers[1]?.[1]);
+		expect(out).toContain("saved the machine: true");
+	});
+
 	it("mcp-agent uses an MCP server's tools over HTTP and stdio, with approval for writes", async () => {
 		const out = await example("mcp-agent");
 		expect(out).toContain(
