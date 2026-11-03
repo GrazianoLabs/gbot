@@ -8,6 +8,7 @@ import type { AgentDefinition } from "@gbot/sdk";
 import { Compaction, type CompactionSettings } from "./compaction.ts";
 import type { EmailSettings } from "./email.ts";
 import type { FeedbackSettings } from "./feedback.ts";
+import type { GymSettings } from "./gym.ts";
 import type { HelperSettings } from "./helpers.ts";
 import { Mcp, type McpServerSettings } from "./mcp.ts";
 import { Memory, type MemoryOptions, type MemorySettings } from "./memory.ts";
@@ -100,6 +101,11 @@ export interface AgentConfig {
 	 * and an opt-in nightly judge. They become the turns' rewards in the rollout export. On unless `false`.
 	 */
 	readonly feedback?: FeedbackSettings | false;
+	/**
+	 * The NeMo Gym agent endpoint, `POST /v1/agents/<name>/gym/run`: runs a Gym input line on a fresh copy of the agent
+	 * in a simulated world and answers with the rollout. Off unless set; `true` is `{}`.
+	 */
+	readonly gym?: GymSettings | boolean;
 }
 
 /** Where `gbot serve` sends spans and metrics. Metrics are also served at `/metrics` either way. */
@@ -216,6 +222,7 @@ export function agentConfigs(config: GbotConfig): readonly AgentConfig[] {
 		secrets,
 		helpers,
 		feedback,
+		gym,
 	} = config;
 	return [
 		{
@@ -235,6 +242,7 @@ export function agentConfigs(config: GbotConfig): readonly AgentConfig[] {
 			secrets,
 			helpers,
 			feedback,
+			gym,
 		},
 	];
 }
@@ -344,6 +352,7 @@ function validate(config: GbotConfig, where: string): void {
 				"budget",
 				"helpers",
 				"feedback",
+				"gym",
 			] as const
 		).filter((field) => config[field] !== undefined);
 		if (single.length > 0) {

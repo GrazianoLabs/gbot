@@ -210,7 +210,9 @@ log probabilities are not available from Anthropic's API and are left out.
    regression gates and variants; (f) durability evals; (g) owner feedback as rewards, sampled online grading, and an
    SFT export of high-reward turns; (h) the NeMo Gym `/run` endpoint. *(M7 (g): thumbs on Telegram and email,
    `/v1/feedback`, `/good` and `/bad` in chat, approvals and corrections as implicit signals, a `gbot.feedback`
-   document keyed by turn, an opt-in nightly Haiku judge on a sample, `gbot export --sft`, `gbot eval capture`.)*
+   document keyed by turn, an opt-in nightly Haiku judge on a sample, `gbot export --sft`, `gbot eval capture`. M7
+   (h): `POST /v1/agents/<name>/gym/run` runs a Gym line as an eval case on a fresh agent in a simulated world and
+   answers with the rollout and the `/verify` reward; `/gym/verify` passes through; off unless `gym` is set.)*
 
 Every milestone updates the Programmer's Manual and the examples.
 

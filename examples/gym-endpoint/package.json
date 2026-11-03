@@ -1,0 +1,15 @@
+{
+	"name": "@gbot/example-gym-endpoint",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"start": "node src/main.ts",
+		"serve": "node ../../packages/server/src/cli.ts serve"
+	},
+	"dependencies": {
+		"@earendil-works/pi-ai": "1.4.0",
+		"@gbot/sdk": "workspace:*",
+		"@gbot/server": "workspace:*"
+	}
+}

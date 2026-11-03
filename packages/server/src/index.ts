@@ -175,6 +175,7 @@ export {
 	toolOrder,
 	userHeard,
 } from "./graders.ts";
+export { GymEndpoint, type GymEndpointOptions, GymError, type GymRunResult, type GymSettings } from "./gym.ts";
 export {
 	DEFAULT_HELPER_MODEL,
 	DEFAULT_HELPER_TOKEN_BUDGET,

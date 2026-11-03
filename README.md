@@ -29,7 +29,7 @@ The system has three parts:
 > and NeMo Gym rollout export. Milestone 6, hardening: telemetry and budgets, shell-command review, secrets kept out of
 > context, helpers, Postgres storage. Milestone 7, evaluation, is under way: eval suites, graders (in any language),
 > `gbot eval`, a clean machine per sample, a simulated world with a fake clock and a simulated user, an LLM judge,
-> a NeMo Gym verifier, baselines and variants, durability evals, and owner feedback as rewards so far. The API will change.
+> a NeMo Gym verifier, baselines and variants, durability evals, owner feedback as rewards, and a NeMo Gym agent endpoint so far. The API will change.
 
 ## Layout
 
