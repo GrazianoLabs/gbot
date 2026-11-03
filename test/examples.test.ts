@@ -366,6 +366,20 @@ describe("examples", () => {
 		expect(out).toContain("redacted export keeps the subject: true");
 	});
 
+	it("reviewed-shell allows, denies and asks the owner about commands", async () => {
+		const out = await example("reviewed-shell");
+		expect(out).toContain("reviewed tools: bash");
+		expect(out).toContain("review: bash allow (rule: it only reads)");
+		expect(out).toContain("review: bash deny (rule: it touches a .env file of secrets)");
+		expect(out).toContain("review: bash allow (model: Creates a file in the workspace.)");
+		expect(out).toContain("review: bash deny (model: Force-pushing is not part of the request.)");
+		expect(out).toContain(
+			'owner is asked: bash "rm -rf old-logs" (Clear the old logs. Reviewer: It deletes a directory.)',
+		);
+		expect(out).toContain("owner: approved");
+		expect(out).toContain("workspace now: .env, notes.txt");
+	});
+
 	it("gbot export reads rollouts from the running server, then from the storage once it stops", async () => {
 		const data = await mkdtemp(join(tmpdir(), "gbot-export-"));
 		const token = "test-token-0123456789";

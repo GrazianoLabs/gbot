@@ -47,6 +47,7 @@ import {
 } from "./config.ts";
 import { Delivery } from "./delivery.ts";
 import { address } from "./email.ts";
+import { Reviewer } from "./review.ts";
 import { exportRollouts, rolloutLines } from "./rollouts.ts";
 import { Outbox } from "./router.ts";
 import { Routines } from "./routines.ts";
@@ -189,6 +190,10 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 		...entry.approvals,
 		tools: [...(entry.approvals?.tools ?? []), ...(mcp?.gated ?? [])],
 	});
+	const reviewer =
+		entry.review === false
+			? undefined
+			: new Reviewer({ ...entry.review, agent, approvals, onLog: (line) => console.error(`gbot: ${line}`) });
 	// With email.send, the agent keeps its send_email tool here; what it sends goes out when the server runs again.
 	const delivery = new Delivery();
 	const memory = configuredMemory(config, entry, approvals);
@@ -212,6 +217,7 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 			// Before the approval gates, which wrap the tools installed ahead of them.
 			...(mcp === undefined ? [] : [mcp.extension]),
 			approvals.extension,
+			...(reviewer === undefined ? [] : [reviewer.extension]),
 			...(sendEmail === undefined ? [] : [sendEmail.extension]),
 			...(memory === undefined ? [] : [memory.extension]),
 			...(compaction === undefined ? [] : [compaction.extension]),
@@ -219,6 +225,7 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 	});
 	routines.attach(host.harness, host.root);
 	approvals.attach(host);
+	reviewer?.attach(host);
 	delivery.attach(host);
 	await sendEmail?.attach(host);
 	await memory?.attach(host);

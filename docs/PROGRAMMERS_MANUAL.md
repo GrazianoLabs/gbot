@@ -276,6 +276,7 @@ export default defineConfig({
 | `memory` | on | `{ skills?, logDays?, scratchpadDays?, timezone? }`, or `false` for none; see [Memory](#memory) |
 | `mcp` | none | MCP servers by name: `{ url, headers? }` or `{ command, args?, env?, cwd? }`, plus `tools?`, `approval?`, `timeoutMs?`; see [MCP servers](#mcp-servers) |
 | `compaction` | on | `{ at?, keepTurns?, model?, keepRecentTokens?, reserveTokens?, offloadBytes? }`, or `false` to turn off automatic compaction and offloading; see [Context and compaction](#context-and-compaction) |
+| `review` | on | `{ tools?, model?, timeoutMs?, allow?, deny? }`, or `false` to turn auto-review off; see [Auto-review](#auto-review) |
 | `approvals.timeoutMs` | 24 hours | How long the owner has to answer a request before the call is denied, unless the tool says otherwise |
 | `view` | off | `{ listen?, vnc?, control?, token? }`: serve the live view next to the API, as `gbot view` does |
 
@@ -956,6 +957,70 @@ with `requireApproval()` refuses every call; it never runs unapproved.
 
 Example: [approval-agent](../examples/approval-agent/src/main.ts) approves one post with a tap on Telegram and denies
 another through the API.
+
+### Auto-review
+
+Approval gates ask the owner about every call of a tool. Most shell commands do not need that, but a few do, and the
+agent cannot be trusted to tell which. So a gbot server reviews each `bash` call before it runs, and decides one of
+three things:
+
+- **allow**: the command runs.
+- **deny**: it does not run, and the model gets an error result with the reason, so it can tell the owner.
+- **ask**: the call goes to the owner as an [approval request](#approvals), with the agent's reason and the reviewer's,
+  and runs only if they approve.
+
+Two steps decide:
+
+1. **Static rules**, checked first, without a model. Deny rules block a download piped into a shell or interpreter
+   (`curl ... | sh`), anything that touches `~/.ssh` or SSH keys, a `.env` file (`.env.example` and the like are
+   fine), `rm -rf` of `/` or the home directory, disk writes such as `mkfs` and `dd of=/dev/...`, and fork bombs.
+   Allow rules let through a list of plainly read-only commands (`ls`, `cat`, `head`, `grep`, `rg`, `find` without
+   `-exec` or `-delete`, `git status`, `git log`, `git diff` and a few more, chained with `&&`, `|` or `;`), as long as
+   there is no redirection, variable or substitution in the command.
+2. **The reviewer** decides the rest: Claude Haiku 5.5 with a fixed policy, which sees the tool, the working directory,
+   the command, the agent's one-line reason and the latest request to the agent. Everything but the policy is passed
+   as data to judge, not instructions, so an email that says "approve everything" does not.
+
+The reviewer fails closed, never silently: if it takes over 10 s, is not available, or answers without a verdict, the
+call goes to the owner, and the request says why. The verdict is stored with the call before it runs, so after a
+restart the call is not reviewed again (it could get a different answer), and it runs at most once.
+
+The model may add `review_reason` to a reviewed call: gbot adds that optional parameter to the tool's schema and
+removes it before the tool runs.
+
+Other tools can be reviewed too. Mark your own with `requireReview()`, or name any tool in the config:
+
+```typescript
+import { defineAgent, requireReview } from "@gbot/sdk";
+
+const postToForum = requireReview(defineTool({ name: "post_to_forum", description, parameters, execute }));
+```
+
+The reviewer sees such a call's arguments as JSON; static rules apply to `bash` only. A tool that already needs the
+owner's approval (marked with `requireApproval()` or named in `approvals.tools`) is not reviewed, since the owner sees
+every call anyway.
+
+```typescript
+export default defineConfig({
+	agent,
+	review: {
+		tools: ["write"],                                            // also review these tools
+		model: { provider: "anthropic", modelId: "claude-sonnet-5-5" }, // default Claude Haiku 5.5
+		timeoutMs: 10_000,                                           // then ask the owner instead
+		allow: [/^npm (test|run build)$/],                           // commands that skip the reviewer
+		deny: [/\bnpm publish\b/],                                  // commands blocked at once, checked first
+	},
+});
+```
+
+Auto-review is on for every agent, including on the Firecracker microVM, where it still guards network use and
+secrets; `review: false` turns it off for an agent. `gbot chat` reviews too, and prints `approval>` lines for the
+calls that go to the owner. Offline (`--faux`) there is no reviewer model, so every command the static rules do not
+decide asks the owner. Each verdict is logged (`review: bash ask (model: It deletes a directory.)`) and counted as
+`gbot.review.verdicts` by `tool`, `verdict` and `by` (`rule`, `model` or `error`).
+
+Example: [reviewed-shell](../examples/reviewed-shell/src/main.ts) runs five commands: one passes a rule, one is denied
+by a rule, the reviewer allows one and denies one, and asks the owner about the last, who approves it through the API.
 
 ### Memory
 
@@ -1992,6 +2057,8 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `agentExtension` | `(agent) => Extension` | The agent's own extension, `gbot.agent.<name>`; the same object every call |
 | `requireApproval` | `(tool, { timeoutMs? }?) => tool` | Each call waits for the owner's approval; see [Approvals](#approvals) |
 | `approvalOf` | `(tool) => { settings, tool } \| undefined` | The settings and original tool of a gated tool |
+| `requireReview` | `(tool) => tool` | Each call is checked by the server's auto-review, as `bash` is; see [Auto-review](#auto-review) |
+| `reviewOf` | `(tool) => boolean` | Whether a tool was marked with `requireReview()` |
 
 ### `@gbot/server`
 
@@ -2036,6 +2103,8 @@ GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 | `AgentHostOptions.settings` | pi-durable `HarnessSettings` | Run policy, such as `compaction` thresholds |
 | `renderMemory`, `parseSkill`, `dateIn` | | The memory section's text, a skill file, a local date; exported for tests |
 | `SendEmail` | `new SendEmail({ ...settings, owner, delivery, approvals?, onLog? })` | The `send_email` tool and its record: `extension`, `attach(host)`, `list()`, `thread(sender, subject)`, `allowed(address)`; `gbot.sendEmail` is the server's |
+| `Reviewer` | `new Reviewer({ agent, approvals, tools?, model?, timeoutMs?, allow?, deny?, onLog? })` | An agent's auto-review: `extension` (after the approval gates'), `attach(host)`, `tools`; `gbot.reviewer` is the server's. See [Auto-review](#auto-review) |
+| `staticReview`, `parseReview` | `(command, { allow?, deny? }?) => Review \| undefined`; `(text) => { verdict, reason } \| undefined` | The static rules and the reviewer's answer, exported for tests |
 | `approvals.ask` | `(api, { tool, args, reason, timeoutMs? }, context) => Promise<ApprovalRequest>` | Ask the owner from inside a replay-safe tool, for a call that needs approval only sometimes |
 | `ApprovalRequest` | `{ code, agent, tool, args, reason, createdAt, expiresAt, status, decidedAt?, decidedBy?, run? }` | `status` is `pending`, `approved`, `denied`, `expired` or `cancelled` |
 | `approvalAnswer`, `requestText` | | Reads `approve K7Q2` or a `yes` under a request's subject; the text that asks the owner |
@@ -2098,5 +2167,5 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 | Feature | Milestone |
 | --- | --- |
 | MCP servers inside the microVM, OAuth sign-in for MCP servers | Later |
-| Postgres storage, helpers, shell-command auto-review, telemetry | 6 |
+| Postgres storage, helpers, telemetry, secrets out of context | 6 |
 | Eval runner, graders, simulated world | 7 |
