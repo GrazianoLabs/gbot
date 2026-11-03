@@ -31,6 +31,7 @@ import {
 	CONFIG_FILE,
 	configuredAgent,
 	configuredComputer,
+	configuredMemory,
 	loadConfig,
 	type ResolvedConfig,
 	resolveConfig,
@@ -167,6 +168,7 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 	const approvals = new Approvals({ agent, ...entry.approvals });
 	// With email.send, the agent keeps its send_email tool here; what it sends goes out when the server runs again.
 	const delivery = new Delivery();
+	const memory = configuredMemory(config, entry, approvals);
 	const owner = entry.email?.owners[0];
 	const sendEmail =
 		entry.email?.send === undefined || owner === undefined
@@ -184,12 +186,14 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 			delivery.extension,
 			approvals.extension,
 			...(sendEmail === undefined ? [] : [sendEmail.extension]),
+			...(memory === undefined ? [] : [memory.extension]),
 		],
 	});
 	routines.attach(host.harness, host.root);
 	approvals.attach(host);
 	delivery.attach(host);
 	await sendEmail?.attach(host);
+	await memory?.attach(host);
 	approvals.subscribe((request) => console.log(`approval> ${requestText(request, "chat")}`));
 	console.error(`gbot: ${agent.name} ready, storage ${storagePath}. Type a message; Ctrl-D to quit.`);
 

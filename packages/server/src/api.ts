@@ -7,6 +7,7 @@ import type { EntryId, EntryRecord } from "@earendil-works/pi-durable";
 import { type WebSocket, WebSocketServer } from "ws";
 import type { AgentHost } from "./agent-host.ts";
 import type { ApprovalRequest, Approvals } from "./approvals.ts";
+import type { Memory } from "./memory.ts";
 import type { Router, RouterEvent } from "./router.ts";
 import type { RoutineSpec, Routines } from "./routines.ts";
 import type { SendEmail } from "./send-email.ts";
@@ -22,6 +23,8 @@ export interface ApiAgent {
 	readonly approvals?: Approvals;
 	/** Serves its `/sent` when given. */
 	readonly sendEmail?: SendEmail;
+	/** Serves its `/memory` when given. */
+	readonly memory?: Memory;
 }
 
 export interface ApiServerOptions {
@@ -121,7 +124,7 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		if (request.method === "GET" && url.pathname === "/v1/agents") return json(response, 200, { agents: names });
 		const routed = route(url.pathname);
 		if ("error" in routed) return json(response, 404, { error: routed.error });
-		const { host, router, routines, approvals, sendEmail } = routed.agent;
+		const { host, router, routines, approvals, sendEmail, memory } = routed.agent;
 		const path = routed.path;
 
 		if (request.method === "POST" && path === "/v1/messages") {
@@ -208,6 +211,46 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 
 		if (sendEmail !== undefined && request.method === "GET" && path === "/v1/sent") {
 			return json(response, 200, { sent: await sendEmail.list() });
+		}
+
+		if (memory !== undefined && path.startsWith("/v1/memory")) {
+			if (request.method === "GET" && path === "/v1/memory") {
+				const core = await memory.core();
+				const notes = await memory.notes();
+				return json(response, 200, {
+					profile: core.profile,
+					logs: core.logs,
+					scratchpad: core.scratch,
+					notes: Object.entries(notes).map(([id, note]) => ({ id, title: note.title, updatedAt: note.updatedAt })),
+					skills: memory.listSkills().map(({ name, description, source }) => ({ name, description, source })),
+				});
+			}
+			if (request.method === "PUT" && path === "/v1/memory/profile") {
+				let body: { text?: unknown };
+				try {
+					body = JSON.parse(await readBody(request)) as typeof body;
+				} catch (error) {
+					return json(response, 400, { error: `the body must be JSON: ${(error as Error).message}` });
+				}
+				if (typeof body.text !== "string") return json(response, 400, { error: "`text` must be a string" });
+				try {
+					await memory.setProfile(body.text);
+				} catch (error) {
+					return json(response, 400, { error: (error as Error).message });
+				}
+				return json(response, 200, { profile: body.text.trim() });
+			}
+			if (request.method === "GET" && path === "/v1/memory/search") {
+				return json(response, 200, { hits: await memory.search(url.searchParams.get("q") ?? "") });
+			}
+			const note = /^\/v1\/memory\/notes\/([^/]+)$/.exec(path);
+			if (request.method === "GET" && note !== null) {
+				const id = decodeURIComponent(note[1] ?? "");
+				const found = (await memory.notes())[id];
+				return found === undefined
+					? json(response, 404, { error: `no note ${id}` })
+					: json(response, 200, { id, ...found });
+			}
 		}
 
 		if (request.method === "GET" && path === "/v1/transcript") {
