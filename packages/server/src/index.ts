@@ -89,6 +89,15 @@ export {
 	type Skill,
 } from "./memory.ts";
 export { type RefreshingTokenOptions, refreshingToken } from "./oauth.ts";
+export {
+	exportRollouts,
+	ROLLOUT_SCHEMA,
+	type Rollout,
+	type RolloutExport,
+	type RolloutOptions,
+	redactEmail,
+	rolloutLines,
+} from "./rollouts.ts";
 export { type InboundMessage, type MessageStatus, Outbox, Router, type RouterEvent } from "./router.ts";
 export {
 	type CatchUp,
