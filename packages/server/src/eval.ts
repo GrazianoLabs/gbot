@@ -13,6 +13,14 @@ import type { MicrovmComputer } from "@gbot/computer";
 import type { AgentDefinition } from "@gbot/sdk";
 import { AgentHost } from "./agent-host.ts";
 import { type EvalMachine, execIn } from "./eval-machines.ts";
+import {
+	type OpenWorld,
+	openWorld,
+	type SimulatedUser,
+	type Step,
+	type World,
+	type WorldRecord,
+} from "./eval-world.ts";
 import { answerIncludes, type Grader } from "./graders.ts";
 import { exportRollouts, type Rollout } from "./rollouts.ts";
 import { openSqlite } from "./serve.ts";
@@ -39,8 +47,16 @@ export interface CaseSetupContext extends CaseContext {
 export interface EvalCase {
 	/** Unique in the suite; used in reports and file names. */
 	readonly id: string;
-	/** One message, or several sent one after another, each after the previous answer. */
-	readonly input: string | readonly string[];
+	/** One message, or several sent one after another, each after the previous answer. Give this or `steps`. */
+	readonly input?: string | readonly string[];
+	/**
+	 * Messages and time passing, in order: `"text"` or `{ say }` sends a message and waits for the answer, `{ wait:
+	 * "2h" }` or `{ until: ISO }` moves the world's clock and runs what falls due (routines, retries). Time steps need
+	 * the suite's `world` with `start`.
+	 */
+	readonly steps?: readonly Step[];
+	/** A simulated user who talks to the agent after the input or steps, until they are done. Needs the suite's `world`. */
+	readonly user?: SimulatedUser;
 	/** Graders for this case, after the suite's own. */
 	readonly graders?: readonly Grader[];
 	/** Runs before the first input, for example to put files in the working directory. */
@@ -74,6 +90,20 @@ export interface Suite {
 	 * `testMachine()`. Prepared once per run, copied for each sample, stopped and deleted after it.
 	 */
 	readonly machine?: EvalMachine;
+	/**
+	 * Host each sample as `gbot serve` does, in a simulated world: routines, approvals, `send_email` and the rest from
+	 * `world.config`, a clock the steps move, fakes for SendGrid and Telegram, and a policy that answers approvals.
+	 */
+	readonly world?: World;
+}
+
+/** A case's messages from its owner: `input`, or the message steps. */
+export function caseInputs(item: EvalCase): string[] {
+	if (item.steps !== undefined) {
+		return item.steps.flatMap((step) => (typeof step === "string" ? [step] : "say" in step ? [step.say] : []));
+	}
+	if (item.input === undefined) return [];
+	return typeof item.input === "string" ? [item.input] : [...item.input];
 }
 
 /** A suite, checked: unique case IDs, at least one case, and at least one grader per case. */
@@ -87,8 +117,21 @@ export function defineSuite(suite: Suite): Suite {
 		if ((suite.graders?.length ?? 0) + (item.graders?.length ?? 0) === 0) {
 			throw new TypeError(`suite ${suite.name}: case ${item.id} has no grader`);
 		}
-		const inputs = typeof item.input === "string" ? [item.input] : item.input;
-		if (inputs.length === 0) throw new TypeError(`suite ${suite.name}: case ${item.id} has no input`);
+		if (item.input !== undefined && item.steps !== undefined) {
+			throw new TypeError(`suite ${suite.name}: case ${item.id}: give \`input\` or \`steps\`, not both`);
+		}
+		const timed = (item.steps ?? []).some((step) => typeof step !== "string" && !("say" in step));
+		if ((timed || item.user !== undefined) && suite.world === undefined) {
+			throw new TypeError(
+				`suite ${suite.name}: case ${item.id}: time steps and a simulated user need the suite's \`world\``,
+			);
+		}
+		if (timed && suite.world?.start === undefined) {
+			throw new TypeError(`suite ${suite.name}: case ${item.id}: time steps need \`world.start\``);
+		}
+		if (caseInputs(item).length === 0 && item.user === undefined) {
+			throw new TypeError(`suite ${suite.name}: case ${item.id} has no input`);
+		}
 	}
 	if (suite.machine !== undefined && suite.computer !== undefined) {
 		throw new TypeError(`suite ${suite.name}: give \`machine\` or \`computer\`, not both`);
@@ -141,6 +184,8 @@ export interface CaseRun {
 	readonly workdir: string;
 	/** Run a shell command on the sample's computer, in its working directory, after the agent is done. */
 	exec(command: string): Promise<{ readonly code: number; readonly output: string }>;
+	/** What the simulated world saw, when the suite has a `world`: emails, approvals, routines, the user's messages. */
+	readonly world?: WorldRecord;
 }
 
 export interface Grade {
@@ -318,13 +363,15 @@ async function runSample(
 ): Promise<{ result: SampleResult; rollouts: Rollout[] }> {
 	const base = join(scratch, `${safe(item.id)}-${sample}`);
 	const localDir = join(base, "work");
-	const inputs = typeof item.input === "string" ? [item.input] : [...item.input];
+	const inputs = caseInputs(item);
 	const started = Date.now();
 	const answers: string[] = [];
 	let unanswered: string | undefined;
 	let rollouts: Rollout[] = [];
 	let failure: string | undefined;
 	let host: AgentHost | undefined;
+	let world: OpenWorld | undefined;
+	let seen: WorldRecord | undefined;
 	let machine: MicrovmComputer | undefined;
 	let env: ExecutionEnv | undefined;
 	let workdir = localDir;
@@ -342,13 +389,24 @@ async function runSample(
 			} else {
 				computer = async () => new NodeExecutionEnv({ cwd: localDir });
 			}
-			host = await AgentHost.open({
-				agent,
-				storage: await openSqlite(join(base, "agent.sqlite")),
-				models,
-				env: computer,
-				extensions: suite.extensions,
-			});
+			if (suite.world !== undefined) {
+				world = await openWorld({
+					agent: { ...agent, extensions: [...(agent.extensions ?? []), ...(suite.extensions ?? [])] },
+					world: suite.world,
+					models,
+					dir: base,
+					env: computer,
+				});
+				host = world.host;
+			} else {
+				host = await AgentHost.open({
+					agent,
+					storage: await openSqlite(join(base, "agent.sqlite")),
+					models,
+					env: computer,
+					extensions: suite.extensions,
+				});
+			}
 			const opened = host;
 			if (typeof computer === "function") {
 				env = await (computer as (target: EnvTarget) => Promise<ExecutionEnv>)({
@@ -362,19 +420,37 @@ async function runSample(
 				return execIn(shell, command);
 			};
 			await item.setup?.({ workdir, case: item, sample, ...(shell === undefined ? {} : { env: shell }), exec });
+			const sent: string[] = [];
+			const ask = async (input: string) => {
+				const result = world === undefined ? await opened.ask(input) : await world.ask(input);
+				sent.push(input);
+				if (result.status === "done") answers.push(result.text);
+				else {
+					answers.push("");
+					unanswered ??= `input ${answers.length} got no answer: ${result.reason}`;
+				}
+			};
 			await withTimeout(
 				(async () => {
-					for (const input of inputs) {
-						const result = await opened.ask(input);
-						if (result.status === "done") answers.push(result.text);
-						else {
-							answers.push("");
-							unanswered ??= `input ${answers.length} got no answer: ${result.reason}`;
+					const steps: readonly Step[] = item.steps ?? inputs;
+					for (const step of steps) {
+						if (typeof step === "string") await ask(step);
+						else if ("say" in step) await ask(step.say);
+						else await (world as OpenWorld).advance(step);
+					}
+					if (item.user !== undefined && world !== undefined) {
+						const history = sent.map((text, index) => ({ user: text, agent: answers[index] ?? "" }));
+						const turns = await world.simulate(item.user, models, history);
+						for (const turn of turns) {
+							sent.push(turn.user);
+							answers.push(turn.agent);
 						}
 					}
 				})(),
 				item.timeoutMs ?? DEFAULT_TIMEOUT_MS,
 			);
+			inputs.splice(0, inputs.length, ...sent);
+			if (world !== undefined) seen = await world.record();
 			rollouts = (await exportRollouts(opened.root, { agent: agent.name }, BACKGROUND_CONTEXT)).rollouts;
 			const toolCalls = toolCallsOf(rollouts);
 			run = {
@@ -390,6 +466,7 @@ async function runSample(
 				metrics: metricsOf(rollouts, toolCalls, Date.now() - started),
 				workdir,
 				exec,
+				...(seen === undefined ? {} : { world: seen }),
 			};
 		} catch (error) {
 			failure = `run failed: ${(error as Error).message}`;
@@ -417,7 +494,8 @@ async function runSample(
 			}
 		}
 	} finally {
-		await host?.close().catch(() => {});
+		if (world !== undefined) await world.close().catch(() => {});
+		else await host?.close().catch(() => {});
 		await machine?.stop().catch(() => {});
 		if (!keep) await rm(base, { recursive: true, force: true }).catch(() => {});
 	}
@@ -665,7 +743,7 @@ function userTexts(input: unknown): string[] {
 export function gymLines(suite: Suite): string {
 	return suite.cases
 		.map((item) => {
-			const inputs = typeof item.input === "string" ? [item.input] : item.input;
+			const inputs = caseInputs(item);
 			return `${JSON.stringify({
 				responses_create_params: {
 					input: inputs.map((text) => ({ role: "user", content: [{ type: "input_text", text }] })),

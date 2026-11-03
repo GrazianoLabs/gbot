@@ -2334,6 +2334,57 @@ export default defineSuite({
   the pattern; `run.exec(command)` does the same in a grader of your own. On a machine, `workdir` is a path inside it,
   so a `command()` grader on the host cannot read it there: check the machine's state with `computerCheck()`.
 
+**A simulated world.** Give the suite a `world` and each sample hosts the agent as `gbot serve` does, with routines,
+approvals, `send_email`, memory and the rest from `world.config`, on a clock the case moves. SendGrid and Telegram are
+fakes that record what was sent, and a policy answers approvals:
+
+```typescript
+import { approvalAsked, defineSuite, emailSent, routineScheduled, userHeard } from "@gbot/server";
+
+export default defineSuite({
+	name: "assistant-world",
+	agent,
+	world: {
+		start: "2026-11-02T08:00:00Z",          // the clock starts here, and `wait` steps move it
+		approvals: (request) => (String(request.args.to).endsWith("@work.example.com") ? "deny" : "approve"),
+		config: {                               // as in gbot.config.ts
+			email: { from: "assistant@agent.example.com", owners: ["owner@example.com"], send: {} },
+			review: false, compaction: false,   // these call Claude Haiku on their own
+		},
+	},
+	cases: [
+		{
+			id: "weekly-summary",
+			steps: ["Every Monday at 9:00, send me a short summary of my week.", { wait: "8d" }],
+			graders: [routineScheduled("weekly-summary", { fields: { cron: "0 9 * * 1" } }), userHeard(/week/i, { min: 2 })],
+		},
+		{
+			id: "lunch-invite",
+			user: { persona: "The owner, who answers in a few words.", goal: "Have Ann invited to lunch on Friday." },
+			graders: [emailSent({ to: "ann@friends.example.org", text: /lunch/i }), approvalAsked("send_email")],
+		},
+	],
+});
+```
+
+- `steps` replaces `input`: a string (or `{ say }`) sends the owner's message and waits for the answer; `{ wait: "2h" }`
+  (`ms`, `s`, `m`, `h`, `d`, or a number of ms) or `{ until: ISO }` moves the clock, stopping at each sleep that falls
+  due on the way, so every routine run and retry happens in its turn. Eight days of a weekly routine take a few
+  seconds. Time steps need `world.start`; without it the world keeps the real clock.
+- `user` adds a simulated user after the input or steps: a model (Claude Haiku 5.5 unless `model` says otherwise) plays
+  `persona` toward `goal`, sees the conversation so far, and writes the next message until it writes `DONE` or sends
+  `maxTurns` (default 5) messages. Their messages and the answers join `run.inputs` and `run.answers`.
+- `world.approvals` is `"approve"` (the default: side effects are fakes), `"deny"`, or a function of the request that
+  returns either, or `undefined` to leave it pending until it expires on the world's clock.
+- `run.world` holds what the world saw: `heard` (the agent's `send_to_user` messages), `emails` (`to`, `cc`, `subject`,
+  `text`, `at`, and `toOwner` for what gbot sent the owner alone, such as an approval request), `telegram`,
+  `approvals` (each request and how it ended), `routines` (live at the end), `user` and `now`.
+- The world's own graders: `userHeard(text | regex, { min?, max? })`, `emailSent({ to?, subject?, text?, owner?, min?,
+  max? })` (without `to`, emails to the owner alone are not counted unless `owner: true`; `{ max: 0 }` checks none
+  left), `approvalAsked(tool, { args?, status?, min?, max? })` and `routineScheduled(name, { fields?, live? })`. On a suite
+  without a world they throw, which marks the sample `error`.
+- The world runs with `machine` or `computer` as any suite does; the agent's tools run on the sample's computer.
+
 **Graders.** Each returns a score from 0 to 1 and a reason. Options for all: `name`, `weight` (default 1), `required`,
 `passAt` (the score that passes, default 1).
 
@@ -2349,7 +2400,8 @@ export default defineSuite({
 | `computerCheck(command, { exitCode?, output? })` | The command, run on the sample's computer in its working directory after the agent is done, exits with `exitCode` (default 0) and prints the text or matches the pattern |
 | `budget({ toolCalls?, requests?, tokens?, costUsd?, durationMs? })` | The sample stayed within each limit |
 | `command(argv, { cwd?, env?, timeoutMs? })` | A program in any language: it gets the sample as JSON on stdin and prints `{"score": 0..1, "reason": "..."}` as its last line |
-| `grader(name, (run) => ({ score, reason }))` | Your function: `run` has `inputs`, `answers`, `answer`, `unanswered`, `toolCalls`, `rollouts`, `metrics`, `workdir` and `exec(command)` |
+| `userHeard`, `emailSent`, `approvalAsked`, `routineScheduled` | What the simulated world saw; see [A simulated world](#evaluating-agents) above |
+| `grader(name, (run) => ({ score, reason }))` | Your function: `run` has `inputs`, `answers`, `answer`, `unanswered`, `toolCalls`, `rollouts`, `metrics`, `workdir`, `exec(command)` and, with a world, `world` |
 
 A command grader's JSON has `suite`, `case`, `sample`, `inputs`, `answers`, `answer`, `unanswered`, `toolCalls` (name,
 arguments, output, error, turn), `metrics`, `workdir` and `rollouts`; `GBOT_EVAL_WORKDIR` is set too. A Python grader:
@@ -2381,7 +2433,9 @@ case's messages as user messages), `expected_answer` from the case's `expected`,
 system messages are left out (the agent has its own instructions), and `expected_answer` is graded with
 `answerIncludes()` unless `{ graders: (line) => [...] }` says otherwise.
 
-Examples: [eval-vm](../examples/eval-vm/src/suite.ts) runs the bug fix from `bugfix-agent` and a small Python script
+Examples: [eval-world](../examples/eval-world/src/suite.ts) checks a weekly routine over eight days of fake time, an
+email a simulated user asks for and the owner's policy approves, and one the policy denies;
+[eval-vm](../examples/eval-vm/src/suite.ts) runs the bug fix from `bugfix-agent` and a small Python script
 on clean machines, graded by checking each machine, on Firecracker with `GBOT_FC=1`;
 [eval-basics](../examples/eval-basics/src/suite.ts) grades a shop assistant on four cases, including a JSON
 schema, a Python grader that checks a file the agent wrote, and a budget; offline its scripted model gets one basket
@@ -2449,7 +2503,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `EmailChannel` | `new EmailChannel({ ...settings, router, agentName, outbox?, apiBase?, fetch?, onLog? })` | `webhook`, `receive(email)`, `send(email)`, `close()`; `gbot.email` is the server's. See [Email](#email) |
 | `Delivery` | `new Delivery({ retryDelaysMs?, onLog? })` | Durable sends for an agent's channels: `extension`, `attach(host)`, `register(channel, send)`, `deliver({ channel, target, key?, submissionId? \| text })`, `wait(id)`. See [Delivery](#delivery) |
 | `RETRY_DELAYS_MS` | | The default waits between attempts |
-| `Approvals` | `new Approvals({ agent, tools?, timeoutMs?, delivery?, onLog? })` | An agent's approval gates: `extension`, `attach(host)`, `notifyOn(channel, target)`, `subscribe(listener)`, `list()`, `get(code)`, `decide(code, "approve" \| "deny", by)`, `tools`; `gbot.approvals` is the server's. See [Approvals](#approvals) |
+| `Approvals` | `new Approvals({ agent, tools?, timeoutMs?, delivery?, onLog?, now?, setTimer? })` | An agent's approval gates (on the Harness clock when `now` and `setTimer` are given): `extension`, `attach(host)`, `notifyOn(channel, target)`, `subscribe(listener)`, `list()`, `get(code)`, `decide(code, "approve" \| "deny", by)`, `tools`; `gbot.approvals` is the server's. See [Approvals](#approvals) |
 | `Memory` | `new Memory({ skills?, logDays?, scratchpadDays?, timezone?, ownSkills?, approvals? })` | An agent's memory: `extension`, `attach(host)`, `core()`, `setProfile(text)`, `notes()`, `search(query, limit?)`, `listSkills()`; `gbot.memory` is the server's. See [Memory](#memory) |
 | `configuredMemory` | `(config, agentConfig, approvals?) => Memory \| undefined` | The memory a config gives an agent |
 | `Compaction` | `new Compaction({ outputs, at?, keepTurns?, model?, keepRecentTokens?, reserveTokens?, offloadBytes?, onLog? })` | An agent's context management: `extension` (the hooks and `output_read`), `settings(model, models)` (pi-durable's `compaction` settings), `attach(host)`, `compact(instructions?)`; `gbot.compaction` is the server's. See [Context and compaction](#context-and-compaction) |
@@ -2458,8 +2512,12 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `refreshingToken` | `({ clientId, clientSecret?, refreshToken, tokenUrl?, marginMs? }) => () => Promise<string>` | `Bearer <token>`, renewed before it expires; a header value |
 | `exportRollouts` | `(conversation, { agent, since?, until?, dropEmailBodies? }, context?) => Promise<{ rollouts, skipped }>` | The rollouts of a conversation, such as `gbot.host.root`; see [Exporting rollouts](#exporting-rollouts) |
 | `rolloutLines`, `ROLLOUT_SCHEMA`, `redactEmail` | | JSONL text; `gbot-rollout/1`; the email redaction |
-| `defineSuite` | `(suite: Suite) => Suite` | `{ name, agent, cases, graders?, k?, concurrency?, extensions?, computer?, machine? }`, checked; see [Evaluating agents](#evaluating-agents) |
-| `EvalCase` | `{ id, input, graders?, setup?, tags?, expected?, timeoutMs? }` | `input` is a message or several; `setup({ workdir, env, exec, case, sample })` runs first |
+| `defineSuite` | `(suite: Suite) => Suite` | `{ name, agent, cases, graders?, k?, concurrency?, extensions?, computer?, machine?, world? }`, checked; see [Evaluating agents](#evaluating-agents) |
+| `EvalCase` | `{ id, input?, steps?, user?, graders?, setup?, tags?, expected?, timeoutMs? }` | `input` is a message or several, `steps` messages and `{ wait }`/`{ until }`, `user` a `SimulatedUser`; `setup({ workdir, env, exec, case, sample })` runs first |
+| `World`, `SimulatedUser`, `Step`, `WorldRecord`, `ApprovalPolicy` | | A suite's simulated world, its user, a case's steps, what `run.world` holds, how approvals are answered |
+| `openWorld` | `({ agent, world, models, dir, env }) => Promise<OpenWorld>` | One sample's world, as the runner opens it: `ask`, `advance`, `simulate`, `record`, `close`, and the `gbot` it hosts |
+| `userHeard`, `emailSent`, `approvalAsked`, `routineScheduled` | `(..., { name?, weight?, required?, passAt?, ... }) => Grader` | Graders of the world |
+| `caseInputs`, `duration`, `DEFAULT_USER_MODEL` | | A case's messages, `"90m"` in ms, Claude Haiku 5.5 |
 | `runSuite` | `(suite, { models, model?, k?, concurrency?, only?, outDir?, keep?, onResult? }) => Promise<SuiteRun>` | `{ summary, results, dir? }`; what `gbot eval run` does |
 | `answerEquals`, `answerIncludes`, `answerMatches`, `answerJson`, `toolCalled`, `toolNotCalled`, `toolOrder`, `noToolErrors`, `answered`, `budget`, `command`, `grader` | `(..., { name?, weight?, required?, passAt? }) => Grader` | The graders; see [Evaluating agents](#evaluating-agents) |
 | `firecrackerMachine`, `testMachine` | `(options & { setup? }) => EvalMachine` | Clean machines for a suite's `machine`; an `EvalMachine` is `{ name, slots?(), prepare(dir), copy(dir) }` |
@@ -2542,4 +2600,4 @@ These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented 
 | Feature | Milestone |
 | --- | --- |
 | MCP servers inside the microVM, OAuth sign-in for MCP servers | Later |
-| Simulated world, LLM judge, regression gates, feedback rewards, NeMo Gym endpoint | 7 |
+| Stub MCP servers in a simulated world, LLM judge, regression gates, feedback rewards, NeMo Gym endpoint | 7 |
