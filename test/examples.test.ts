@@ -596,6 +596,19 @@ describe("examples", () => {
 		expect(out).toContain("hello-script: 2/2 passed");
 	});
 
+	it("live-agent-evals runs a suite for each live agent", async () => {
+		const out = await example("live-agent-evals");
+		expect(out).toContain("model: faux, scripted");
+		expect(out).toContain("mail-assistant: mean reward 1.000, pass rate 1, pass@2 1, errors 0");
+		expect(out).toContain("researcher: mean reward 1.000, pass rate 1, pass@2 1, errors 0");
+		for (const id of ["email-reply", "remember-dentist", "bank-reminder", "cannot-email-others"]) {
+			expect(out).toContain(`mail-assistant ${id}: 2/2 passed`);
+		}
+		for (const id of ["boiling-point", "unknowable", "false-premise", "email-question"]) {
+			expect(out).toContain(`researcher ${id}: 2/2 passed`);
+		}
+	});
+
 	it("eval-world runs a week of routines, approvals and a simulated user in seconds", async () => {
 		const out = await example("eval-world");
 		expect(out).toContain("model: faux, scripted; world starts 2026-11-02T08:00:00Z");
