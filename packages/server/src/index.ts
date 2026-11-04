@@ -117,6 +117,7 @@ export {
 	type MachineSetupContext,
 	testMachine,
 } from "./eval-machines.ts";
+export { type ReplayOptions, replaySuite, turnInputs } from "./eval-replay.ts";
 export {
 	type ApprovalPolicy,
 	DEFAULT_USER_MODEL,

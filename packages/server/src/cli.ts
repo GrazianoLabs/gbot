@@ -10,6 +10,7 @@
 //   node packages/server/src/cli.ts eval chaos <suite-module> [--kills <n>] [--events <n>] [--seed <n>] [--faux] ...
 //   node packages/server/src/cli.ts eval gym <suite-module> [--out <file>]
 //   node packages/server/src/cli.ts eval capture <turn> [--config <file>] [--agent <name>] [--out <file>]
+//   node packages/server/src/cli.ts eval replay [--config <file>] [--agent <name>] [--since <date>] [--until <date>] [--variants <models>] [--k <n>] ...
 //
 // `serve` runs the gbot server for a config file (default ./gbot.config.ts): its agents, their routers and channels,
 // and the HTTP and WebSocket API, until Ctrl-C. See "The gbot server" in docs/PROGRAMMERS_MANUAL.md.
@@ -43,7 +44,13 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels, type Models } from "@earendil-works/pi-ai/models";
-import { type Conversation, type ConversationId, createRegistry, Harness } from "@earendil-works/pi-durable";
+import {
+	type Conversation,
+	type ConversationId,
+	createRegistry,
+	Harness,
+	type ModelRef,
+} from "@earendil-works/pi-durable";
 import type { AgentDefinition } from "@gbot/sdk";
 import { AgentHost, type AskResult } from "./agent-host.ts";
 import { Approvals, approvalAnswer, requestText } from "./approvals.ts";
@@ -65,7 +72,9 @@ import { address } from "./email.ts";
 import { gymLines, runSuite, type Suite, type SuiteSummary } from "./eval.ts";
 import { captureCase, findTurn } from "./eval-capture.ts";
 import { runChaos } from "./eval-chaos.ts";
-import { compareSummaries, loadSummary, runVariants } from "./eval-compare.ts";
+import { compareSummaries, loadSummary, resolveVariant, runVariants } from "./eval-compare.ts";
+import { firecrackerMachine } from "./eval-machines.ts";
+import { replaySuite } from "./eval-replay.ts";
 import { DEFAULT_ONLINE_RUBRIC, Feedback, type TurnRef, thumbs } from "./feedback.ts";
 import { Helpers } from "./helpers.ts";
 import { DEFAULT_JUDGE_MODEL, judgeUnrated } from "./judges.ts";
@@ -101,6 +110,9 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
        gbot eval chaos <suite-module> [--kills <n>] [--events <n>] [--seed <n>] [--k <n>] [--only <ids>] [--out <dir>] [--faux]
        gbot eval gym <suite-module> [--out <file>]
        gbot eval capture <turn> [--config <file>] [--agent <name>] [--out <file>]
+       gbot eval replay [--config <file>] [--agent <name>] [--since <date>] [--until <date>] [--user <name>]
+                        [--model <id> | --variants <models>] [--k <n>] [--context <n>] [--max-cases <n>]
+                        [--judge-model <ref>] [--world] [--machine local|firecracker] [--concurrency <n>] [--out <dir>]
 
   serve                run the gbot server for the config file until Ctrl-C: its agents and the HTTP and WebSocket API
   --config <file>      the config file (default ./${CONFIG_FILE}); it exports defineConfig({ agent, ... }) or
@@ -162,6 +174,13 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
   eval gym             write the suite's cases as NeMo Gym input JSONL (stdout unless --out)
   eval capture <turn>  write a suite file (stdout unless --out) with one case made from a live turn: its index, a
                        message ID such as telegram:4711, or entry:<id>
+  eval replay          answer the agent's live turns again (owner messages after --context earlier ones, default 2)
+                       on the agent's model, --model, or each of --variants (such as
+                       claude-sonnet-5-5,openai/gpt-5.4-mini,xai/grok-4.3), judged by --judge-model (default: the
+                       config's feedback.judge.model, else claude-sonnet-5-5); then gbot export --from
+                       <run>/rollouts.jsonl --sft makes training data. --max-cases keeps the newest; --world hosts
+                       each sample as gbot serve would, with fake email and Telegram; an agent with its own computer
+                       needs --machine firecracker (a clean microVM per sample) or --machine local
 
   -h, --help           show this text`;
 
@@ -186,6 +205,8 @@ async function main(argv: string[]): Promise<number> {
 		if (command === "export" && positionals.length === 1) return await exportCommand(values);
 		if (command === "eval" && positionals[1] === "compare" && positionals.length === 4)
 			return await compareCommand(positionals[2] as string, positionals[3] as string, values);
+		if (command === "eval" && positionals[1] === "replay" && positionals.length === 2)
+			return await evalCommand("replay", undefined, values);
 		if (command === "eval" && positionals[1] === "capture" && positionals.length === 3)
 			return await captureCommand(positionals[2] as string, values);
 		if (command === "eval" && positionals.length === 3)
@@ -689,6 +710,10 @@ function parseCli(argv: string[]) {
 			"exclude-user": { type: "string" },
 			from: { type: "string" },
 			"min-reward": { type: "string" },
+			context: { type: "string" },
+			"max-cases": { type: "string" },
+			machine: { type: "string" },
+			world: { type: "boolean", default: false },
 			"max-tokens": { type: "string" },
 			unrated: { type: "string" },
 			"judge-model": { type: "string" },
@@ -764,18 +789,25 @@ function reachable(target: HostPort): Promise<boolean> {
 }
 
 async function evalCommand(sub: string | undefined, target: string | undefined, values: Values): Promise<number> {
-	if (target === undefined) return 2;
+	if (target === undefined && sub !== "replay") return 2;
 	if (sub === "report") {
-		console.log((await readFile(join(resolve(target), "report.md"), "utf8")).trimEnd());
+		console.log((await readFile(join(resolve(target as string), "report.md"), "utf8")).trimEnd());
 		return 0;
 	}
-	if (sub === "chaos") return await chaosCommand(target, values);
-	if (sub !== "run" && sub !== "gym") return 2;
-	const module = (await import(pathToFileURL(resolve(target)).href)) as {
+	if (sub === "chaos") return await chaosCommand(target as string, values);
+	if (sub !== "run" && sub !== "gym" && sub !== "replay") return 2;
+	let module: {
 		default?: Suite;
 		suite?: Suite;
 		fauxModels?: () => { models: Models; model?: { provider: string; modelId: string } };
 	};
+	let replayRefs: ModelRef[] | undefined;
+	if (sub === "replay") {
+		const replay = await replayFromValues(values);
+		if (typeof replay === "number") return replay;
+		module = { default: replay.suite };
+		replayRefs = replay.refs;
+	} else module = (await import(pathToFileURL(resolve(target as string)).href)) as typeof module;
 	const suite = module.default ?? module.suite;
 	if (suite === undefined || typeof suite.name !== "string" || !Array.isArray(suite.cases)) {
 		throw new Error(`${target} must export a suite made with defineSuite(), as default or as \`suite\``);
@@ -803,6 +835,25 @@ async function evalCommand(sub: string | undefined, target: string | undefined, 
 		const models = await gbotModels({ providers, refs: [model], onLog: (line) => console.error(`gbot: ${line}`) });
 		await checkModels(models, [{ where: "--model", ref: model }]);
 		chosen = { models, model };
+	} else if (replayRefs !== undefined) {
+		// The agent's model, each variant's and the judge's, from any provider the config names.
+		const configFile = resolve(values.config ?? CONFIG_FILE);
+		const providers = existsSync(configFile) ? (await loadConfig(configFile)).providers : undefined;
+		const refs = [
+			...replayRefs,
+			...(values.variants ?? "")
+				.split(",")
+				.map((name) => name.trim())
+				.filter((name) => name !== "")
+				.map((name) => resolveVariant(suite, name).model)
+				.filter((ref): ref is ModelRef => ref !== undefined),
+		];
+		const models = await gbotModels({ providers, refs, onLog: (line) => console.error(`gbot: ${line}`) });
+		await checkModels(
+			models,
+			refs.map((ref) => ({ where: "--variants", ref })),
+		);
+		chosen = { models };
 	} else if (!process.env.ANTHROPIC_API_KEY) {
 		console.error("ANTHROPIC_API_KEY is not set. Set it, pass --model <provider>/<id>, or pass --faux.");
 		return 2;
@@ -849,6 +900,56 @@ async function evalCommand(sub: string | undefined, target: string | undefined, 
 		return comparison.ok ? 0 : 1;
 	}
 	return 0;
+}
+
+/**
+ * The suite `gbot eval replay` runs: the agent's live turns from the server or its storage (`--since`, `--until`,
+ * `--user`), as cases for the config's agent, with the models it needs.
+ */
+async function replayFromValues(values: Values): Promise<{ suite: Suite; refs: ModelRef[] } | number> {
+	const configFile = resolve(values.config ?? CONFIG_FILE);
+	const config = await loadConfig(configFile);
+	const entries = agentConfigs(config);
+	const entry = values.agent === undefined ? entries[0] : entries.find((e) => e.agent.name === values.agent);
+	if (entry === undefined) {
+		console.error(`gbot: the config has no agent ${values.agent ?? ""}`);
+		return 2;
+	}
+	const machine = values.machine;
+	if (machine !== undefined && machine !== "local" && machine !== "firecracker")
+		throw new Error(`--machine is local or firecracker, not ${machine}`);
+	if (typeof entry.computer === "function" && machine === undefined) {
+		throw new Error(
+			`${entry.agent.name} works on its own computer; pass --machine firecracker for a clean microVM per sample, ` +
+				"or --machine local to run its tools on this machine",
+		);
+	}
+	const context = values.context === undefined ? undefined : Number(values.context);
+	if (context !== undefined && !(Number.isInteger(context) && context >= 0))
+		throw new Error("--context wants a whole number, 0 or more");
+	const maxCases = values["max-cases"] === undefined ? undefined : Number(values["max-cases"]);
+	if (maxCases !== undefined && !(Number.isInteger(maxCases) && maxCases > 0))
+		throw new Error("--max-cases wants a whole number, 1 or more");
+	const loaded = await loadRollouts(values);
+	if (typeof loaded === "number") return loaded;
+	const feedback = entry.feedback === false ? undefined : entry.feedback?.judge;
+	const judgeModel =
+		values["judge-model"] !== undefined
+			? parseModelRef(values["judge-model"])
+			: (feedback?.model ?? DEFAULT_JUDGE_MODEL);
+	const agent = configuredAgent(entry);
+	const { agent: _agent, computer: _computer, model: _model, ...settings } = entry;
+	const suite = replaySuite(loaded.rollouts, {
+		agent,
+		judgeModel,
+		...(feedback?.rubric === undefined ? {} : { rubric: feedback.rubric }),
+		...(context === undefined ? {} : { context }),
+		...(maxCases === undefined ? {} : { maxCases }),
+		...(values.world ? { world: { config: settings } } : {}),
+		...(machine === "firecracker" ? { machine: firecrackerMachine() } : {}),
+	});
+	console.error(`gbot: replaying ${suite.cases.length} live turns of ${loaded.name} from ${loaded.source}`);
+	return { suite, refs: [agent.model, judgeModel] };
 }
 
 async function chaosCommand(target: string, values: Values): Promise<number> {
