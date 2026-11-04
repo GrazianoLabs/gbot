@@ -176,6 +176,21 @@ describe("a simulated world", () => {
 		expect(run.results[0]?.status, JSON.stringify(run.results[0]?.grades)).toBe("pass");
 	}, 60_000);
 
+	it("fakes Telegram even when the config gives no bot token", async () => {
+		const settings = world("approve");
+		const suite = defineSuite({
+			name: "world",
+			agent,
+			world: {
+				...settings,
+				config: { ...settings.config, telegram: { owners: [1], webhookUrl: "https://bot.example/hook" } },
+			},
+			cases: [{ id: "hello", input: "Hello?", graders: [answered()] }],
+		});
+		const run = await runSuite(suite, { models: scripted() });
+		expect(run.results[0]?.status, JSON.stringify(run.results[0]?.error)).toBe("pass");
+	}, 60_000);
+
 	it("records a denied approval, and no email leaves", async () => {
 		const suite = defineSuite({
 			name: "world",

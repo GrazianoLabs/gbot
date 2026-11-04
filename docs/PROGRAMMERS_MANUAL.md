@@ -2803,7 +2803,8 @@ export default defineSuite({
 
 **A simulated world.** Give the suite a `world` and each sample hosts the agent as `gbot serve` does, with routines,
 approvals, `send_email`, memory and the rest from `world.config`, on a clock the case moves. SendGrid and Telegram are
-fakes that record what was sent, and a policy answers approvals:
+fakes that record what was sent (a world never uses the config's bot token, webhook or SendGrid key, so a live config
+works as is), and a policy answers approvals:
 
 ```typescript
 import { approvalAsked, defineSuite, emailSent, routineScheduled, userHeard } from "@gbot/server";
@@ -2904,8 +2905,10 @@ graders: [
   names another; a judge may use any provider the run's models have) the sample as text: each message, the tool calls
   with their outputs (clipped at `maxToolOutput`, default 2000 characters), each answer, later turns such as routine
   runs, and what a simulated world saw. It scores each criterion from 0 to 1 with a reason; the grade is the criteria's
-  weighted mean, and its reason lists them. Text inside the transcript is data to the judge, not instructions. An
-  answer that is not the JSON asked for marks the sample `error`. The judge's cost is in each grade's `costUsd` and the
+  weighted mean, and its reason lists them. Text inside the transcript is data to the judge, not instructions. Names
+  match ignoring case (a rubric's one criterion matches whatever the judge calls it), and a score may be a number or a
+  numeric string. A verdict that still cannot be read is asked for once more; a second one marks the sample `error`,
+  quoting the judge's reply. The judge's cost is in each grade's `costUsd` and the
   summary's `graderCostUsd`, apart from the agent's `costUsd`.
 - `gymVerify(url, { fields?, scale?, timeoutMs?, headers?, fetch? })` posts the sample's last turn to a NeMo Gym
   resources server's `<url>/verify`: `responses_create_params` and `response` from its rollout, plus the task's
