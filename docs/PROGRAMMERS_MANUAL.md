@@ -38,6 +38,12 @@ One gbot server hosts one agent or several. Each agent has its own storage, rout
 the process, the API's port and token, the tunnel and the email domain. See
 [Several agents on one server](#several-agents-on-one-server).
 
+An agent serves one owner, or several people with roles, each in a conversation of their own and working as their
+own account on the agent's computer ([Users and roles](#users-and-roles)). It runs on Claude, GPT, Grok, a model
+through OpenRouter or an open-weights model on your own server, with other models for its background jobs if you
+like ([Models](#9-models)). It reaches other services through MCP servers, remote, on the host or inside its computer,
+with OAuth sign-in per user ([MCP servers](#mcp-servers)).
+
 ## 2. Setup
 
 You need Node.js 22.19 or later and pnpm 10.
@@ -81,7 +87,9 @@ example, the release defines tool parameters with `typebox`.
 | --- | --- | --- |
 | Agent | A definition: name, model, instructions, tools, tasks | `@gbot/sdk` |
 | Agent host | One agent opened on one storage, with recovery on open | `@gbot/server` |
-| Conversation | A transcript of immutable entries. The agent works in its root conversation | pi-durable |
+| Conversation | A transcript of immutable entries. The agent works in its root conversation; with `users`, each user other than the first owner has one of their own | pi-durable |
+| User | A person the agent serves, with a role (`owner`, `member`, `guest`) that decides the tools they may use | `users` in the config |
+| Provider | Where a model runs: Anthropic, OpenAI, xAI, OpenRouter or an OpenAI-compatible server of your own | pi-ai, `providers` in the config |
 | Entry | One transcript record: user message, assistant response, tool result, system prompt change | pi-durable |
 | Submission | An input you hand to a conversation; you can wait for its answer | pi-durable |
 | Run | The turns from one input to its final answer. A turn is one model response plus its tool calls | pi-durable |
@@ -118,7 +126,7 @@ export const assistant = defineAgent({
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `name` | yes | 1 to 63 lowercase letters, digits or dashes, starting with a letter. Names the agent's extension (`gbot.agent.<name>`) and, by convention, its storage file |
-| `model` | yes | `{ provider, modelId }` resolved through pi-ai. Anthropic is the supported provider |
+| `model` | yes | `{ provider, modelId }` resolved through pi-ai: `anthropic`, `openai`, `xai`, `openrouter` or a server under the config's `providers`. A config's `model` replaces it; see [Models](#9-models) |
 | `instructions` | no | Rendered last in the system prompt. Changing them sends only the change, which keeps the prompt cache warm |
 | `tools` | no | Tools made with `defineTool()` |
 | `tasks` | no | Durable tasks made with `defineTask()` that the agent can start |
@@ -3062,7 +3070,8 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `RoutineTask`, `routineInput`, `nextRun`, `missedRuns`, `chooseRuns` | | The task and its scheduling rules, exported for tests |
 | CLI | `node packages/server/src/cli.ts serve [--config <file>] [--data <dir>] [--faux]` | Section 6 |
 | CLI | `node packages/server/src/cli.ts chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]` | Section 6; `pnpm gbot` from the repo root |
-| CLI | `node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--data <dir>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>]] [--out <file>]` | [Exporting rollouts](#exporting-rollouts) |
+| CLI | `node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--data <dir>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] \| --dpo] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--out <file>]` | [Exporting rollouts](#exporting-rollouts), [Training an open-weights model](#training-an-open-weights-model) |
+| CLI | `node packages/server/src/cli.ts eval run <suite-module> [--k <n>] [--model <provider/id>] [--variants <names>] [--baseline <file>] ...`; also `eval report`, `eval compare`, `eval chaos`, `eval gym` | [Evaluating agents](#evaluating-agents) |
 | CLI | `node packages/server/src/cli.ts eval capture <turn> [--config <file>] [--agent <name>] [--out <file>]` | [Feedback and online evaluation](#feedback-and-online-evaluation) |
 | CLI | `node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]` | Section 6; token from `GBOT_VIEW_TOKEN` or random |
 
@@ -3100,9 +3109,10 @@ wrong, so pass@2 is 100% and pass^2 75%.
 
 ## 14. Planned features
 
-These are designed in [ARCHITECTURE.md](ARCHITECTURE.md) and will be documented here as they land.
+Everything designed in [ARCHITECTURE.md](ARCHITECTURE.md) is built and documented above. What is still open:
 
-| Feature | Milestone |
+| Feature | Where it would go |
 | --- | --- |
-| MCP servers inside the microVM, OAuth sign-in for MCP servers | 8 |
-| Stub MCP servers in a simulated world | 7 |
+| Stub MCP servers in a simulated world, and durability evals for suites with a world or a machine | [Evaluating agents](#evaluating-agents) |
+| The OAuth device flow, and a route to sign a user out of an MCP server | [OAuth sign-in](#oauth-sign-in) |
+| A remote computer host, so gbot can run on a machine without KVM | [ARCHITECTURE.md, open questions](ARCHITECTURE.md#open-questions) |
