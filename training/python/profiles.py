@@ -89,10 +89,12 @@ NEMOTRON3_NANO_4B = Profile(
     # The repo's own template is the served one: merge leaves it in place and the converter carries it into the GGUF.
     template=None,
     # NemotronHForCausalLM (nemotron_h, built into transformers 5): 42 blocks, each a single `mixer`, laid out by
-    # hybrid_override_pattern as 21 Mamba-2 (in_proj, out_proj), 4 attention (q/k/v/o_proj) and 17 MLP (up_proj,
-    # down_proj; relu2, no gate). conv1d, A_log, D, dt_bias and the norms stay frozen.
+    # hybrid_override_pattern as 21 Mamba-2, 4 attention (q/k/v/o_proj) and 17 MLP (up_proj, down_proj; relu2, no
+    # gate). transformers 5 names them model.layers.N (the checkpoint says backbone.layers.N). On the Mamba layers
+    # only in_proj takes LoRA: the fused mamba_ssm kernel reads out_proj.weight directly, so peft refuses an adapter
+    # there. conv1d, A_log, D, dt_bias and the norms stay frozen.
     target_modules=(
-        r"backbone\.layers\.\d+\.mixer\.(q_proj|k_proj|v_proj|o_proj|in_proj|out_proj|up_proj|down_proj)"
+        r"(?:backbone|model)\.layers\.\d+\.mixer\.(q_proj|k_proj|v_proj|o_proj|in_proj|up_proj|down_proj)"
     ),
     model_class="causal",
     end="<|im_end|>",

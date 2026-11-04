@@ -127,15 +127,17 @@ class ProfileTest(unittest.TestCase):
         self.assertNotIn("limit", out)
         self.assertTrue(out.endswith("</tool_call>\n<|im_end|>"))
 
-    def test_nemotron_targets_every_mixer_projection(self):
+    def test_nemotron_targets_the_mixer_projections_lora_can_reach(self):
         import re
 
         from profiles import NEMOTRON3_NANO_4B
 
         pattern = re.compile(NEMOTRON3_NANO_4B.target_modules)
-        for name in ("in_proj", "out_proj", "q_proj", "o_proj", "up_proj", "down_proj"):
+        for name in ("in_proj", "q_proj", "o_proj", "up_proj", "down_proj"):
+            self.assertTrue(pattern.fullmatch(f"model.layers.12.mixer.{name}"), name)
             self.assertTrue(pattern.fullmatch(f"backbone.layers.12.mixer.{name}"), name)
-        for name in ("backbone.layers.0.mixer.conv1d", "backbone.embeddings", "lm_head"):
+        # The fused Mamba kernel reads out_proj.weight directly, bypassing any adapter.
+        for name in ("model.layers.3.mixer.out_proj", "model.layers.0.mixer.conv1d", "model.embeddings", "lm_head"):
             self.assertFalse(pattern.fullmatch(name), name)
 
 

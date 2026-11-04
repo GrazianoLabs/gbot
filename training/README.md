@@ -7,7 +7,7 @@ converter's flags and llama-server's alias and sampling. There are two:
 | Profile | Base | Notes |
 |---|---|---|
 | `qwen3.5` (default) | `Qwen/Qwen3.5-9B` | Loads as image-text; LoRA on the gated-delta and attention layers and the MLPs; served with Unsloth's template (`chat_template.qwen3.5.jinja`); converts with `--no-nextn` |
-| `nemotron-3-nano-4b` | `nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16` | A Mamba-2 hybrid (`nemotron_h`): LoRA on the Mamba `in_proj`/`out_proj`, the four attention layers and the MLPs; the repo's own template; NVIDIA Nemotron Open Model License. Without `mamba-ssm` in the venv the Mamba layers train on slower PyTorch code |
+| `nemotron-3-nano-4b` | `nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16` | A Mamba-2 hybrid (`nemotron_h`): LoRA on the Mamba `in_proj` (its `out_proj` feeds a fused kernel that bypasses adapters), the four attention layers and the MLPs; trains as 16-bit LoRA (the BF16 base does not load in 4 bits), about 12.4 GB on a 16 GB GPU; the repo's own template; NVIDIA Nemotron Open Model License. Without `mamba-ssm` in the venv the Mamba layers train on slower PyTorch code |
 
 `prep.py` and `train.py` take `--profile`; `round.sh` reads `GBOT_TRAIN_PROFILE`. Adding a family is adding a
 `Profile` (and its template file, if the repo's own is not the served one).

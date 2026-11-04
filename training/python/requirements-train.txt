@@ -2,6 +2,8 @@
 # torch comes from PyTorch's cu126 index: the default cu130 wheel refuses a driver older than 580.
 # setup.sh installs these, then causal-conv1d (which compiles against the system nvcc) on its own.
 torch==2.14.1+cu126
+# torchvision must match torch, or PyPI's newer one fails with "operator torchvision::nms does not exist".
+torchvision==0.29.1+cu126
 transformers==5.17.0
 trl==1.13.0
 peft==0.21.2
