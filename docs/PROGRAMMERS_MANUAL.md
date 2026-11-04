@@ -580,7 +580,7 @@ export default defineConfig({
 		{
 			name: "briefing",               // lowercase letters, digits and dashes
 			cron: "0 8 * * 1-5",            // 5 fields, or 6 with seconds first
-			timezone: "Europe/Rome",         // IANA; default the server's time zone
+			timezone: "Europe/Rome",         // IANA; default the server's time zone (UTC for an `at`)
 			prompt: "Brief me on today's calendar and inbox.",
 			catchUp: "latest",               // default
 		},

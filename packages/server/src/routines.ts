@@ -134,7 +134,9 @@ export function routineInput(spec: RoutineSpec, source: RoutineInput["source"]):
 	if ((spec.cron === undefined) === (spec.at === undefined)) {
 		throw new Error(`routine ${spec.name}: give either cron (repeating) or at (once), not both or neither`);
 	}
-	const timezone = spec.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+	// A one-time `at` carries its own offset, so its zone only words the time: UTC unless one is given. A cron needs the
+	// zone it means, the server's by default.
+	const timezone = spec.timezone ?? (spec.at !== undefined ? "UTC" : Intl.DateTimeFormat().resolvedOptions().timeZone);
 	try {
 		new Intl.DateTimeFormat("en", { timeZone: timezone });
 	} catch {
