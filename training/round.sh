@@ -6,7 +6,8 @@
 #   training/round.sh [--dry-run] status
 #   training/round.sh [--dry-run] push <sft.jsonl> <run>          copy a `gbot export --sft` file to <data>/<run>/sft_chat/
 #   training/round.sh [--dry-run] prep <run> [--check-template]   render it to prompt/completion rows (CPU only)
-#   training/round.sh [--dry-run] train <name> <run>... --yes     LoRA fine-tune, pick the best checkpoint, merge (GPU, hours)
+#   training/round.sh [--dry-run] train <name> <run>... --yes     LoRA fine-tune (GPU, about an hour per 400 examples)
+#   training/round.sh [--dry-run] pick <name> <run>... --yes      dev loss of each checkpoint, merge the best (GPU, CPU)
 #   training/round.sh [--dry-run] convert <name>                  merged weights to a Q8_0 GGUF (CPU only)
 #   training/round.sh [--dry-run] serve <name>|baseline --yes     serve it on the port as local/<alias> (GPU)
 #   training/round.sh [--dry-run] serve-variant <variant> --yes    for gbot eval sweep --before-variant: serve
@@ -53,7 +54,7 @@ done
 set -- "${args[@]+"${args[@]}"}"
 
 usage() {
-	sed -n '5,16p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '5,18p' "$0" | sed 's/^# \{0,1\}//'
 	exit 2
 }
 
@@ -169,9 +170,11 @@ train)
 	shift
 	name_ok "$name"
 	runs=""
+	runnames=""
 	for run in "$@"; do
 		name_ok "$run"
 		runs="$runs $DATA/$run"
+		runnames="$runnames $run"
 	done
 	need_yes "train"
 	preflight
@@ -180,9 +183,32 @@ source $VENV/bin/activate
 cd $SCRIPTS
 mkdir -p $OUT
 [ -e $OUT/$name ] && { echo "round: $OUT/$name exists; pick another name" >&2; exit 1; }
+# Picking the best checkpoint is its own step (pick): in the same process it loads a second model while the trained
+# one still holds the GPU, and runs out of memory on 16 GB.
 nohup ./sft_train.py --run$runs --out $OUT/$name --epochs 1 --lr 2e-4 --grad-accum 8 --lora-r 32 --lora-alpha 64 \\
-	--pick-best --merge >$OUT/$name.log 2>&1 </dev/null &
+	>$OUT/$name.log 2>&1 </dev/null &
 echo "round: training $name in the background on $HOST (pid \$!); follow it with: ssh $HOST tail -f $OUT/$name.log"
+echo "round: when it has finished, run: training/round.sh pick $name$runnames --yes"
+EOF
+	;;
+pick)
+	[ $# -ge 2 ] || usage
+	name="$1"
+	shift
+	name_ok "$name"
+	runs=""
+	for run in "$@"; do
+		name_ok "$run"
+		runs="$runs $DATA/$run"
+	done
+	need_yes "pick"
+	preflight
+	remote <<EOF
+[ -d $OUT/$name/adapter ] || { echo "round: $OUT/$name/adapter is missing; has training finished?" >&2; exit 1; }
+source $VENV/bin/activate
+cd $SCRIPTS
+nohup ./sft_train.py --pick-best-only $OUT/$name --merge --run$runs >$OUT/$name-pick.log 2>&1 </dev/null &
+echo "round: scoring $name's checkpoints and merging the best in the background on $HOST (pid \$!); follow it with: ssh $HOST tail -f $OUT/$name-pick.log"
 EOF
 	;;
 convert)

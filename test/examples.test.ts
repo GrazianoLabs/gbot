@@ -722,6 +722,7 @@ describe("examples", () => {
 		expect(out).toContain("(2 examples) to marco@gpu-box:~/gbot-sft/data/capitals/sft_chat/shard-0.jsonl");
 		expect(out).toContain("./sft_train_prep.py --run ~/gbot-sft/data/capitals");
 		expect(out).toContain("--out ~/gbot-sft/models/r1 --epochs 1");
+		expect(out).toContain("--pick-best-only ~/gbot-sft/models/r1 --merge --run ~/gbot-sft/data/capitals");
 		expect(out).toContain("convert_hf_to_gguf.py ~/gbot-sft/models/r1/merged --outtype q8_0 --no-nextn");
 		expect(out).toContain("(gbot: local/qwen3.5-9b-r1)");
 		expect(out).toContain("without --dry-run or --yes: round: train loads the GPU on marco@gpu-box");

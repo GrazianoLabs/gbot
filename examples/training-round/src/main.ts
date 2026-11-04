@@ -59,6 +59,7 @@ try {
 	console.log(`push:\n${lines(await step("push", file, "capitals"), /copy/)}`);
 	console.log(`prep:\n${lines(await step("prep", "capitals"), /sft_train_prep/)}`);
 	console.log(`train:\n${lines(await step("train", "r1", "capitals"), /sft_train\.py|nvidia-smi --query-compute/)}`);
+	console.log(`pick:\n${lines(await step("pick", "r1", "capitals"), /--pick-best-only/)}`);
 	console.log(`convert:\n${lines(await step("convert", "r1"), /convert_hf_to_gguf/)}`);
 	console.log(`serve:\n${lines(await step("serve", "r1"), /llama-server -m|gbot: local/)}`);
 	const refused = await run("bash", [round, "train", "r1", "capitals"], { env }).catch(

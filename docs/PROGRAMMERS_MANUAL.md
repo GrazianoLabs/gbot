@@ -1917,8 +1917,9 @@ gbot export --from .eval/<agent>-replay-matrix-<time>/<variant>/rollouts.jsonl -
 **A fine-tuning round.** [training/round.sh](../training/round.sh) runs a round of QLoRA fine-tuning on a GPU machine
 over ssh, with a trainer already installed there (Unsloth and TRL, llama.cpp to convert and serve). gbot ships the
 driver, not the trainer: `push` copies the SFT file over, `prep` renders it with the model's chat template, `train`
-runs in the background and keeps the checkpoint with the best dev loss, `convert` makes a Q8_0 GGUF, `serve` puts it
-behind llama-server, and `clean` frees the merged weights. Steps that load the GPU need `--yes`, `train` refuses
+runs in the background, `pick` then scores each checkpoint on the dev set and merges the best (a step of its own,
+since loading a second model while the trained one holds a 16 GB GPU runs out of memory), `convert` makes a Q8_0 GGUF, `serve` puts it
+behind llama-server, and `clean` frees the merged weights. Steps that load the GPU need `--yes`, `train` and `pick` refuse
 while the GPU is busy or the disk is short, and `--dry-run` prints what each step would run.
 [training/README.md](../training/README.md) walks through a round and lists the `GBOT_TRAIN_*` settings.
 
