@@ -580,9 +580,13 @@ def grpo_config(GRPOConfig, **wanted):
     names = {f.name for f in dataclasses.fields(GRPOConfig)}
     kw = {}
     for k, v in wanted.items():
-        if k not in names:
-            raise SystemExit(f"this TRL's GRPOConfig has no {k!r}; use the pinned TRL")
-        kw[k] = v
+        # transformers 5 folds warmup_ratio into warmup_steps (a value below 1 is a ratio), as sft_config() maps it.
+        for cand in [k] + RENAMES.get(k, []):
+            if cand in names:
+                kw[cand] = v
+                break
+        else:
+            raise SystemExit(f"this TRL's GRPOConfig has no {k!r} (nor {RENAMES.get(k, [])}); use the pinned TRL")
     for k, v in GRPO_OPTIONAL.items():
         if k in names:
             kw[k] = v
@@ -722,7 +726,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--beta", type=float, default=0.0, help="KL penalty against the reference model (0: none, no copy)")
     p.add_argument("--max-steps", type=int, default=0, help="stop after N optimiser steps (0: --epochs)")
     p.add_argument("--plan", action="store_true", help="print the tasks and the GRPO settings; no model, no GPU")
-    p.set_defaults(func=cmd_grpo)
+    # Prompt plus completion: sampling runs through transformers' generate on the training GPU, and on a 16 GB card
+    # 8192 runs out of memory in the second step (Nemotron 3 Nano 4B, 16-bit LoRA, group 4).
+    p.set_defaults(func=cmd_grpo, max_tokens=4096)
     p = sub.add_parser("merge", parents=[common], help="merge one adapter into OUT/merged")
     p.add_argument("adapter", type=Path)
     p.add_argument("--out", type=Path, required=True)
