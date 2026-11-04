@@ -2803,7 +2803,8 @@ export default defineSuite({
 
 **A simulated world.** Give the suite a `world` and each sample hosts the agent as `gbot serve` does, with routines,
 approvals, `send_email`, memory and the rest from `world.config`, on a clock the case moves. SendGrid and Telegram are
-fakes that record what was sent, and a policy answers approvals:
+fakes that record what was sent (a world never uses the config's bot token, webhook or SendGrid key, so a live config
+works as is), and a policy answers approvals:
 
 ```typescript
 import { approvalAsked, defineSuite, emailSent, routineScheduled, userHeard } from "@gbot/server";
