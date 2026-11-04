@@ -685,6 +685,17 @@ describe("examples", () => {
 		);
 	});
 
+	it("model-sweep compares a base model, its fine-tuned version and Claude on two suites and gates them", async () => {
+		const out = await example("model-sweep", { GBOT_COMPAT_URL: undefined });
+		expect(out).toContain("# Sweep: 2 suites, 3 variants");
+		expect(out).toContain("| hours | 0.500 | 1.000 | 1.000 |");
+		expect(out).toContain("| sums | 0.500 | 1.000 | 1.000 |");
+		expect(out).toContain(
+			"Passed: local/qwen3.5-9b-gbot fell behind local/qwen3.5-9b by more than 0.05 on no suite.",
+		);
+		expect(out).toContain("gate passed; sweep.md written: true");
+	});
+
 	it("gym-endpoint runs Gym lines on fresh agents and returns the verifier's rewards", async () => {
 		const out = await example("gym-endpoint");
 		expect(out).toContain('Paris: answer "Paris", reward 1, tools ignored 1, status pass');

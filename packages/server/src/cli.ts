@@ -10,6 +10,7 @@
 //   node packages/server/src/cli.ts eval chaos <suite-module> [--kills <n>] [--events <n>] [--seed <n>] [--faux] ...
 //   node packages/server/src/cli.ts eval gym <suite-module> [--out <file>]
 //   node packages/server/src/cli.ts eval capture <turn> [--config <file>] [--agent <name>] [--out <file>]
+//   node packages/server/src/cli.ts eval sweep [<suite-module>...] [--replay] --variants <models> [--gate <baseline>:<candidate>] ...
 //   node packages/server/src/cli.ts eval replay [--config <file>] [--agent <name>] [--since <date>] [--until <date>] [--variants <models>] [--k <n>] ...
 //
 // `serve` runs the gbot server for a config file (default ./gbot.config.ts): its agents, their routers and channels,
@@ -75,6 +76,7 @@ import { runChaos } from "./eval-chaos.ts";
 import { compareSummaries, loadSummary, resolveVariant, runVariants } from "./eval-compare.ts";
 import { firecrackerMachine } from "./eval-machines.ts";
 import { replaySuite } from "./eval-replay.ts";
+import { runSweep } from "./eval-sweep.ts";
 import { DEFAULT_ONLINE_RUBRIC, Feedback, type TurnRef, thumbs } from "./feedback.ts";
 import { Helpers } from "./helpers.ts";
 import { DEFAULT_JUDGE_MODEL, judgeUnrated } from "./judges.ts";
@@ -110,6 +112,8 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
        gbot eval chaos <suite-module> [--kills <n>] [--events <n>] [--seed <n>] [--k <n>] [--only <ids>] [--out <dir>] [--faux]
        gbot eval gym <suite-module> [--out <file>]
        gbot eval capture <turn> [--config <file>] [--agent <name>] [--out <file>]
+       gbot eval sweep [<suite-module>...] [--replay] --variants <models> [--gate <baseline>:<candidate>]
+                       [--max-drop <share>] [--k <n>] [--concurrency <n>] [--out <dir>] [--faux]
        gbot eval replay [--config <file>] [--agent <name>] [--since <date>] [--until <date>] [--user <name>]
                         [--model <id> | --variants <models>] [--k <n>] [--context <n>] [--max-cases <n>]
                         [--judge-model <ref>] [--world] [--machine local|firecracker] [--concurrency <n>] [--out <dir>]
@@ -181,6 +185,10 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
                        <run>/rollouts.jsonl --sft makes training data. --max-cases keeps the newest; --world hosts
                        each sample as gbot serve would, with fake email and Telegram; an agent with its own computer
                        needs --machine firecracker (a clean microVM per sample) or --machine local
+  eval sweep           run each suite (and with --replay, the replay of the agent's live turns, chosen as for eval
+                       replay) on each of --variants, and write one report (sweep.md); --gate base:candidate fails
+                       (exit 1) when the candidate's mean reward or pass rate falls more than --max-drop (default
+                       0.05) below the baseline's on any suite
 
   -h, --help           show this text`;
 
@@ -205,6 +213,7 @@ async function main(argv: string[]): Promise<number> {
 		if (command === "export" && positionals.length === 1) return await exportCommand(values);
 		if (command === "eval" && positionals[1] === "compare" && positionals.length === 4)
 			return await compareCommand(positionals[2] as string, positionals[3] as string, values);
+		if (command === "eval" && positionals[1] === "sweep") return await sweepCommand(positionals.slice(2), values);
 		if (command === "eval" && positionals[1] === "replay" && positionals.length === 2)
 			return await evalCommand("replay", undefined, values);
 		if (command === "eval" && positionals[1] === "capture" && positionals.length === 3)
@@ -714,6 +723,8 @@ function parseCli(argv: string[]) {
 			"max-cases": { type: "string" },
 			machine: { type: "string" },
 			world: { type: "boolean", default: false },
+			replay: { type: "boolean", default: false },
+			gate: { type: "string" },
 			"max-tokens": { type: "string" },
 			unrated: { type: "string" },
 			"judge-model": { type: "string" },
@@ -950,6 +961,94 @@ async function replayFromValues(values: Values): Promise<{ suite: Suite; refs: M
 	});
 	console.error(`gbot: replaying ${suite.cases.length} live turns of ${loaded.name} from ${loaded.source}`);
 	return { suite, refs: [agent.model, judgeModel] };
+}
+
+async function sweepCommand(modules: readonly string[], values: Values): Promise<number> {
+	const variants = (values.variants ?? "")
+		.split(",")
+		.map((name) => name.trim())
+		.filter((name) => name !== "");
+	if (variants.length === 0) throw new Error("eval sweep needs --variants, such as claude-haiku-5-5,local/qwen3.5-9b");
+	if (modules.length === 0 && values.replay !== true)
+		throw new Error("eval sweep needs suite modules, --replay, or both");
+	const suites: Suite[] = [];
+	let fauxModels: (() => { models: Models }) | undefined;
+	for (const path of modules) {
+		const module = (await import(pathToFileURL(resolve(path)).href)) as {
+			default?: Suite;
+			suite?: Suite;
+			fauxModels?: () => { models: Models };
+		};
+		const suite = module.default ?? module.suite;
+		if (suite === undefined || typeof suite.name !== "string" || !Array.isArray(suite.cases)) {
+			throw new Error(`${path} must export a suite made with defineSuite(), as default or as \`suite\``);
+		}
+		suites.push(suite);
+		fauxModels ??= module.fauxModels;
+	}
+	const refs: ModelRef[] = [];
+	if (values.replay === true) {
+		const replay = await replayFromValues(values);
+		if (typeof replay === "number") return replay;
+		suites.push(replay.suite);
+		refs.push(replay.refs[1] as ModelRef);
+	}
+	let gate: { baseline: string; candidate: string; maxDrop?: number } | undefined;
+	if (values.gate !== undefined) {
+		// The two variants on either side of a colon; model IDs may hold colons too, so try each one.
+		const text = values.gate;
+		const at = [...text].findIndex(
+			(char, index) =>
+				char === ":" && variants.includes(text.slice(0, index)) && variants.includes(text.slice(index + 1)),
+		);
+		if (at <= 0) throw new Error("--gate is <baseline>:<candidate>, two of the --variants");
+		const maxDrop = share(values["max-drop"]);
+		gate = {
+			baseline: values.gate.slice(0, at),
+			candidate: values.gate.slice(at + 1),
+			...(maxDrop === undefined ? {} : { maxDrop }),
+		};
+	}
+	let models: Models;
+	if (values.faux) models = (fauxModels?.() ?? echoModels()).models;
+	else {
+		const configFile = resolve(values.config ?? CONFIG_FILE);
+		const providers = existsSync(configFile) ? (await loadConfig(configFile)).providers : undefined;
+		for (const suite of suites) {
+			for (const name of variants) {
+				const ref = resolveVariant(suite, name).model;
+				if (ref !== undefined) refs.push(ref);
+			}
+		}
+		models = await gbotModels({ providers, refs, onLog: (line) => console.error(`gbot: ${line}`) });
+		await checkModels(
+			models,
+			refs.map((ref) => ({ where: "--variants", ref })),
+		);
+	}
+	const count = (value: string | undefined, flag: string) => {
+		if (value === undefined) return undefined;
+		const n = Number(value);
+		if (!Number.isInteger(n) || n < 1) throw new Error(`${flag} wants a whole number, 1 or more, not ${value}`);
+		return n;
+	};
+	const sweep = await runSweep(suites, variants, {
+		models,
+		k: count(values.k, "--k"),
+		concurrency: count(values.concurrency, "--concurrency"),
+		outDir: values.out ?? ".eval",
+		keep: values.keep,
+		...(gate === undefined ? {} : { gate }),
+		onResult: (result) => {
+			const reward = result.reward === null ? "" : ` reward ${result.reward.toFixed(2)}`;
+			console.error(
+				`${result.status.padEnd(5)} ${result.case} #${result.sample}${reward}${result.error ? ` (${result.error})` : ""}`,
+			);
+		},
+	});
+	console.log(sweep.report.trimEnd());
+	console.log(`\nresults: ${sweep.dir}`);
+	return sweep.ok ? 0 : 1;
 }
 
 async function chaosCommand(target: string, values: Values): Promise<number> {

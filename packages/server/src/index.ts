@@ -118,6 +118,7 @@ export {
 	testMachine,
 } from "./eval-machines.ts";
 export { type ReplayOptions, replaySuite, turnInputs } from "./eval-replay.ts";
+export { runSweep, type SweepGate, type SweepOptions, type SweepRun, sweepReport } from "./eval-sweep.ts";
 export {
 	type ApprovalPolicy,
 	DEFAULT_USER_MODEL,
