@@ -1876,8 +1876,33 @@ gbot export --since 2026-11-25 --out held-out.jsonl                # the last da
   `reward_source` and `tokens`.
 - `--since` and `--until` split by date: train on the older traffic, evaluate on the newest.
 
+**Replaying live traffic to teachers.** A couple of agents get tens of requests a day, too few to train on. `gbot
+eval replay` answers the agent's live requests again on other models, k samples each, with an LLM judge scoring every
+answer; the judged answers are training data:
+
+```bash
+gbot eval replay --until 2026-11-25 --variants claude-sonnet-5-5,openai/gpt-5.4-mini,xai/grok-4.3 --k 4
+gbot export --from .eval/<agent>-replay-matrix-<time>/<variant>/rollouts.jsonl --sft --include-model 'claude-*' --out sft.jsonl
+```
+
+- Each live turn that answered a message becomes a case (`replaySuite()`): the turn's message after the `--context`
+  owner messages before it (default 2), which the replaying model answers too. Turns a routine or a helper started,
+  and copies of the same messages, are left out. `--max-cases <n>` keeps the newest; `--since`, `--until` and
+  `--user` choose the turns as `gbot export` does. Cases are tagged `day:<date>`, `channel:<name>` and `user:<name>`.
+- The graders are `answered()` and a `judge()` with the agent's `feedback.judge` rubric (else `DEFAULT_ONLINE_RUBRIC`)
+  on `--judge-model` (default the agent's `feedback.judge.model`, else Claude Sonnet 5.5). The sample's reward is the
+  judge's score, and it passes at 0.8. Every turn of a sample carries that reward, the context turns too.
+- The agent is the config's, with its model replaced by `--model` or each of `--variants`. Models from any provider
+  in the config's `providers` work. By default only the agent's own tools run; `--world` hosts each sample as `gbot
+  serve` would (memory, approvals, `send_email`, MCP and the rest from the config), with fake email and Telegram. An
+  agent with a computer of its own needs `--machine firecracker`, a clean microVM per sample, or `--machine local`,
+  which runs its tools on the machine you replay on.
+- The agent's memory, files and routines at the time of the turn are not replayed, so answers that depended on them
+  will differ.
+- Keep the newest days out of the replay (`--until`) and export them with `--since` for the held-out comparison.
+
 In code, `trainingRollouts(rollouts, { includeModels })`, `sftExamples(kept, { minReward, unrated, maxTokens })` (or
-`sftExamples(kept, 0.8)`), `judgeUnrated(rollouts, rubric, models)`, `trainingStats(examples)` and
+`sftExamples(kept, 0.8)`), `judgeUnrated(rollouts, rubric, models)`, `trainingStats(examples)`, `replaySuite(rollouts, { agent })` and
 `preferencePairs(kept)` do the same. Serve the
 trained model behind an OpenAI-compatible server, add it under `providers`, and compare it with the model it learned
 from using `gbot eval compare` (see [Evaluating agents](#evaluating-agents)). For online RL, NeMo Gym drives
@@ -1888,6 +1913,8 @@ then makes SFT examples and a DPO pair from the open model's turns only.
 [live-training-data](../examples/live-training-data/src/main.ts) turns an agent's live turns on Claude into SFT data:
 one rated, one corrected and two unrated, kept with `includeModels: ["claude-*"]`, then with clean signals, then
 after a judge's scores.
+[traffic-replay](../examples/traffic-replay/src/main.ts) replays three live requests to two teacher models, two
+samples each, judges every answer, and turns the good ones into SFT examples.
 
 The [providers-agent](../examples/providers-agent/src/main.ts) example runs one agent on a stand-in OpenAI-compatible
 server offline, and also on Claude, GPT and Grok when their keys are set.
@@ -3033,6 +3060,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `GymEndpoint` | `new GymEndpoint({ agent, models, verifyUrl?, world?, machine?, concurrency?, timeoutMs?, budget? })` | `run(line)`, `verify(body)`; what `/gym/run` and `/gym/verify` use. `GymRunResult`, `GymSettings`, `GymError` |
 | `sftExamples` | `(rollouts, minReward = 0.8) => SftExample[]` | The turns rewarded at least `minReward` as chat-format SFT examples |
 | `captureCase`, `findTurn` | `(rollout, { agent, configImport, context? }) => string`; `(rollouts, turn) => Rollout \| undefined` | What `gbot eval capture` writes, and the turn it names |
+| `replaySuite`, `turnInputs` | `(rollouts, { agent, context?, rubric?, judgeModel?, maxCases?, world?, machine? }) => Suite`; `(rollout, context?) => string[]` | What `gbot eval replay` runs: a case per live turn ([Training an open-weights model](#training-an-open-weights-model)) |
 | `judgeRollout`, `rolloutTranscript` | `(rollout, rubric, models, { model?, context? }?) => Promise<Verdict>` | The judge on one exported turn, as the online judge runs it |
 | `router.observe`, `approvals.onDecided`, `usage.charge` | | Hooks the feedback uses: each new message with its text, each decision, a cost made outside a turn |
 | `defineSuite` | `(suite: Suite) => Suite` | `{ name, agent, cases, graders?, k?, concurrency?, extensions?, computer?, machine?, world?, variants? }`, checked; see [Evaluating agents](#evaluating-agents) |
@@ -3094,6 +3122,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | CLI | `node packages/server/src/cli.ts chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]` | Section 6; `pnpm gbot` from the repo root |
 | CLI | `node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--data <dir>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] \| --dpo] [--unrated clean\|judge] [--judge-model <ref>] [--include-model <ids>] [--from <file>] [--out <file>]` | [Exporting rollouts](#exporting-rollouts) |
 | CLI | `node packages/server/src/cli.ts eval capture <turn> [--config <file>] [--agent <name>] [--out <file>]` | [Feedback and online evaluation](#feedback-and-online-evaluation) |
+| CLI | `node packages/server/src/cli.ts eval replay [--config <file>] [--agent <name>] [--since <date>] [--until <date>] [--user <name>] [--model <id> \| --variants <models>] [--k <n>] [--context <n>] [--max-cases <n>] [--judge-model <ref>] [--world] [--machine local\|firecracker] [--out <dir>]` | [Training an open-weights model](#training-an-open-weights-model) |
 | CLI | `node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]` | Section 6; token from `GBOT_VIEW_TOKEN` or random |
 
 ### `@gbot/computer`

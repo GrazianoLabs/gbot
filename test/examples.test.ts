@@ -672,6 +672,19 @@ describe("examples", () => {
 		expect(out).toMatch(/stats: 2 examples, models \{"claude-haiku-5-5":2\}, sources \{"feedback":1,"judge":1\}/);
 	});
 
+	it("traffic-replay answers live requests again on two teachers and keeps the judged answers", async () => {
+		const out = await example("traffic-replay");
+		expect(out).toContain(
+			'replay cases: turn-0 ["When are you open on Sunday?"]; turn-1 ["When are you open on Sunday?","Do you sell stamps?"]; turn-2 ["Do you sell stamps?","And on Saturday?"]',
+		);
+		expect(out).toContain("tags of the first: day:");
+		expect(out).toContain("claude-sonnet-5-5: 6 samples, pass rate 1.00, mean reward 1.00");
+		expect(out).toContain("openai/gpt-5.4-mini: 6 samples, pass rate 0.67, mean reward 0.73");
+		expect(out).toContain(
+			'SFT examples from 20 replayed answers: 6, by model {"claude-sonnet-5-5":4,"gpt-5.4-mini":2}',
+		);
+	});
+
 	it("gym-endpoint runs Gym lines on fresh agents and returns the verifier's rewards", async () => {
 		const out = await example("gym-endpoint");
 		expect(out).toContain('Paris: answer "Paris", reward 1, tools ignored 1, status pass');

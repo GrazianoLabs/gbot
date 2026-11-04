@@ -1,5 +1,6 @@
 // `gbot eval capture <turn>`: turn a live turn, such as one the owner rated badly, into an eval case, so the bad answer
 // becomes a regression test. See "Feedback and online evaluation" in docs/PROGRAMMERS_MANUAL.md.
+import { turnInputs } from "./eval-replay.ts";
 import type { Rollout } from "./rollouts.ts";
 
 export interface CaptureOptions {
@@ -29,11 +30,7 @@ export function findTurn(rollouts: readonly Rollout[], turn: string): Rollout | 
  * are not captured.
  */
 export function captureCase(rollout: Rollout, options: CaptureOptions): string {
-	const users = rollout.responses_create_params.input
-		.filter((item) => item.type === "message" && item.role === "user")
-		.map((item) => (item.content as { text?: string }[]).map((part) => part.text ?? "").join(""));
-	const context = options.context ?? 2;
-	const inputs = users.slice(Math.max(0, users.length - 1 - context));
+	const inputs = turnInputs(rollout, options.context ?? 2);
 	const answer = rollout.response.output
 		.filter((item) => item.type === "message" && item.role === "assistant")
 		.map((item) => (item.content as { text?: string }[]).map((part) => part.text ?? "").join(""))
