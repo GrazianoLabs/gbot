@@ -313,6 +313,10 @@ def merge(args, adapter: Path, out: Path) -> Path:
     base = _model_class(args.prof).from_pretrained(args.base, dtype=torch.bfloat16, device_map=args.merge_device)
     model = PeftModel.from_pretrained(base, str(adapter)).merge_and_unload()
     dest.mkdir(parents=True, exist_ok=True)
+    gen = getattr(model, "generation_config", None)
+    if gen is not None and not gen.do_sample and (gen.top_p not in (None, 1.0) or gen.temperature not in (None, 1.0)):
+        # transformers 5 refuses to save sampling settings without do_sample (Nemotron's base config has top_p alone).
+        gen.do_sample = True
     model.save_pretrained(dest, safe_serialization=True, max_shard_size="4GB")
     AutoTokenizer.from_pretrained(args.base).save_pretrained(dest)
     embed_served_template(dest, args.prof)

@@ -119,6 +119,7 @@ class ProfileTest(unittest.TestCase):
         self.assertIs(prof, NEMOTRON3_NANO_4B)
         self.assertIsNone(prof.template_path())
         self.assertEqual(prof.model_class, "causal")
+        self.assertIn("config.json", prof.base_files)  # the converter needs hybrid_override_pattern
         # Thinking off, the completion follows "<think></think>": a newline, the calls, a newline, the end token.
         completion = "\n" + ToolCallTest.COMPLETION.replace("</tool_call><|im_end|>", "</tool_call>\n<|im_end|>")
         self.assertIsNone(prep.check_calls(completion, ToolCallTest.MESSAGE, prof))
