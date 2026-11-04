@@ -32,7 +32,11 @@ describe("training/round.sh", () => {
 			expect(train.code).toBe(0);
 			expect(train.stdout).toContain("nvidia-smi --query-compute-apps=pid");
 			expect(train.stdout).toContain("--run ~/gbot-sft/data/live ~/gbot-sft/data/replay --out ~/out/r1 --epochs 1");
-			expect(train.stdout).toContain("--pick-best --merge");
+			expect(train.stdout).not.toContain("--pick-best");
+			expect(train.stdout).toContain("training/round.sh pick r1 live replay --yes");
+			expect((await round("--dry-run", "pick", "r1", "live")).stdout).toContain(
+				"--pick-best-only ~/out/r1 --merge --run ~/gbot-sft/data/live >~/out/r1-pick.log",
+			);
 			expect((await round("--dry-run", "convert", "r1")).stdout).toContain(
 				"~/out/r1/merged --outtype q8_0 --no-nextn",
 			);
@@ -49,7 +53,13 @@ describe("training/round.sh", () => {
 	});
 
 	it("refuses GPU and delete steps without --yes, bad names, and missing files", async () => {
-		for (const args of [["train", "r1", "live"], ["serve", "r1"], ["stop"], ["clean", "r1"]]) {
+		for (const args of [
+			["train", "r1", "live"],
+			["pick", "r1", "live"],
+			["serve", "r1"],
+			["stop"],
+			["clean", "r1"],
+		]) {
 			const result = await round(...args);
 			expect(result.code).toBe(1);
 			expect(result.stderr).toMatch(/--yes/);

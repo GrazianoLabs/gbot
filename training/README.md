@@ -24,7 +24,8 @@ cat live.jsonl replay.jsonl > round1.jsonl
 training/round.sh push round1.jsonl gbot-r1     # copies it to <data>/gbot-r1/sft_chat/shard-0.jsonl
 training/round.sh prep gbot-r1                  # renders train.jsonl and dev.jsonl (CPU)
 training/round.sh status                        # GPU, disk, what serves the port
-training/round.sh train r1 gbot-r1 --yes        # hours on the GPU, in the background
+training/round.sh train r1 gbot-r1 --yes        # about an hour on the GPU, in the background
+training/round.sh pick r1 gbot-r1 --yes         # once it has finished: dev loss per checkpoint, merge the best
 training/round.sh convert r1                    # merged weights to qwen3.5-9b-r1-Q8_0.gguf (CPU)
 training/round.sh serve r1 --yes                # serves local/qwen3.5-9b-r1 on port 8002
 gbot eval sweep evals/*.ts --replay --since 2026-11-25 --variants local/qwen3.5-9b-r1,claude-haiku-5-5
