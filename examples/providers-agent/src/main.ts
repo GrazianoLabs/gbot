@@ -4,7 +4,7 @@
 //
 // Offline, the program plays an OpenAI-compatible server itself: it streams Chat Completions answers that call the
 // `add` tool, then answer from its result. Point it at a real server with GBOT_COMPAT_URL and GBOT_COMPAT_MODEL, and
-// set ANTHROPIC_API_KEY, OPENAI_API_KEY or GEMINI_API_KEY to also ask Claude Haiku, GPT or Gemini.
+// set ANTHROPIC_API_KEY, OPENAI_API_KEY or XAI_API_KEY to also ask Claude Haiku, GPT or Grok.
 
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -85,8 +85,8 @@ if (process.env.ANTHROPIC_API_KEY) {
 if (process.env.OPENAI_API_KEY) {
 	agents.push({ agent: calculator("gpt"), model: { provider: "openai", modelId: "gpt-5.4-mini" } });
 }
-if (process.env.GEMINI_API_KEY) {
-	agents.push({ agent: calculator("gemini"), model: { provider: "google", modelId: "gemini-3.5-flash" } });
+if (process.env.XAI_API_KEY) {
+	agents.push({ agent: calculator("grok"), model: { provider: "xai", modelId: "grok-4.3" } });
 }
 
 const storage = await mkdtemp(join(tmpdir(), "gbot-providers-"));

@@ -5,16 +5,16 @@ import type { Model, OpenAICompletionsCompat } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { createModels, createProvider, type Models, type MutableModels } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
-import { googleProvider } from "@earendil-works/pi-ai/providers/google";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
+import { xaiProvider } from "@earendil-works/pi-ai/providers/xai";
 import type { ModelRef } from "@earendil-works/pi-durable";
 
 /** The providers gbot registers by default and tests, with the environment variable that holds each one's key. */
 export const TESTED_PROVIDERS: Readonly<Record<string, string>> = Object.freeze({
 	anthropic: "ANTHROPIC_API_KEY",
 	openai: "OPENAI_API_KEY",
-	google: "GEMINI_API_KEY",
+	xai: "XAI_API_KEY",
 	openrouter: "OPENROUTER_API_KEY",
 });
 
@@ -144,7 +144,7 @@ export async function gbotModels(
 	const models = createModels();
 	models.setProvider(anthropicProvider());
 	models.setProvider(openaiProvider());
-	models.setProvider(googleProvider());
+	models.setProvider(xaiProvider());
 	models.setProvider(openrouterProvider());
 	for (const [id, settings] of Object.entries(options.providers ?? {}))
 		models.setProvider(compatibleProvider(id, settings));

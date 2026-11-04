@@ -68,6 +68,7 @@ describe("examples", () => {
 	it("providers-agent runs on an OpenAI-compatible server and refuses an unknown model", async () => {
 		const out = await example("providers-agent", {
 			OPENAI_API_KEY: "",
+			XAI_API_KEY: "",
 			GEMINI_API_KEY: "",
 			GBOT_COMPAT_URL: undefined,
 		});
