@@ -616,7 +616,12 @@ describe("examples", () => {
 		const { loadConfig } = await import("../packages/server/src/index.ts");
 		const config = await loadConfig(join(root, "live-agent-evals", "sweep.config.ts"));
 		expect(config.providers?.local?.baseUrl).toBe("http://192.168.1.50:8002/v1");
-		expect(config.providers?.local?.models.map((model) => model.id)).toEqual(["qwen3.5-9b", "qwen3.5-9b-r1"]);
+		expect(config.providers?.local?.models.map((model) => model.id)).toEqual([
+			"qwen3.5-9b",
+			"qwen3.5-9b-r1",
+			"nemotron-3-nano-4b",
+			"nemotron-3-nano-4b-n1",
+		]);
 	});
 
 	it("eval-world runs a week of routines, approvals and a simulated user in seconds", async () => {
