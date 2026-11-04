@@ -1905,7 +1905,7 @@ In code, `trainingRollouts(rollouts, { includeModels })`, `sftExamples(kept, { m
 `sftExamples(kept, 0.8)`), `judgeUnrated(rollouts, rubric, models)`, `trainingStats(examples)`, `replaySuite(rollouts, { agent })` and
 `preferencePairs(kept)` do the same. Serve the
 trained model behind an OpenAI-compatible server, add it under `providers`, and compare it with the model it learned
-from using `gbot eval compare` (see [Evaluating agents](#evaluating-agents)). For online RL, NeMo Gym drives
+from using `gbot eval sweep --gate` or `gbot eval compare` (see [Evaluating agents](#evaluating-agents)). For online RL, NeMo Gym drives
 gbot through the [NeMo Gym endpoint](#nemo-gym-endpoint).
 
 The [training-export](../examples/training-export/src/main.ts) example runs a suite on an open model and on Claude,
@@ -2960,6 +2960,29 @@ gbot eval run src/suite.ts --variants default,terse,claude-sonnet-5-5
   comparison may use another provider. `runSuite(suite, { variant: { name, ...changes } })` runs one; the summary
   names it in `variant`.
 
+<a id="comparing-models-across-suites"></a>**Comparing models across suites.** `gbot eval sweep` runs several suites on the same variants and
+writes one report, `sweep.md`, with each suite's mean reward, pass rate (and pass^k), cost and errors per variant:
+
+```bash
+gbot eval sweep evals/hours.ts evals/sums.ts --replay --since 2026-11-25 \
+  --variants local/qwen3.5-9b,local/qwen3.5-9b-gbot,claude-haiku-5-5 --k 4 \
+  --gate local/qwen3.5-9b:local/qwen3.5-9b-gbot
+```
+
+- Each suite module's default export (or `suite`) is one suite; `--replay` adds the replay of the agent's live turns,
+  chosen with `--since`, `--until` and `--user` as for `gbot eval replay` (see
+  [Training an open-weights model](#training-an-open-weights-model)), such as the held-out last days of traffic.
+- `--gate <baseline>:<candidate>` compares the two variants on every suite as `gbot eval compare` does, and exits 1
+  when the candidate's mean reward or pass rate falls more than `--max-drop` (default 0.05) below the baseline's on
+  any suite. Both must be among `--variants`.
+- Models from the config's `providers` work, so a local server's models sit next to Claude's. Each suite's matrix
+  (a run directory per variant) is kept under the sweep directory.
+- `runSweep(suites, variants, { models, k, gate, outDir })` does the same in code and returns `ok`, `report` and
+  each suite's `MatrixRun`.
+
+Example: [model-sweep](../examples/model-sweep/src/main.ts) sweeps two suites on a base model, its fine-tuned
+version and Claude Haiku 5.5, and gates the fine-tuned model against the base.
+
 **NeMo Gym.** `gymLines(suite)` (or `gbot eval gym`) writes a line per case with `responses_create_params.input` (the
 case's messages as user messages), `expected_answer` from the case's `expected`, `gbot_suite` and `gbot_case`.
 `casesFromGym({ path })` reads Gym input JSONL back into cases: the user messages become the inputs, developer and
@@ -3072,6 +3095,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `caseInputs`, `duration`, `DEFAULT_USER_MODEL` | | A case's messages, `"90m"` in ms, Claude Haiku 5.5 |
 | `runSuite` | `(suite, { models, model?, variant?, k?, concurrency?, only?, outDir?, keep?, onResult? }) => Promise<SuiteRun>` | `{ summary, results, dir? }`; what `gbot eval run` does |
 | `runVariants` | `(suite, names, options) => Promise<MatrixRun>` | A run per variant and `report` side by side (`matrix.md`); see [Evaluating agents](#evaluating-agents) |
+| `runSweep`, `sweepReport` | `(suites, variants, { models, k?, gate?, outDir? }) => Promise<SweepRun>` | Several suites on several variants in one report (`sweep.md`), with an optional gate; see [Comparing models across suites](#comparing-models-across-suites) |
 | `compareSummaries`, `loadSummary` | `(baseline, summary, { maxDrop? }) => Comparison`; `(path) => Promise<SuiteSummary>` | `{ ok, drops, report }`, the gate; a summary from a file or run directory |
 | `runChaos` | `(suiteModule, { kills?, events?, seed?, faux?, ...runSuite options }) => Promise<ChaosRun>` | A durability eval; `{ ...SuiteRun, seed, kills }`; what `gbot eval chaos` does |
 | `recordEffect`, `effectRecorded`, `readEffects`, `LEDGER_ENV` | `(key) => void`; `(key) => boolean`; `(path) => string[]` | A tool's side effects, counted in a durability eval |
@@ -3123,6 +3147,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | CLI | `node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--data <dir>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] \| --dpo] [--unrated clean\|judge] [--judge-model <ref>] [--include-model <ids>] [--from <file>] [--out <file>]` | [Exporting rollouts](#exporting-rollouts) |
 | CLI | `node packages/server/src/cli.ts eval capture <turn> [--config <file>] [--agent <name>] [--out <file>]` | [Feedback and online evaluation](#feedback-and-online-evaluation) |
 | CLI | `node packages/server/src/cli.ts eval replay [--config <file>] [--agent <name>] [--since <date>] [--until <date>] [--user <name>] [--model <id> \| --variants <models>] [--k <n>] [--context <n>] [--max-cases <n>] [--judge-model <ref>] [--world] [--machine local\|firecracker] [--out <dir>]` | [Training an open-weights model](#training-an-open-weights-model) |
+| CLI | `node packages/server/src/cli.ts eval sweep [<suite-module>...] [--replay] --variants <models> [--gate <baseline>:<candidate>] [--max-drop <share>] [--k <n>] [--out <dir>] [--faux]` | [Comparing models across suites](#comparing-models-across-suites) |
 | CLI | `node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]` | Section 6; token from `GBOT_VIEW_TOKEN` or random |
 
 ### `@gbot/computer`
