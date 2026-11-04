@@ -36,10 +36,15 @@ const suite = (name: string) =>
 
 describe("eval sweeps", () => {
 	it("reports every suite on every variant and gates a candidate against a baseline", async () => {
+		const order: string[] = [];
 		const passing = await runSweep([suite("one"), suite("two")], ["bad", "good"], {
 			models: models(),
 			gate: { baseline: "bad", candidate: "good" },
+			beforeVariant: (name) => {
+				order.push(name);
+			},
 		});
+		expect(order).toEqual(["bad", "good"]);
 		expect(passing.ok).toBe(true);
 		expect(passing.report).toContain("| one | 0.000 | 1.000 |");
 		expect(passing.report).toContain("| two | 0.000 | 1.000 |");

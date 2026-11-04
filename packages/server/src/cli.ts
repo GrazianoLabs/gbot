@@ -34,6 +34,7 @@
 // `eval` runs an eval suite (the module's default export or `suite`, made with defineSuite()) and writes its results
 // under <dir> (default .eval); `eval report` prints a run's report; `eval gym` writes the suite as NeMo Gym input
 // JSONL. See "Evaluating agents" in docs/PROGRAMMERS_MANUAL.md.
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -113,8 +114,9 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
        gbot eval gym <suite-module> [--out <file>]
        gbot eval capture <turn> [--config <file>] [--agent <name>] [--out <file>]
        gbot eval sweep [<suite-module>...] [--replay] --variants <models> [--gate <baseline>:<candidate>]
-                       [--max-drop <share>] [--k <n>] [--concurrency <n>] [--out <dir>] [--faux]
-       gbot eval replay [--config <file>] [--agent <name>] [--since <date>] [--until <date>] [--user <name>]
+                       [--max-drop <share>] [--before-variant <command>] [--k <n>] [--concurrency <n>]
+                       [--out <dir>] [--faux]
+       gbot eval replay [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--user <name>]
                         [--model <id> | --variants <models>] [--k <n>] [--context <n>] [--max-cases <n>]
                         [--judge-model <ref>] [--world] [--machine local|firecracker] [--concurrency <n>] [--out <dir>]
 
@@ -184,11 +186,13 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
                        config's feedback.judge.model, else claude-sonnet-5-5); then gbot export --from
                        <run>/rollouts.jsonl --sft makes training data. --max-cases keeps the newest; --world hosts
                        each sample as gbot serve would, with fake email and Telegram; an agent with its own computer
-                       needs --machine firecracker (a clean microVM per sample) or --machine local
+                       needs --machine firecracker (a clean microVM per sample) or --machine local; --from reads
+                       the live turns from a file written by gbot export instead of the server
   eval sweep           run each suite (and with --replay, the replay of the agent's live turns, chosen as for eval
                        replay) on each of --variants, and write one report (sweep.md); --gate base:candidate fails
                        (exit 1) when the candidate's mean reward or pass rate falls more than --max-drop (default
-                       0.05) below the baseline's on any suite
+                       0.05) below the baseline's on any suite; --before-variant runs a shell command before each
+                       variant ({variant} is its name), such as training/round.sh serve-variant {variant} --yes
 
   -h, --help           show this text`;
 
@@ -565,6 +569,25 @@ async function captureCommand(turn: string, values: Values): Promise<number> {
 	return 0;
 }
 
+/** `eval replay --from <file>`: rollouts exported earlier, such as by an older server, chosen by time and user. */
+async function replayFromFile(path: string, values: Values) {
+	const loaded = await rolloutsFromFile(path);
+	const time = (value: string | undefined) => (value === undefined ? undefined : new Date(value).getTime());
+	const since = time(values.since);
+	const until = time(values.until);
+	if (Number.isNaN(since) || Number.isNaN(until)) throw new Error("--since and --until take a date or an ISO time");
+	loaded.rollouts = loaded.rollouts.filter((rollout) => {
+		const at = new Date(rollout.gbot.started_at).getTime();
+		return (
+			(since === undefined || at >= since) &&
+			(until === undefined || at < until) &&
+			(values.user === undefined || rollout.gbot.user === values.user) &&
+			(values.agent === undefined || rollout.gbot.agent === values.agent)
+		);
+	});
+	return loaded;
+}
+
 /** Rollouts from a JSONL file, such as the `rollouts.jsonl` of an eval run. */
 async function rolloutsFromFile(
 	path: string,
@@ -725,6 +748,7 @@ function parseCli(argv: string[]) {
 			world: { type: "boolean", default: false },
 			replay: { type: "boolean", default: false },
 			gate: { type: "string" },
+			"before-variant": { type: "string" },
 			"max-tokens": { type: "string" },
 			unrated: { type: "string" },
 			"judge-model": { type: "string" },
@@ -941,7 +965,7 @@ async function replayFromValues(values: Values): Promise<{ suite: Suite; refs: M
 	const maxCases = values["max-cases"] === undefined ? undefined : Number(values["max-cases"]);
 	if (maxCases !== undefined && !(Number.isInteger(maxCases) && maxCases > 0))
 		throw new Error("--max-cases wants a whole number, 1 or more");
-	const loaded = await loadRollouts(values);
+	const loaded = values.from === undefined ? await loadRollouts(values) : await replayFromFile(values.from, values);
 	if (typeof loaded === "number") return loaded;
 	const feedback = entry.feedback === false ? undefined : entry.feedback?.judge;
 	const judgeModel =
@@ -1039,6 +1063,9 @@ async function sweepCommand(modules: readonly string[], values: Values): Promise
 		outDir: values.out ?? ".eval",
 		keep: values.keep,
 		...(gate === undefined ? {} : { gate }),
+		...(values["before-variant"] === undefined
+			? {}
+			: { beforeVariant: (name: string) => runHook(values["before-variant"] as string, name) }),
 		onResult: (result) => {
 			const reward = result.reward === null ? "" : ` reward ${result.reward.toFixed(2)}`;
 			console.error(
@@ -1049,6 +1076,22 @@ async function sweepCommand(modules: readonly string[], values: Values): Promise
 	console.log(sweep.report.trimEnd());
 	console.log(`\nresults: ${sweep.dir}`);
 	return sweep.ok ? 0 : 1;
+}
+
+/** `--before-variant`: a shell command with `{variant}` replaced (also in GBOT_VARIANT); a failure stops the sweep. */
+async function runHook(command: string, variant: string): Promise<void> {
+	const line = command.replaceAll("{variant}", variant);
+	console.error(`gbot: before ${variant}: ${line}`);
+	const code = await new Promise<number | null>((done, fail) => {
+		const child = spawn(line, {
+			shell: true,
+			stdio: ["ignore", "inherit", "inherit"],
+			env: { ...process.env, GBOT_VARIANT: variant },
+		});
+		child.on("error", fail);
+		child.on("exit", done);
+	});
+	if (code !== 0) throw new Error(`--before-variant failed for ${variant} (exit ${code})`);
 }
 
 async function chaosCommand(target: string, values: Values): Promise<number> {

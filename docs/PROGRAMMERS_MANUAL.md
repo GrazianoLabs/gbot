@@ -1908,6 +1908,19 @@ gbot export --from .eval/<agent>-replay-matrix-<time>/<variant>/rollouts.jsonl -
 - The agent's memory, files and routines at the time of the turn are not replayed, so answers that depended on them
   will differ.
 - Keep the newest days out of the replay (`--until`) and export them with `--since` for the held-out comparison.
+- `--from <rollouts.jsonl>` replays turns from a file, such as one `gbot export` wrote on the serving machine,
+  instead of reading the agent's storage. `--since`, `--until`, `--user` and `--agent` filter it the same way.
+- Each SFT example's `metadata.session_id` names the conversation it came from (`<agent>:<user>:<conversation>`), or
+  the eval sample (`<suite>:<case>:<sample>`), so a trainer can keep a conversation's turns on one side of its
+  train/dev split.
+
+**A fine-tuning round.** [training/round.sh](../training/round.sh) runs a round of QLoRA fine-tuning on a GPU machine
+over ssh, with a trainer already installed there (Unsloth and TRL, llama.cpp to convert and serve). gbot ships the
+driver, not the trainer: `push` copies the SFT file over, `prep` renders it with the model's chat template, `train`
+runs in the background and keeps the checkpoint with the best dev loss, `convert` makes a Q8_0 GGUF, `serve` puts it
+behind llama-server, and `clean` frees the merged weights. Steps that load the GPU need `--yes`, `train` refuses
+while the GPU is busy or the disk is short, and `--dry-run` prints what each step would run.
+[training/README.md](../training/README.md) walks through a round and lists the `GBOT_TRAIN_*` settings.
 
 In code, `trainingRollouts(rollouts, { includeModels })`, `sftExamples(kept, { minReward, unrated, maxTokens })` (or
 `sftExamples(kept, 0.8)`), `judgeUnrated(rollouts, rubric, models)`, `trainingStats(examples)`, `replaySuite(rollouts, { agent })` and
@@ -1923,6 +1936,8 @@ one rated, one corrected and two unrated, kept with `includeModels: ["claude-*"]
 after a judge's scores.
 [traffic-replay](../examples/traffic-replay/src/main.ts) replays three live requests to two teacher models, two
 samples each, judges every answer, and turns the good ones into SFT examples.
+[training-round](../examples/training-round/src/main.ts) makes SFT examples from an eval's samples, shows their
+`session_id`s, and prints what each step of `training/round.sh` would run on the GPU machine.
 
 The [providers-agent](../examples/providers-agent/src/main.ts) example runs one agent on a stand-in OpenAI-compatible
 server offline, and also on Claude, GPT and Grok when their keys are set.
@@ -2985,11 +3000,49 @@ gbot eval sweep evals/hours.ts evals/sums.ts --replay --since 2026-11-25 \
   any suite. Both must be among `--variants`.
 - Models from the config's `providers` work, so a local server's models sit next to Claude's. Each suite's matrix
   (a run directory per variant) is kept under the sweep directory.
-- `runSweep(suites, variants, { models, k, gate, outDir })` does the same in code and returns `ok`, `report` and
-  each suite's `MatrixRun`.
+- Variants run one at a time, every suite on the first before the next. `--before-variant <command>` runs a shell
+  command before each one, with `{variant}` (and `GBOT_VARIANT`) set to its name, and stops the sweep when it fails.
+  When a GPU holds one model at a time, `--before-variant 'training/round.sh serve-variant {variant} --yes'` serves
+  each local model in turn and does nothing for the others.
+- `runSweep(suites, variants, { models, k, gate, outDir, beforeVariant })` does the same in code and returns `ok`,
+  `report` and each suite's `MatrixRun`.
 
 Example: [model-sweep](../examples/model-sweep/src/main.ts) sweeps two suites on a base model, its fine-tuned
 version and Claude Haiku 5.5, and gates the fine-tuned model against the base.
+
+**Suites for your own agents.** Before fine-tuning a model on an agent's traffic, give the agent a suite of its own
+that checks what its instructions promise, and run the suite in a `world` with the server settings the agent has live,
+so the cases see the same tools (memory, `schedule`, `send_to_user`) its traffic does. Import the agent module the
+config imports and set the model the config runs it on:
+
+```typescript
+import mailAssistant from "../../email-agent/src/agent.ts";
+
+export default defineSuite({
+	name: "mail-assistant",
+	agent: defineAgent({ ...mailAssistant, model: { provider: "anthropic", modelId: "claude-haiku-5-5" } }),
+	world: { start: "2026-11-02T08:00:00Z", config: { email: { from: "bot@agent.example.com", owners: [OWNER] } } },
+	cases: [
+		{ id: "chat-brief", input: "What's 15% of 80?", graders: [answerIncludes("12"), shortAnswer(200)] },
+		{
+			id: "bank-reminder",
+			steps: ["Remind me tomorrow at 9:00 UTC to call the bank.", { wait: "2d" }],
+			graders: [toolCalled("schedule", { args: { action: "create" } }), userHeard(/bank/i, { min: 1, max: 1 })],
+		},
+	],
+});
+```
+
+Format promises (no subject line, no sign-off, no Markdown, phone-length answers, saying how sure it is) are a few
+lines each with `grader()`. Then `gbot eval sweep` runs the suites on the base model, the fine-tuned one and Claude,
+and `--gate` keeps the fine-tuned model from shipping if it falls behind.
+
+Example: [live-agent-evals](../examples/live-agent-evals/src/main.ts) has a suite for each of two live agents: ten
+cases for mail-assistant (email replies, triage, a phishing email, a reply draft, chat answers, memory, a reminder, a
+weekly routine, an email it cannot send) and fifteen for researcher (confidence, a question nobody can answer, a false
+premise, a follow-up, answer length, and GitHub lookups). An agent with an MCP server gets a stand-in for it as a
+suite extension: tools with the names gbot gives the live server's tools (`mcp__github__list_issues` and so on) that
+answer from fixed data, so the cases run offline and grade which tool the model called.
 
 **NeMo Gym.** `gymLines(suite)` (or `gbot eval gym`) writes a line per case with `responses_create_params.input` (the
 case's messages as user messages), `expected_answer` from the case's `expected`, `gbot_suite` and `gbot_case`.
@@ -3075,7 +3128,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `Delivery` | `new Delivery({ retryDelaysMs?, onLog? })` | Durable sends for an agent's channels: `extension`, `attach(host)`, `register(channel, send)`, `deliver({ channel, target, key?, submissionId? \| text })`, `wait(id)`. See [Delivery](#delivery) |
 | `RETRY_DELAYS_MS` | | The default waits between attempts |
 | `Approvals` | `new Approvals({ agent, tools?, timeoutMs?, delivery?, onLog?, now?, setTimer?, approvers?, userOf? })` | An agent's approval gates (on the Harness clock when `now` and `setTimer` are given): `extension`, `attach(host)`, `notifyOn(channel, target)`, `notifyUserOn(user, channel, target)`, `mayDecide(request, user)`, `subscribe(listener)`, `list()`, `get(code)`, `decide(code, "approve" \| "deny", by)`, `tools`; `gbot.approvals` is the server's. See [Approvals](#approvals) |
-| `Memory` | `new Memory({ skills?, logDays?, scratchpadDays?, timezone?, ownSkills?, approvals? })` | An agent's memory: `extension`, `attach(host)`, `core()`, `setProfile(text)`, `notes()`, `search(query, limit?)`, `listSkills()`; `gbot.memory` is the server's. See [Memory](#memory) |
+| `Memory` | `new Memory({ skills?, logDays?, scratchpadDays?, timezone?, ownSkills?, approvals?, now? })` | An agent's memory: `extension`, `attach(host)`, `core()`, `setProfile(text)`, `notes()`, `search(query, limit?)`, `listSkills()`; `now` is the clock that dates the prompt (an eval world passes its own); `gbot.memory` is the server's. See [Memory](#memory) |
 | `configuredMemory` | `(config, agentConfig, approvals?) => Memory \| undefined` | The memory a config gives an agent |
 | `Compaction` | `new Compaction({ outputs, at?, keepTurns?, model?, keepRecentTokens?, reserveTokens?, offloadBytes?, onLog? })` | An agent's context management: `extension` (the hooks and `output_read`), `settings(model, models)` (pi-durable's `compaction` settings), `attach(host)`, `compact(instructions?)`; `gbot.compaction` is the server's. See [Context and compaction](#context-and-compaction) |
 | `Mcp` | `await Mcp.open({ servers, cache, connectTimeoutMs?, onLog?, computer?, secret?, oauth?, userOf?, owner? })` | An agent's MCP servers: `extension` (their tools and the `mcp` section), `gated` (tools that need approval), `tools` (names by server), `oauthServers`, `signInLink(server, user)`, `signedIn()`, `oauthCallback(agent)`, `close()`; `gbot.mcp` is the server's. See [MCP servers](#mcp-servers) |
@@ -3103,7 +3156,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `caseInputs`, `duration`, `DEFAULT_USER_MODEL` | | A case's messages, `"90m"` in ms, Claude Haiku 5.5 |
 | `runSuite` | `(suite, { models, model?, variant?, k?, concurrency?, only?, outDir?, keep?, onResult? }) => Promise<SuiteRun>` | `{ summary, results, dir? }`; what `gbot eval run` does |
 | `runVariants` | `(suite, names, options) => Promise<MatrixRun>` | A run per variant and `report` side by side (`matrix.md`); see [Evaluating agents](#evaluating-agents) |
-| `runSweep`, `sweepReport` | `(suites, variants, { models, k?, gate?, outDir? }) => Promise<SweepRun>` | Several suites on several variants in one report (`sweep.md`), with an optional gate; see [Comparing models across suites](#comparing-models-across-suites) |
+| `runSweep`, `sweepReport` | `(suites, variants, { models, k?, gate?, outDir?, beforeVariant? }) => Promise<SweepRun>` | Several suites on several variants in one report (`sweep.md`), with an optional gate; see [Comparing models across suites](#comparing-models-across-suites) |
 | `compareSummaries`, `loadSummary` | `(baseline, summary, { maxDrop? }) => Comparison`; `(path) => Promise<SuiteSummary>` | `{ ok, drops, report }`, the gate; a summary from a file or run directory |
 | `runChaos` | `(suiteModule, { kills?, events?, seed?, faux?, ...runSuite options }) => Promise<ChaosRun>` | A durability eval; `{ ...SuiteRun, seed, kills }`; what `gbot eval chaos` does |
 | `recordEffect`, `effectRecorded`, `readEffects`, `LEDGER_ENV` | `(key) => void`; `(key) => boolean`; `(path) => string[]` | A tool's side effects, counted in a durability eval |
@@ -3147,7 +3200,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `echoModels`, `anthropicModels` | `() => { models, model }`; `() => Models` | The offline echo model of `--faux`; Claude from `ANTHROPIC_API_KEY` |
 | `AgentHostOptions.extensions` | `Extension[]` | Extra extensions installed and selected next to the agent's own |
 | `AgentHostOptions.now`, `.setTimer` | pi-durable `HarnessOptions` | A fake clock for tests; `startGbot()` takes them too |
-| `Routines` | class | `extension` (the `schedule` tool and the routine task), `attach(harness, root)`, `list()`, `create(spec, source?)`, `delete(name)`, `sync(specs)`; `gbot.routines` is the server's |
+| `Routines` | `new Routines({ now? })` | `extension` (the `schedule` tool and the routine task), `attach(harness, root)`, `list()`, `create(spec, source?)`, `delete(name)`, `sync(specs)`; `gbot.routines` is the server's |
 | `RoutineSpec`, `RoutineInfo` | `{ name, prompt, cron? \| at?, timezone?, catchUp? }`; plus `id`, `source`, `next?` | See [Routines](#routines) |
 | `RoutineTask`, `routineInput`, `nextRun`, `missedRuns`, `chooseRuns` | | The task and its scheduling rules, exported for tests |
 | CLI | `node packages/server/src/cli.ts serve [--config <file>] [--data <dir>] [--faux]` | Section 6 |
@@ -3155,8 +3208,8 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | CLI | `node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--data <dir>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] \| --dpo] [--unrated clean\|judge] [--judge-model <ref>] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--out <file>]` | [Exporting rollouts](#exporting-rollouts), [Training an open-weights model](#training-an-open-weights-model) |
 | CLI | `node packages/server/src/cli.ts eval run <suite-module> [--k <n>] [--model <provider/id>] [--variants <names>] [--baseline <file>] ...`; also `eval report`, `eval compare`, `eval chaos`, `eval gym` | [Evaluating agents](#evaluating-agents) |
 | CLI | `node packages/server/src/cli.ts eval capture <turn> [--config <file>] [--agent <name>] [--out <file>]` | [Feedback and online evaluation](#feedback-and-online-evaluation) |
-| CLI | `node packages/server/src/cli.ts eval replay [--config <file>] [--agent <name>] [--since <date>] [--until <date>] [--user <name>] [--model <id> \| --variants <models>] [--k <n>] [--context <n>] [--max-cases <n>] [--judge-model <ref>] [--world] [--machine local\|firecracker] [--out <dir>]` | [Training an open-weights model](#training-an-open-weights-model) |
-| CLI | `node packages/server/src/cli.ts eval sweep [<suite-module>...] [--replay] --variants <models> [--gate <baseline>:<candidate>] [--max-drop <share>] [--k <n>] [--out <dir>] [--faux]` | [Comparing models across suites](#comparing-models-across-suites) |
+| CLI | `node packages/server/src/cli.ts eval replay [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--user <name>] [--model <id> \| --variants <models>] [--k <n>] [--context <n>] [--max-cases <n>] [--judge-model <ref>] [--world] [--machine local\|firecracker] [--out <dir>]` | [Training an open-weights model](#training-an-open-weights-model) |
+| CLI | `node packages/server/src/cli.ts eval sweep [<suite-module>...] [--replay] --variants <models> [--gate <baseline>:<candidate>] [--max-drop <share>] [--before-variant <command>] [--k <n>] [--out <dir>] [--faux]` | [Comparing models across suites](#comparing-models-across-suites) |
 | CLI | `node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]` | Section 6; token from `GBOT_VIEW_TOKEN` or random |
 
 ### `@gbot/computer`

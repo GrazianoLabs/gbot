@@ -596,6 +596,22 @@ describe("examples", () => {
 		expect(out).toContain("hello-script: 2/2 passed");
 	});
 
+	it("live-agent-evals runs a suite for each live agent", async () => {
+		const out = await example("live-agent-evals");
+		expect(out).toContain("model: faux, scripted");
+		expect(out).toContain("mail-assistant: mean reward 1.000, pass rate 1, pass@2 1, errors 0");
+		expect(out).toContain("researcher: mean reward 1.000, pass rate 1, pass@2 1, errors 0");
+		for (const id of ["email-reply", "remember-dentist", "bank-reminder", "cannot-email-others"]) {
+			expect(out).toContain(`mail-assistant ${id}: 2/2 passed`);
+		}
+		for (const id of ["email-triage", "email-phishing", "email-decline-draft", "weekly-routine"]) {
+			expect(out).toContain(`mail-assistant ${id}: 2/2 passed`);
+		}
+		for (const id of ["boiling-point", "unknowable", "false-premise", "email-question", "github-fixed-yet"]) {
+			expect(out).toContain(`researcher ${id}: 2/2 passed`);
+		}
+	});
+
 	it("eval-world runs a week of routines, approvals and a simulated user in seconds", async () => {
 		const out = await example("eval-world");
 		expect(out).toContain("model: faux, scripted; world starts 2026-11-02T08:00:00Z");
@@ -688,12 +704,27 @@ describe("examples", () => {
 	it("model-sweep compares a base model, its fine-tuned version and Claude on two suites and gates them", async () => {
 		const out = await example("model-sweep", { GBOT_COMPAT_URL: undefined });
 		expect(out).toContain("# Sweep: 2 suites, 3 variants");
+		expect(out).toContain(
+			"before local/qwen3.5-9b: serve it\nbefore local/qwen3.5-9b-gbot: serve it\nbefore claude-haiku-5-5",
+		);
 		expect(out).toContain("| hours | 0.500 | 1.000 | 1.000 |");
 		expect(out).toContain("| sums | 0.500 | 1.000 | 1.000 |");
 		expect(out).toContain(
 			"Passed: local/qwen3.5-9b-gbot fell behind local/qwen3.5-9b by more than 0.05 on no suite.",
 		);
 		expect(out).toContain("gate passed; sweep.md written: true");
+	});
+
+	it("training-round makes SFT data and plans each step of a round with round.sh --dry-run", async () => {
+		const out = await example("training-round");
+		expect(out).toContain("2 SFT examples of 4 samples");
+		expect(out).toContain("first message: system; session_ids: capitals:australia:0, capitals:australia:2");
+		expect(out).toContain("(2 examples) to marco@gpu-box:~/gbot-sft/data/capitals/sft_chat/shard-0.jsonl");
+		expect(out).toContain("./sft_train_prep.py --run ~/gbot-sft/data/capitals");
+		expect(out).toContain("--out ~/gbot-sft/models/r1 --epochs 1");
+		expect(out).toContain("convert_hf_to_gguf.py ~/gbot-sft/models/r1/merged --outtype q8_0 --no-nextn");
+		expect(out).toContain("(gbot: local/qwen3.5-9b-r1)");
+		expect(out).toContain("without --dry-run or --yes: round: train loads the GPU on marco@gpu-box");
 	});
 
 	it("gym-endpoint runs Gym lines on fresh agents and returns the verifier's rewards", async () => {

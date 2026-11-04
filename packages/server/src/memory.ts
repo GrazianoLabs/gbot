@@ -36,6 +36,8 @@ export interface MemoryOptions extends MemorySettings {
 	readonly ownSkills?: string;
 	/** Asks the owner before the agent saves a skill; without it, saving skills is refused. */
 	readonly approvals?: Approvals;
+	/** The clock that dates the prompt ("Today is ..."): the harness's, such as an eval world's. Default `Date.now`. */
+	readonly now?: () => number;
 }
 
 type LogEntry = { at: string; text: string };
@@ -140,9 +142,10 @@ export class Memory {
 				section("memory", async (input, context) => {
 					const core = (await input.read.snapshot(CoreDoc, context)) ?? { profile: "", logs: {}, scratch: {} };
 					const user = this.users?.otherUser(input.conversationId);
-					if (user === undefined) return renderMemory(core, logDays, this.options.timezone, Date.now());
+					const now = (this.options.now ?? Date.now)();
+					if (user === undefined) return renderMemory(core, logDays, this.options.timezone, now);
 					const own = (await input.read.snapshot(UserProfileDoc, input.conversationId, context))?.profile ?? "";
-					return renderMemory(core, logDays, this.options.timezone, Date.now(), { name: user, profile: own });
+					return renderMemory(core, logDays, this.options.timezone, now, { name: user, profile: own });
 				}),
 				section("skills", () => {
 					if (this.skills.size === 0) return undefined;

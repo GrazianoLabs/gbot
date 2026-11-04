@@ -298,7 +298,7 @@ async function openAgent(
 		);
 	}
 	const outbox = new Outbox();
-	const routines = new Routines();
+	const routines = new Routines({ now: options.now });
 	const several = config.agents !== undefined;
 	const onLog =
 		options.onLog === undefined
@@ -351,7 +351,7 @@ async function openAgent(
 					exclude: [outbox.extension, routines.extension],
 					onLog,
 				});
-	const memory = configuredMemory(config, entry, approvals);
+	const memory = configuredMemory(config, entry, approvals, options.now);
 	const compaction = configuredCompaction(config, entry, onLog, jobs.compaction);
 	if (users !== undefined) memory?.useUsers(users);
 	// Where the owner hears about approvals, a used-up budget and replies to the agent's emails.

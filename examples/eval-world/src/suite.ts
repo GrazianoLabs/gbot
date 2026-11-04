@@ -91,7 +91,8 @@ const tool = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
 	fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
 
 function assistant(context: Context) {
-	const last = context.messages.at(-1);
+	// A system message after the last one carries sections that changed, such as a new day's date in memory.
+	const last = context.messages.findLast((message) => (message.role as string) !== "system");
 	const said = text(last?.content);
 	if (last?.role === "toolResult") {
 		if (/denied|declined/i.test(said)) return fauxAssistantMessage("You declined that email, so I did not send it.");

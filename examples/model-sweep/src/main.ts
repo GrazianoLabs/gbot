@@ -2,7 +2,8 @@
 // `runSweep()` runs two suites on three models, two samples each, writes one report, and gates the fine-tuned model:
 // it must not fall behind the base model by more than 5% on any suite. `gbot eval sweep <suite>... --variants
 // local/qwen3.5-9b,local/qwen3.5-9b-gbot,claude-haiku-5-5 --gate local/qwen3.5-9b:local/qwen3.5-9b-gbot` does the same
-// from the command line, and exits 1 when the gate fails.
+// from the command line, and exits 1 when the gate fails; `--before-variant 'training/round.sh serve-variant {variant}
+// --yes'` serves each local model in turn on a GPU that holds one at a time.
 //
 // Offline the three models are scripted: the base model gets one question of each suite wrong, the fine-tuned one and
 // Claude get them right. Set GBOT_COMPAT_URL to sweep a real OpenAI-compatible server (llama.cpp), serving the models
@@ -100,6 +101,8 @@ try {
 		concurrency: 2,
 		outDir: out,
 		gate: { baseline: `local/${base}`, candidate: `local/${tuned}` },
+		// A 16 GB card serves one 9B model at a time; this is where `training/round.sh serve-variant` would swap it.
+		beforeVariant: (name) => console.log(`before ${name}: serve it`),
 	});
 	console.log(sweep.report.trimEnd());
 	console.log(`\ngate ${sweep.ok ? "passed" : "failed"}; sweep.md written: ${sweep.dir?.startsWith(out)}`);
