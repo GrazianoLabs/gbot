@@ -107,6 +107,10 @@ NEMOTRON3_NANO_4B = Profile(
     json_literals=True,
     alias="nemotron-3-nano-4b",
     sampling=("--temp", "0.6", "--top-p", "0.95"),
+    # The base's own files over what transformers 5 saves, for llama.cpp's converter (transformers 4): its config.json
+    # keeps hybrid_override_pattern (transformers 5 writes layers_block_type, and the converter then takes every layer
+    # for Mamba), and its tokenizer files are ones transformers 4 can read. The weights' names and shapes are the same.
+    base_files=("config.json", "tokenizer_config.json", "special_tokens_map.json"),
 )
 
 PROFILES = {p.name: p for p in (QWEN35, NEMOTRON3_NANO_4B)}
