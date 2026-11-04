@@ -304,6 +304,7 @@ export function configuredMemory(
 	config: ResolvedConfig,
 	agentConfig: AgentConfig,
 	approvals?: MemoryOptions["approvals"],
+	now?: MemoryOptions["now"],
 ): Memory | undefined {
 	if (agentConfig.memory === false) return undefined;
 	const settings = agentConfig.memory ?? {};
@@ -319,6 +320,7 @@ export function configuredMemory(
 		skills,
 		ownSkills: join(config.storage, "skills", agentConfig.agent.name),
 		approvals,
+		...(now === undefined ? {} : { now }),
 	});
 }
 

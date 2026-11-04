@@ -32,7 +32,8 @@ function text(content: unknown): string {
 
 /** The assistant's script, by the last message: the owner's ask, a routine's prompt, or a tool's result. */
 function step(context: Context) {
-	const last = context.messages.at(-1);
+	// A system message after the last one carries sections that changed, such as a new day's date in memory.
+	const last = context.messages.findLast((message) => (message.role as string) !== "system");
 	const said = text(last?.content);
 	const tool = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
 		fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
@@ -41,6 +42,12 @@ function step(context: Context) {
 		return fauxAssistantMessage(said.includes("Assistant:") ? "DONE" : "What time is it on your clock?");
 	}
 	if (said === "DONE") throw new Error("the simulated user's DONE reached the agent");
+	// The date the prompt gives the agent, which must be the world's, not the machine's.
+	if (said.includes("What day is it")) {
+		return fauxAssistantMessage(
+			[...JSON.stringify(context).matchAll(/Today is (\d{4}-\d{2}-\d{2})/g)].at(-1)?.[1] ?? "unknown",
+		);
+	}
 	if (last?.role === "toolResult") return fauxAssistantMessage(`Done: ${said.slice(0, 60)}`);
 	if (said.includes('Routine "weekly-report"')) return tool("send_to_user", { text: "Weekly report: 3 tasks done." });
 	if (said.includes("every Monday")) {
@@ -150,6 +157,23 @@ describe("a simulated world", () => {
 		const why = run.results.map((result) => [result.case, result.status, result.error, result.grades]);
 		expect(run.summary.passRate, JSON.stringify(why, null, 1)).toBe(1);
 		expect(Date.now() - started).toBeLessThan(30_000);
+	}, 60_000);
+
+	it("dates the agent's prompt by the world's clock", async () => {
+		const suite = defineSuite({
+			name: "world",
+			agent,
+			world: world("approve"),
+			cases: [{ id: "today", steps: ["What day is it?", { wait: "1d" }, "What day is it now?"] }],
+			graders: [
+				grader("world dates", (run) => ({
+					score: run.answers.join(",") === "2026-11-02,2026-11-03" ? 1 : 0,
+					reason: run.answers.join(","),
+				})),
+			],
+		});
+		const run = await runSuite(suite, { models: scripted() });
+		expect(run.results[0]?.status, JSON.stringify(run.results[0]?.grades)).toBe("pass");
 	}, 60_000);
 
 	it("records a denied approval, and no email leaves", async () => {

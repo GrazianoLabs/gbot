@@ -245,8 +245,11 @@ export class Routines {
 	readonly extension: Extension;
 	private harness?: Harness;
 	private conversation?: { commit: Harness["commit"] };
+	private readonly now: () => number;
 
-	constructor() {
+	/** `now` is the harness's clock, such as an eval world's, for the next run that `create()` reports. */
+	constructor(options: { readonly now?: (() => number) | undefined } = {}) {
+		this.now = options.now ?? Date.now;
 		this.extension = defineExtension({
 			name: "gbot.routines",
 			tasks: [RoutineTask],
@@ -346,7 +349,7 @@ export class Routines {
 			}
 			return tx.createTask(RoutineTask, input, { ownership: { kind: "conversation" }, background: true });
 		}, context);
-		const next = nextRun(input, Date.now());
+		const next = nextRun(input, this.now());
 		return { ...input, id, ...(next !== undefined ? { next: new Date(next).toISOString() } : {}) };
 	}
 
