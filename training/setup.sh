@@ -25,6 +25,8 @@ HOME_DIR="${GBOT_TRAIN_HOME:-$HOME/gbot-train}"
 TORCH_INDEX="${GBOT_TORCH_INDEX:-https://download.pytorch.org/whl/cu126}"
 LLAMA_COMMIT="${GBOT_LLAMA_COMMIT:-e358d59178377be4c58ba567925e05faadbccb57}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
+# uv's installer puts it in ~/.local/bin (older ones in ~/.cargo/bin), which a non-interactive ssh shell often lacks.
+PATH="$PATH:$HOME/.local/bin:$HOME/.cargo/bin"
 
 DRY=0
 args=()
