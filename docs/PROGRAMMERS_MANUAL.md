@@ -3037,9 +3037,12 @@ Format promises (no subject line, no sign-off, no Markdown, phone-length answers
 lines each with `grader()`. Then `gbot eval sweep` runs the suites on the base model, the fine-tuned one and Claude,
 and `--gate` keeps the fine-tuned model from shipping if it falls behind.
 
-Example: [live-agent-evals](../examples/live-agent-evals/src/main.ts) has a suite for each of two live agents: six
-cases for mail-assistant (email replies, chat answers, memory, a reminder, an email it cannot send) and six for
-researcher (confidence, a question nobody can answer, a false premise, a follow-up, answer length).
+Example: [live-agent-evals](../examples/live-agent-evals/src/main.ts) has a suite for each of two live agents: ten
+cases for mail-assistant (email replies, triage, a phishing email, a reply draft, chat answers, memory, a reminder, a
+weekly routine, an email it cannot send) and fifteen for researcher (confidence, a question nobody can answer, a false
+premise, a follow-up, answer length, and GitHub lookups). An agent with an MCP server gets a stand-in for it as a
+suite extension: tools with the names gbot gives the live server's tools (`mcp__github__list_issues` and so on) that
+answer from fixed data, so the cases run offline and grade which tool the model called.
 
 **NeMo Gym.** `gymLines(suite)` (or `gbot eval gym`) writes a line per case with `responses_create_params.input` (the
 case's messages as user messages), `expected_answer` from the case's `expected`, `gbot_suite` and `gbot_case`.

@@ -604,7 +604,10 @@ describe("examples", () => {
 		for (const id of ["email-reply", "remember-dentist", "bank-reminder", "cannot-email-others"]) {
 			expect(out).toContain(`mail-assistant ${id}: 2/2 passed`);
 		}
-		for (const id of ["boiling-point", "unknowable", "false-premise", "email-question"]) {
+		for (const id of ["email-triage", "email-phishing", "email-decline-draft", "weekly-routine"]) {
+			expect(out).toContain(`mail-assistant ${id}: 2/2 passed`);
+		}
+		for (const id of ["boiling-point", "unknowable", "false-premise", "email-question", "github-fixed-yet"]) {
 			expect(out).toContain(`researcher ${id}: 2/2 passed`);
 		}
 	});

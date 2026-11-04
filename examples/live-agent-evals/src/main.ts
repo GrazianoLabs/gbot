@@ -1,4 +1,4 @@
-// Evaluate the two live agents (src/mail-assistant.suite.ts and src/researcher.suite.ts): six cases each, two samples
+// Evaluate the two live agents (src/mail-assistant.suite.ts and src/researcher.suite.ts): ten and fifteen cases, two samples
 // per case, each sample hosted as `gbot serve` hosts it. Live with ANTHROPIC_API_KEY on Claude Haiku 5.5 (GBOT_MODEL
 // picks another); otherwise each suite's scripted model plays its agent.
 import { anthropicModels, runSuite } from "@gbot/server";

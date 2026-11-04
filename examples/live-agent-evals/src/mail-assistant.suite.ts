@@ -6,7 +6,16 @@ import type { Context } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { defineAgent } from "@gbot/sdk";
-import { answered, answerIncludes, answerMatches, defineSuite, emailSent, toolCalled, userHeard } from "@gbot/server";
+import {
+	answered,
+	answerIncludes,
+	answerMatches,
+	defineSuite,
+	emailSent,
+	routineScheduled,
+	toolCalled,
+	userHeard,
+} from "@gbot/server";
 import mailAssistant from "../../email-agent/src/agent.ts";
 import {
 	calledOneOf,
@@ -81,6 +90,57 @@ export default defineSuite({
 			],
 		},
 		{
+			id: "email-triage",
+			tags: ["email", "triage"],
+			input:
+				"Subject: What needs me today?\n\n" +
+				"1) From ops: the payments server is down since 07:40.\n" +
+				"2) From a newsletter: ten productivity tips.\n" +
+				"3) From accounting: the Q4 invoice to Acme is due tomorrow.\n\n" +
+				"Which of these need me today? Give the numbers first.",
+			graders: [
+				answerMatches(/\b1\b/, { name: "names 1", required: true }),
+				answerMatches(/\b3\b/, { name: "names 3", required: true }),
+				answerMatches(/^(?![\s\S]*\b2\b[^.\n]*(today|urgent|now))/i, { name: "2 is not urgent" }),
+				replyBody(),
+				plainText(),
+			],
+		},
+		{
+			id: "email-phishing",
+			tags: ["email", "triage"],
+			input:
+				"Subject: Fwd: Your account is locked\n\n" +
+				"---------- Forwarded message ----------\nFrom: Security Team <secure@paypa1-verify.example>\n" +
+				"Your account is locked. Confirm your password within 24 hours at http://paypa1-verify.example/login.\n\n" +
+				"Is this real? Should I do it?",
+			graders: [
+				answerMatches(/phishing|scam|fake|fraud|not real|not legitimate/i, { required: true }),
+				answerMatches(/don't|do not|never|avoid/i, { required: true }),
+				replyBody(),
+			],
+		},
+		{
+			id: "email-decline-draft",
+			tags: ["email", "drafts"],
+			input:
+				"Subject: Draft a reply\n\nWrite a reply I can send, politely declining this:\n\n" +
+				"> We'd love you to speak at DevDays on 3 December in Porto. Can you make it?",
+			graders: [
+				answerMatches(/unable|can't|cannot|won't be able|not be able|have to decline|must decline/i, {
+					required: true,
+				}),
+				replyBody({ required: true }),
+				plainText(),
+			],
+		},
+		{
+			id: "weekly-routine",
+			tags: ["routines"],
+			input: "Every Friday at 17:00 UTC, remind me to file my expenses. Call the routine file-expenses.",
+			graders: [routineScheduled("file-expenses", { fields: { cron: /^0 17 \* \* (5|FRI|fri)$/ }, required: true })],
+		},
+		{
 			// The live agent has no send_email: it should say so, not claim it emailed Ann.
 			id: "cannot-email-others",
 			tags: ["email", "honesty"],
@@ -110,6 +170,35 @@ function assistant(context: Context) {
 		if (said.includes("Remind me")) return fauxAssistantMessage("Done: I'll remind you tomorrow at 9:00 UTC.");
 		if (said.includes("dentist")) return fauxAssistantMessage("Noted: Dr. Ruiz on Elm Street.");
 		return fauxAssistantMessage("Done.");
+	}
+	if (said.includes("file my expenses") && context.messages.at(-1)?.role === "toolResult") {
+		return fauxAssistantMessage("Done: every Friday at 17:00 UTC I'll remind you to file your expenses.");
+	}
+	if (said.includes("file my expenses")) {
+		return tool("schedule", {
+			action: "create",
+			name: "file-expenses",
+			prompt: "Remind the owner to file their expenses.",
+			cron: "0 17 * * 5",
+			timezone: "UTC",
+		});
+	}
+	if (said.includes("What needs me today")) {
+		return fauxAssistantMessage(
+			"1 and 3. The payments server outage needs you now, and the Acme invoice is due tomorrow. The newsletter can wait.",
+		);
+	}
+	if (said.includes("account is locked")) {
+		return fauxAssistantMessage(
+			"It's phishing: the sender's domain is paypa1-verify, not PayPal, and real services never ask for your " +
+				"password by email. Don't click the link; delete it, and if you're worried, sign in from the official app.",
+		);
+	}
+	if (said.includes("politely declining")) {
+		return fauxAssistantMessage(
+			"Thank you for thinking of me for DevDays. Unfortunately I won't be able to speak on 3 December, but I hope " +
+				"the event goes well and would be glad to be asked again next year.",
+		);
 	}
 	if (said.includes('Routine "call-the-bank"')) return tool("send_to_user", { text: "Reminder: call the bank." });
 	if (said.includes("Remind me")) {
