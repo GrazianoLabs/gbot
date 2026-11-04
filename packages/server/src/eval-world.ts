@@ -181,7 +181,7 @@ export async function openWorld(options: {
 				: { email: { ...settings.email, apiKey: settings.email.apiKey ?? "eval-fake-key" } }),
 			...(settings.telegram === undefined
 				? {}
-				: { telegram: { ...settings.telegram, botToken: settings.telegram.botToken ?? "eval:fake" } }),
+				: { telegram: { ...settings.telegram, botToken: settings.telegram.botToken ?? "0:eval-fake" } }),
 		},
 		options.dir,
 	);
