@@ -2991,6 +2991,37 @@ gbot eval sweep evals/hours.ts evals/sums.ts --replay --since 2026-11-25 \
 Example: [model-sweep](../examples/model-sweep/src/main.ts) sweeps two suites on a base model, its fine-tuned
 version and Claude Haiku 5.5, and gates the fine-tuned model against the base.
 
+**Suites for your own agents.** Before fine-tuning a model on an agent's traffic, give the agent a suite of its own
+that checks what its instructions promise, and run the suite in a `world` with the server settings the agent has live,
+so the cases see the same tools (memory, `schedule`, `send_to_user`) its traffic does. Import the agent module the
+config imports and set the model the config runs it on:
+
+```typescript
+import mailAssistant from "../../email-agent/src/agent.ts";
+
+export default defineSuite({
+	name: "mail-assistant",
+	agent: defineAgent({ ...mailAssistant, model: { provider: "anthropic", modelId: "claude-haiku-5-5" } }),
+	world: { start: "2026-11-02T08:00:00Z", config: { email: { from: "bot@agent.example.com", owners: [OWNER] } } },
+	cases: [
+		{ id: "chat-brief", input: "What's 15% of 80?", graders: [answerIncludes("12"), shortAnswer(200)] },
+		{
+			id: "bank-reminder",
+			steps: ["Remind me tomorrow at 9:00 UTC to call the bank.", { wait: "2d" }],
+			graders: [toolCalled("schedule", { args: { action: "create" } }), userHeard(/bank/i, { min: 1, max: 1 })],
+		},
+	],
+});
+```
+
+Format promises (no subject line, no sign-off, no Markdown, phone-length answers, saying how sure it is) are a few
+lines each with `grader()`. Then `gbot eval sweep` runs the suites on the base model, the fine-tuned one and Claude,
+and `--gate` keeps the fine-tuned model from shipping if it falls behind.
+
+Example: [live-agent-evals](../examples/live-agent-evals/src/main.ts) has a suite for each of two live agents: six
+cases for mail-assistant (email replies, chat answers, memory, a reminder, an email it cannot send) and six for
+researcher (confidence, a question nobody can answer, a false premise, a follow-up, answer length).
+
 **NeMo Gym.** `gymLines(suite)` (or `gbot eval gym`) writes a line per case with `responses_create_params.input` (the
 case's messages as user messages), `expected_answer` from the case's `expected`, `gbot_suite` and `gbot_case`.
 `casesFromGym({ path })` reads Gym input JSONL back into cases: the user messages become the inputs, developer and
