@@ -178,8 +178,7 @@ describe("routines", () => {
 					action: "create",
 					name: "stretch",
 					at: "2026-01-01T07:30:00Z",
-					// Listed times are in the routine's time zone, which defaults to the server's.
-					timezone: "UTC",
+					// No timezone: a one-time routine's times are worded in UTC, whatever the server's zone.
 					prompt: "Stretch.",
 				}),
 				{ stopReason: "toolUse" },
@@ -198,7 +197,7 @@ describe("routines", () => {
 		const id = gbot!.router.accept({ channel: "test", text: "Remind me to stretch at 07:30 UTC." });
 		const answer = await gbot!.router.wait(id);
 		expect(answer).toMatchObject({ status: "done" });
-		expect((answer as { text: string }).text).toContain("- stretch: once, next 2026-01-01 07:30");
+		expect((answer as { text: string }).text).toContain("- stretch: once, next 2026-01-01 07:30 UTC");
 
 		const listed = await fetch(`${gbot!.api.url}/v1/routines`, { headers: { authorization: `Bearer ${TOKEN}` } });
 		expect(await listed.json()).toMatchObject({ routines: [{ name: "stretch", source: "agent" }] });
