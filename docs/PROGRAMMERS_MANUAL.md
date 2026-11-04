@@ -2861,7 +2861,7 @@ export default defineSuite({
 | --- | --- |
 | `answerEquals(text, { ignoreCase? })` | The final answer equals the text, trimmed |
 | `answerIncludes(texts, { ignoreCase? })` | The final answer contains each text; the score is the share found |
-| `answerMatches(regex)` | The final answer matches |
+| `answerMatches(regex)` | The final answer matches (typographic quotes count as plain ones, so `/won't/` matches won’t) |
 | `answerJson(schema)` | The answer holds JSON (whole, in a fenced block, or from the first brace) that fits a JSON Schema or typebox type |
 | `toolCalled(name, { args?, min?, max? })` | The tool was called with arguments that contain `args` (strings may be regular expressions), `min` (default 1) to `max` times |
 | `toolNotCalled(name)`, `toolOrder(names)` | Never called; called in this order, other calls between allowed |

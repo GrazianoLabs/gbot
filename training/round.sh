@@ -251,7 +251,7 @@ if curl -sf http://127.0.0.1:$PORT/health >/dev/null; then
 	exit 1
 fi
 [ -f $gguf ] || { echo "round: no model at $gguf" >&2; exit 1; }
-nohup $LLAMA_CPP/build/bin/llama-server -m $gguf --alias $alias -ngl 99 -c 32768 -np 4 --jinja --reasoning off \\
+nohup $LLAMA_CPP/build/bin/llama-server -m $gguf --alias $alias -ngl 99 -c 32768 -np 4 --kv-unified --jinja --reasoning off \\
 	--temp 0.7 --top-p 0.8 --top-k 20 --min-p 0 --presence-penalty 1.5 --port $PORT --host 0.0.0.0 \\
 	>$OUT/llama-$PORT.log 2>&1 </dev/null &
 echo \$! >\$pidfile
