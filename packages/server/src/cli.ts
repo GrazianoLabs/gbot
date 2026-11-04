@@ -3,7 +3,7 @@
 //   node packages/server/src/cli.ts serve [--config <file>] [--data <dir>] [--faux]
 //   node packages/server/src/cli.ts chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]
 //   node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]
-//   node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] | --dpo] [--unrated clean|judge] [--judge-model <ref>] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--out <file>]
+//   node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] | --dpo | --rlvr [--min-reward <r>]] [--unrated clean|judge] [--judge-model <ref>] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--out <file>]
 //   node packages/server/src/cli.ts eval run <suite-module> [--k <n>] [--model <id>] [--concurrency <n>] [--only <ids>] [--out <dir>] [--keep] [--faux]
 //   node packages/server/src/cli.ts eval report <run-dir>
 //   node packages/server/src/cli.ts eval compare <baseline> <run> [--max-drop <share>]
@@ -87,6 +87,7 @@ import {
 	exportAgentRollouts,
 	preferencePairs,
 	type Rollout,
+	rlvrTasks,
 	rolloutLines,
 	sftExamples,
 	trainingRollouts,
@@ -105,7 +106,7 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
        gbot chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]
        gbot view [--listen <host:port>] [--vnc <host:port>] [--control]
        gbot export [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>]
-                   [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] | --dpo] [--unrated clean|judge] [--judge-model <ref>] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--out <file>]
+                   [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] | --dpo | --rlvr [--min-reward <r>]] [--unrated clean|judge] [--judge-model <ref>] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--out <file>]
        gbot eval run <suite-module> [--k <n>] [--model <id>] [--variants <names>] [--concurrency <n>] [--only <ids>]
                      [--out <dir>] [--keep] [--faux] [--baseline <file>] [--save-baseline <file>] [--max-drop <share>]
        gbot eval report <run-dir>
@@ -144,10 +145,12 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
   --sft                write the turns rewarded at least --min-reward (default 0.8) as chat-format SFT JSONL
   --dpo                write preference pairs (a turn rewarded >= 0.8 against one <= 0.5 for the same request) as
                        DPO JSONL
-  --include-model <ids>  with --sft or --dpo: also keep turns these Claude models wrote (left out by default, since
+  --rlvr               write RLVR tasks: each step of a verified turn (rewarded at least --min-reward, default 1) as
+                       a prompt and the tool call or answer a completion is checked against (training/python/rlvr.py)
+  --include-model <ids>  with --sft, --dpo or --rlvr: also keep turns these Claude models wrote (left out by default, since
                        Anthropic's terms limit training other models on Claude's outputs); comma-separated IDs or
                        patterns such as claude-*
-  --unrated <how>      with --sft or --dpo, for turns no one rated: clean (--sft only) keeps those that ended with an
+  --unrated <how>      with --sft, --dpo or --rlvr, for turns no one rated: clean (--sft only) keeps those that ended with an
                        answer and no errors; judge scores them with an LLM judge first (the config's feedback.judge
                        rubric, else the default one)
   --judge-model <ref>  the judge for --unrated judge (default: the config's feedback.judge.model, else
@@ -454,16 +457,19 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 }
 
 async function exportCommand(values: Values): Promise<number> {
-	const minReward = values["min-reward"] === undefined ? 0.8 : Number(values["min-reward"]);
+	const minReward = values["min-reward"] === undefined ? (values.rlvr ? 1 : 0.8) : Number(values["min-reward"]);
 	if (!(minReward >= 0 && minReward <= 1)) throw new Error("--min-reward must be from 0 to 1");
-	if (values["min-reward"] !== undefined && !values.sft) throw new Error("--min-reward goes with --sft");
-	if (values.sft && values.dpo) throw new Error("give --sft or --dpo, not both");
-	const training = values.sft || values.dpo;
-	if (values["include-model"] !== undefined && !training) throw new Error("--include-model goes with --sft or --dpo");
+	if (values["min-reward"] !== undefined && !values.sft && !values.rlvr)
+		throw new Error("--min-reward goes with --sft or --rlvr");
+	if ([values.sft, values.dpo, values.rlvr].filter(Boolean).length > 1)
+		throw new Error("give one of --sft, --dpo and --rlvr");
+	const training = values.sft || values.dpo || values.rlvr;
+	if (values["include-model"] !== undefined && !training)
+		throw new Error("--include-model goes with --sft, --dpo or --rlvr");
 	const unrated = values.unrated;
 	if (unrated !== undefined && unrated !== "clean" && unrated !== "judge")
 		throw new Error(`--unrated is clean or judge, not ${unrated}`);
-	if (unrated !== undefined && !training) throw new Error("--unrated goes with --sft or --dpo");
+	if (unrated !== undefined && !training) throw new Error("--unrated goes with --sft, --dpo or --rlvr");
 	if (unrated === "clean" && !values.sft) throw new Error("--unrated clean goes with --sft");
 	if (values["judge-model"] !== undefined && unrated !== "judge")
 		throw new Error("--judge-model goes with --unrated judge");
@@ -500,7 +506,13 @@ async function exportCommand(values: Values): Promise<number> {
 	const examples = values.sft
 		? sftExamples(kept, { minReward, unrated: unrated === "clean" ? "clean" : "skip", maxTokens })
 		: [];
-	const text = values.sft ? lines(examples) : values.dpo ? lines(preferencePairs(kept)) : rolloutLines(rollouts);
+	const text = values.sft
+		? lines(examples)
+		: values.dpo
+			? lines(preferencePairs(kept))
+			: values.rlvr
+				? lines(rlvrTasks(kept, { minReward }))
+				: rolloutLines(rollouts);
 	const count = text === "" ? 0 : text.trimEnd().split("\n").length;
 	if (values.out !== undefined) await writeFile(values.out, text, { mode: 0o600 });
 	else process.stdout.write(text);
@@ -519,7 +531,9 @@ async function exportCommand(values: Values): Promise<number> {
 		? `${count} SFT examples (of ${rollouts.length} turns, reward >= ${minReward}${clean}${claude}${judgedNote}${detail})`
 		: values.dpo
 			? `${count} preference pairs (of ${rollouts.length} turns${claude}${judgedNote})`
-			: `${count} rollouts`;
+			: values.rlvr
+				? `${count} RLVR tasks (steps of verified turns, reward >= ${minReward}, of ${rollouts.length} turns${claude}${judgedNote})`
+				: `${count} rollouts`;
 	console.error(
 		`gbot: ${what} of ${name} from ${source}${skipped > 0 ? `, ${skipped} turns without a request left out` : ""}` +
 			(values.out === undefined ? "" : `, written to ${values.out}`),
@@ -737,6 +751,7 @@ function parseCli(argv: string[]) {
 			"max-drop": { type: "string" },
 			sft: { type: "boolean", default: false },
 			dpo: { type: "boolean", default: false },
+			rlvr: { type: "boolean", default: false },
 			"include-model": { type: "string" },
 			user: { type: "string" },
 			"exclude-user": { type: "string" },

@@ -6,10 +6,14 @@
 #
 #   training/round.sh [--dry-run] setup --yes                     copy the trainer and run training/setup.sh all there
 #   training/round.sh [--dry-run] status
-#   training/round.sh [--dry-run] push <sft.jsonl> <run>          copy a `gbot export --sft` file to <data>/<run>/sft_chat/
+#   training/round.sh [--dry-run] push <file.jsonl> <run>         copy a `gbot export --sft` file to <data>/<run>/sft_chat/,
+#                                                                 or a `gbot export --rlvr` file to <data>/<run>/rlvr/
 #   training/round.sh [--dry-run] prep <run> [--check-template]   render it to prompt/completion rows (CPU only)
 #   training/round.sh [--dry-run] train <name> <run>... --yes     LoRA fine-tune (GPU, about an hour per 400 examples)
 #   training/round.sh [--dry-run] pick <name> <run>... --yes      dev loss of each checkpoint, merge the best (GPU, CPU)
+#   training/round.sh [--dry-run] grpo <name> <run> [<from>] --yes  RL with verifiable rewards on <run>'s RLVR tasks,
+#                                                                 from the base or from round <from>'s merged model (GPU)
+#   training/round.sh [--dry-run] merge <name> [<from>] --yes     merge a grpo round's adapter into <name>/merged
 #   training/round.sh [--dry-run] convert <name>|baseline         merged weights (or the profile's base) to a Q8_0 GGUF
 #   training/round.sh [--dry-run] serve <name>|baseline --yes     serve it on the port as local/<alias> (GPU)
 #   training/round.sh [--dry-run] serve-variant <variant> --yes    for gbot eval sweep --before-variant: serve
@@ -43,6 +47,13 @@ SRC="$TRAIN_HOME/src"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 LOCAL=0
 [ "$HOST" = local ] && LOCAL=1
+# How messages name the GPU machine and how to follow a log there.
+WHERE="$HOST"
+TAIL="ssh $HOST tail -f"
+if [ "$LOCAL" = 1 ]; then
+	WHERE="this machine"
+	TAIL="tail -f"
+fi
 if [ "$LOCAL" = 1 ]; then
 	SCRIPTS="${GBOT_TRAIN_SCRIPTS:-$HERE/python}"
 else
@@ -74,7 +85,7 @@ done
 set -- "${args[@]+"${args[@]}"}"
 
 usage() {
-	sed -n '7,21p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '7,25p' "$0" | sed 's/^# \{0,1\}//'
 	exit 2
 }
 
@@ -84,7 +95,7 @@ die() {
 }
 
 need_yes() {
-	[ "$YES" = 1 ] || [ "$DRY" = 1 ] || die "$1 loads the GPU on $HOST; run it again with --yes once that is OK"
+	[ "$YES" = 1 ] || [ "$DRY" = 1 ] || die "$1 loads the GPU on $WHERE; run it again with --yes once that is OK"
 }
 
 name_ok() {
@@ -186,20 +197,27 @@ push)
 	run="$2"
 	name_ok "$run"
 	[ -f "$file" ] || die "no file $file"
-	head -c 1 "$file" | grep -q '{' || die "$file is not JSONL (write it with gbot export --sft)"
+	head -c 1 "$file" | grep -q '{' || die "$file is not JSONL (write it with gbot export --sft or --rlvr)"
 	lines=$(wc -l <"$file" | tr -d ' ')
+	# RLVR tasks carry a reference; SFT examples do not.
+	kind=sft_chat
+	what=examples
+	if head -n 1 "$file" | grep -q '"reference":'; then
+		kind=rlvr
+		what=tasks
+	fi
 	if [ "$DRY" = 1 ]; then
-		echo "--- copy $file ($lines examples) to $HOST:$DATA/$run/sft_chat/shard-0.jsonl"
+		echo "--- copy $file ($lines $what) to $HOST:$DATA/$run/$kind/shard-0.jsonl"
 	else
 		if [ "$LOCAL" = 1 ]; then
-			dest="${DATA/#\~/$HOME}/$run/sft_chat"
+			dest="${DATA/#\~/$HOME}/$run/$kind"
 			mkdir -p "$dest"
 			cp "$file" "$dest/shard-0.jsonl"
 		else
-			ssh -o BatchMode=yes "$HOST" "mkdir -p $DATA/$run/sft_chat"
-			scp -q -o BatchMode=yes "$file" "$HOST:$DATA/$run/sft_chat/shard-0.jsonl"
+			ssh -o BatchMode=yes "$HOST" "mkdir -p $DATA/$run/$kind"
+			scp -q -o BatchMode=yes "$file" "$HOST:$DATA/$run/$kind/shard-0.jsonl"
 		fi
-		echo "round: $lines examples copied to $DATA/$run/sft_chat/shard-0.jsonl"
+		echo "round: $lines $what copied to $DATA/$run/$kind/shard-0.jsonl"
 	fi
 	;;
 prep)
@@ -238,7 +256,7 @@ mkdir -p $OUT
 # one still holds the GPU, and runs out of memory on 16 GB.
 nohup python $SCRIPTS/train.py train --profile $PROFILE --run$runs --out $OUT/$name --epochs 1 --lr 2e-4 --grad-accum 8 --lora-r 32 \\
 	--lora-alpha 64 >$OUT/$name.log 2>&1 </dev/null &
-echo "round: training $name in the background on $HOST (pid \$!); follow it with: ssh $HOST tail -f $OUT/$name.log"
+echo "round: training $name in the background on $WHERE (pid \$!); follow it with: $TAIL $OUT/$name.log"
 echo "round: when it has finished, run: training/round.sh pick $name$runnames --yes"
 EOF
 	;;
@@ -259,7 +277,55 @@ pick)
 [ -d $OUT/$name/adapter ] || { echo "round: $OUT/$name/adapter is missing; has training finished?" >&2; exit 1; }
 source $VENV/bin/activate
 nohup python $SCRIPTS/train.py pick $OUT/$name --profile $PROFILE --merge --run$runs >$OUT/$name-pick.log 2>&1 </dev/null &
-echo "round: scoring $name's checkpoints and merging the best in the background on $HOST (pid \$!); follow it with: ssh $HOST tail -f $OUT/$name-pick.log"
+echo "round: scoring $name's checkpoints and merging the best in the background on $WHERE (pid \$!); follow it with: $TAIL $OUT/$name-pick.log"
+EOF
+	;;
+grpo)
+	[ $# -ge 2 ] && [ $# -le 3 ] || usage
+	name="$1"
+	run="$2"
+	from="${3:-}"
+	name_ok "$name"
+	name_ok "$run"
+	base=""
+	check_from=""
+	if [ -n "$from" ]; then
+		name_ok "$from"
+		base="--base $OUT/$from/merged"
+		check_from="[ -d $OUT/$from/merged ] || { echo \"round: $OUT/$from/merged is missing; run pick for $from first\" >&2; exit 1; }"
+	fi
+	need_yes "grpo"
+	preflight
+	sync_trainer
+	remote <<EOF
+source $VENV/bin/activate
+mkdir -p $OUT
+[ -e $OUT/$name ] && { echo "round: $OUT/$name exists; pick another name" >&2; exit 1; }
+$check_from
+python $SCRIPTS/train.py grpo --profile $PROFILE $base --tasks $DATA/$run/rlvr --out $OUT/$name --plan >/dev/null
+nohup python $SCRIPTS/train.py grpo --profile $PROFILE $base --tasks $DATA/$run/rlvr --out $OUT/$name \\
+	--group 4 --max-completion 512 --max-tokens 12288 >$OUT/$name.log 2>&1 </dev/null &
+echo "round: GRPO $name in the background on $WHERE (pid \$!); follow it with: $TAIL $OUT/$name.log"
+echo "round: when it has finished, run: training/round.sh merge $name${from:+ $from} --yes"
+EOF
+	;;
+merge)
+	[ $# -ge 1 ] && [ $# -le 2 ] || usage
+	name="$1"
+	from="${2:-}"
+	name_ok "$name"
+	base=""
+	if [ -n "$from" ]; then
+		name_ok "$from"
+		base="--base $OUT/$from/merged"
+	fi
+	need_yes "merge"
+	sync_trainer
+	remote <<EOF
+[ -d $OUT/$name/adapter ] || { echo "round: $OUT/$name/adapter is missing; has training finished?" >&2; exit 1; }
+source $VENV/bin/activate
+nohup python $SCRIPTS/train.py merge $OUT/$name/adapter --out $OUT/$name --profile $PROFILE $base >$OUT/$name-merge.log 2>&1 </dev/null &
+echo "round: merging $name in the background on $WHERE (pid \$!); follow it with: $TAIL $OUT/$name-merge.log"
 EOF
 	;;
 convert)

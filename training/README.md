@@ -23,6 +23,8 @@ converter's flags and llama-server's alias and sampling. There are two:
   the same records differently, so `prep.py` writes a profile's rows to a folder of its own (`<run>/train` for
   `qwen3.5`, `<run>/train-<profile>` for the others), and `train.py` reads that folder. Checkpoints are saved about
   eight times per run (`--save-steps 0`, the default), so `pick` has something to choose from in a short run too.
+- `train.py grpo` is the RL step: GRPO with TRL on `gbot export --rlvr` tasks, rewarded by `rlvr.py`'s verifier (see
+  "An RL round" below).
 - llama.cpp's `convert_hf_to_gguf.py` converts the merged model (with the profile's flags), and `llama-server` serves it.
 
 `setup.sh`, run on the GPU machine, makes what they need under `~/gbot-train`: a training venv (torch for CUDA 12.6,
@@ -41,7 +43,8 @@ runs each step there with this checkout's trainer. From another machine it reach
 (`GBOT_TRAIN_HOST`, default `marco@192.168.1.50`) and copies `training/setup.sh` and `training/python` to
 `~/gbot-train/src` there before each step that uses them. Either way it prints every command it runs. A machine set
 up by hand can keep its own venvs and llama.cpp: set `GBOT_TRAIN_VENV`, `GBOT_CONVERT_VENV` and `GBOT_LLAMA_CPP`
-(genai has a converter venv in `~/sft/.convert` and llama.cpp in `~/Development/voice-agent/llama.cpp`). The
+(genai has a converter venv in `~/sft/.convert` and llama.cpp in `~/Development/voice-agent/llama.cpp`, and
+`GBOT_BASE_GGUF` names the baseline GGUF where it is not the profile's default). The
 `GBOT_TRAIN_*` variables are listed at the top of `round.sh`.
 
 The sweeps (`gbot eval sweep`) need Node 22 and pnpm where they run. genai's system Node is older, so it has Node 22
@@ -92,6 +95,39 @@ training/round.sh clean r1 --yes                # frees the merged weights and c
 - `prep gbot-r1 --check-template` also compares a sample of the rendered prompts with what the model on the port
   renders (with `LLAMA_API_KEY` from the GPU machine's environment, if the server wants a key).
 
+## An RL round
+
+After an SFT round, reinforcement learning with verifiable rewards (RLVR) trains the model on its own attempts: each
+task is a step of a turn that passed its eval's checks, the model samples a group of completions (`--group`, 4), the
+verifier scores each against what the verified turn did, and GRPO moves the model toward the completions that beat
+their group. The tasks come from evals run at several samples per case, best on the SFT round's own model, so the
+groups hold its successes and failures:
+
+```bash
+gbot eval run evals/mail.ts --model local/qwen3.5-9b-r1 --k 8
+gbot export --from .eval/<run>/rollouts.jsonl --rlvr --out rlvr.jsonl     # add --include-model for Claude's samples
+
+training/round.sh push rlvr.jsonl mail-rl       # a file of tasks goes to <data>/mail-rl/rlvr/shard-0.jsonl
+training/round.sh grpo g1 mail-rl r1 --yes      # GRPO from r1's merged model, in the background (GPU)
+training/round.sh merge g1 r1 --yes             # the adapter onto r1's merged model, into <out>/g1/merged
+training/round.sh convert g1
+training/round.sh serve g1 --yes                # local/qwen3.5-9b-g1
+```
+
+- Leave out the third argument of `grpo` and `merge` to start from the profile's base model instead.
+- `rlvr.py` scores a tool-call step 0.5 for the right tool plus up to 0.5 for its arguments (equal 1, present but
+  different 0.25, missing 0, per argument), scaled down for extra calls; a text step 1 for a text answer with no tool
+  call. `python training/python/rlvr.py score tasks.jsonl completions.jsonl` scores completions you saved, to see what
+  the reward makes of them before spending GPU hours.
+- `train.py grpo --plan` prints the task counts and the GRPO settings without loading a model. The defaults: 4
+  completions per prompt, 512 tokens each, 8 prompts per optimiser step, learning rate 5e-6, no KL penalty
+  (`--beta 0`, so no reference model is kept in memory), a checkpoint about every eighth of the run.
+- Sampling runs through transformers' `generate` on the training GPU, much slower than llama-server: a few hundred
+  tasks take hours on a 16 GB card. Fewer tasks with `gbot export --rlvr` on fewer cases, or `--max-steps`, keep a
+  first run short. The GRPO path is checked by its unit tests and `--plan`; it has not yet run a full round on a GPU.
+- The policy step is LoRA, as in SFT (QLoRA on Qwen3.5, 16-bit LoRA on Nemotron). The reward per step is in
+  `<out>/<name>/grpo-summary.json` (`log_history`) and in `<out>/<name>.log`.
+
 ## By hand on the GPU machine
 
 What `round.sh` runs, typed on the GPU machine from a gbot checkout, with the venvs `setup.sh` made:
@@ -122,15 +158,26 @@ converted with `round.sh convert baseline`. What the first Nemotron round needed
 
 - **mamba-ssm**, for the fused Mamba-2 kernels (without it the Mamba layers train on slow PyTorch code). Releases up
   to 2.3.2.post1 compile with `-std=c++17`, and torch 2.14's headers need C++20, so build it from the sdist with
-  that flag changed, for your GPU's architecture only (about 10 minutes for sm_89 with nvcc 12.2):
+  that flag changed. Its `setup.py` also adds `-gencode` flags for sm_75, 80, 87 and 90 whatever
+  `TORCH_CUDA_ARCH_LIST` says, so replace them with your GPU's own (`compute_89`/`sm_89` for an RTX 40-series):
+  about 10 minutes with nvcc 12.2 instead of half an hour. uv's venvs have no pip, so the sdist comes from PyPI's
+  JSON API:
 
   ```bash
-  cd ~/gbot-train/src && ~/gbot-train/.venv/bin/pip download --no-deps --no-binary :all: mamba-ssm==2.3.2.post1
-  tar xzf mamba_ssm-2.3.2.post1.tar.gz && cd mamba_ssm-2.3.2.post1
-  sed -i 's/-std=c++17/-std=c++20/g' setup.py
-  CUDA_HOME=/usr/local/cuda-12.2 PATH=/usr/local/cuda-12.2/bin:$PATH MAMBA_FORCE_BUILD=TRUE TORCH_CUDA_ARCH_LIST=8.9 \
+  mkdir -p ~/gbot-train/src && cd ~/gbot-train/src
+  curl -sL "$(curl -s https://pypi.org/pypi/mamba-ssm/2.3.2.post1/json | jq -r '.urls[] | select(.packagetype=="sdist").url')" | tar xz
+  cd mamba_ssm-2.3.2.post1
+  python3 - <<'EOF'
+  s = open("setup.py").read().replace('"-std=c++17"', '"-std=c++20"')
+  a = "    # HACK: The compiler flag -D_GLIBCXX_USE_CXX11_ABI"
+  s = s.replace(a, '    if not HIP_BUILD:\n        cc_flag = ["-gencode", "arch=compute_89,code=sm_89"]\n\n' + a)
+  open("setup.py", "w").write(s)
+  EOF
+  CUDA_HOME=/usr/local/cuda-12.2 PATH=/usr/local/cuda-12.2/bin:$PATH MAMBA_FORCE_BUILD=TRUE MAX_JOBS=16 \
     uv pip install --python ~/gbot-train/.venv/bin/python --no-build-isolation .
   ```
+
+  It also installs tilelang, nvidia-cutlass-dsl and quack-kernels, and leaves torch as it is.
 - **16-bit LoRA.** Unsloth does not load the BF16 checkpoint in 4 bits, so it trains as LoRA on the 16-bit weights:
   about 12.4 GB on a 16 GB GPU and 33 s per step at round 1's sizes.
 - **The merged model as the converter wants it.** transformers 5 saves a `config.json` the converter misreads (every

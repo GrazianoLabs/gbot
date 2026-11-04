@@ -851,7 +851,8 @@ Each line has the fields NeMo Gym reads, in OpenAI Responses API shape, plus gbo
 - `reward` comes from the owner's feedback and the online judge (see
   [Feedback and online evaluation](#feedback-and-online-evaluation)), else it is `null`; the rollouts an eval run
   writes carry the sample's reward (see [Evaluating agents](#evaluating-agents)).
-- `--sft --min-reward 0.8` writes the well-rated turns as SFT JSONL instead, and `--dpo` writes preference pairs
+- `--sft --min-reward 0.8` writes the well-rated turns as SFT JSONL instead, `--dpo` writes preference pairs, and
+  `--rlvr` writes RL tasks from verified turns
   (see [Training an open-weights model](#training-an-open-weights-model)).
 - `--from <file>` reads rollouts from a JSONL file, such as an eval run's `rollouts.jsonl`, instead of an agent.
 - `gbot.requests` gives each model request's model, finish reason, tokens and `cost_usd` (at the model's catalog price).
@@ -1840,13 +1841,15 @@ take their own `model` (any provider the run's models have) and default to Claud
 
 ### Training an open-weights model
 
-gbot writes what trainers read, and ships a trainer for open-weights models (see "A fine-tuning round" below). Rollouts with rewards come from evals (k samples per
-case) and from the owner's feedback; two exports turn them into training data:
+gbot writes what trainers read, and ships a trainer for open-weights models (see "A fine-tuning round" and
+"Reinforcement learning with verifiable rewards" below). Rollouts with rewards come from evals (k samples per case)
+and from the owner's feedback; three exports turn them into training data:
 
 ```bash
 gbot eval run src/suite.ts --model local/qwen3.5-9b --k 8          # samples of your own model (`providers` from gbot.config.ts)
 gbot export --from .eval/<run>/rollouts.jsonl --sft --out sft.jsonl  # turns rewarded >= 0.8, as chat messages
 gbot export --from .eval/<run>/rollouts.jsonl --dpo --out dpo.jsonl  # a good and a bad answer to the same request
+gbot export --from .eval/<run>/rollouts.jsonl --rlvr --out rlvr.jsonl # each step of a verified turn, for GRPO
 gbot export --since 2026-11-01 --sft --out live.jsonl               # the agent's own rated turns
 ```
 
@@ -1855,7 +1858,9 @@ gbot export --since 2026-11-01 --sft --out live.jsonl               # the agent'
 - **DPO** lines hold `prompt`, `chosen` and `rejected` in TRL's conversational preference format, plus `tools`.
   Turns pair up when they answer the same request: the same agent and the same user messages, such as the samples of
   one eval case. Each group gives its best turn (reward at least 0.8) against its worst (at most 0.5).
-- **Claude's turns are left out** of both, by default. Anthropic's terms limit using Claude's outputs to train
+- **RLVR** lines hold a task: `messages` (the conversation up to one step of a verified turn), `tools`, and the
+  `reference` a new completion is checked against. See "Reinforcement learning with verifiable rewards" below.
+- **Claude's turns are left out** of all three, by default. Anthropic's terms limit using Claude's outputs to train
   competing models, and every rollout names the models that wrote it. `--include-model claude-haiku-5-5` keeps turns
   by that model, and a pattern such as `--include-model 'claude-*'` keeps every Claude model's, at your own judgment
   of the terms. Turns by other providers' models (GPT, Grok) are kept; their terms can have similar limits, so check
@@ -1933,9 +1938,48 @@ the GPU need `--yes`, `train` and `pick` refuse while the GPU is busy or the dis
 each step would run. [training/README.md](../training/README.md) walks through a round, lists the `GBOT_TRAIN_*`
 settings and what a new model family needed.
 
+**Reinforcement learning with verifiable rewards.** SFT copies the turns that scored well; RL lets the model try,
+and moves it toward its own attempts that scored better than the others. With verifiable rewards (RLVR) the score is
+a program, not a judge: cheap, the same every time, and hard for the model to game. gbot's evals already grade
+samples with programs (`toolCalled`, `answerIncludes`, `command` and the rest), and an eval run at k samples is a
+group of attempts at the same request, which is what GRPO (group relative policy optimisation) learns from.
+
+```bash
+gbot eval run src/suite.ts --model local/qwen3.5-9b-r1 --k 8     # samples of the SFT round's model
+gbot export --from .eval/<run>/rollouts.jsonl --rlvr --out rlvr.jsonl
+training/round.sh push rlvr.jsonl forecast                      # to <data>/forecast/rlvr/
+training/round.sh grpo g1 forecast r1 --yes                     # GRPO from r1's merged model (GPU)
+training/round.sh merge g1 r1 --yes
+training/round.sh convert g1
+training/round.sh serve g1 --yes                                # local/qwen3.5-9b-g1, then gbot eval sweep
+```
+
+- `rewardGroups(rollouts)` groups the rated turns that answer the same request (the k samples of a case, as
+  `preferencePairs()` pairs them) and gives each turn GRPO's advantage: its reward less the group's mean, over the
+  group's spread. A group where every sample scored the same has no advantage to learn from.
+- `rlvrTasks(rollouts, { minReward, maxPassRate })` (and `gbot export --rlvr [--min-reward <r>]`) takes each request
+  with a verified turn, reward at least `minReward` (default 1: every check passed), and makes one task per step of
+  that turn: the conversation so far, and what the turn did there, its tool calls with parsed arguments or its text
+  answer. `metadata.pass_rate` is the share of the group's samples that passed; `maxPassRate` (such as 0.75) leaves
+  out the requests the model always solves and spends the RL steps on the ones it sometimes fails.
+- The verifier is [training/python/rlvr.py](../training/python/rlvr.py). A tool-call step scores 0.5 for the right
+  tool and up to 0.5 more for its arguments (strings compared without case or extra spaces, numbers by value, a
+  present but different argument a quarter); extra calls scale it down, and no call scores 0. A text step scores 1
+  for a text answer with no tool call: the eval's graders already judged that answer, and the policy should not be
+  pushed toward one phrasing. `python rlvr.py score tasks.jsonl completions.jsonl` scores saved completions.
+- `train.py grpo` renders each task with the profile's served template, samples `--group` completions (default 4,
+  up to `--max-completion` 512 tokens), rewards them with the verifier and updates a LoRA adapter with TRL's
+  `GRPOTrainer` (learning rate 5e-6, no KL penalty by default: `--beta`). `--base` starts from an SFT round's merged
+  model, which is how round.sh's `grpo <name> <run> <from>` runs it; `--plan` prints the settings without a GPU. Each
+  step samples completions on the GPU with transformers, which is slow next to an inference server; expect a GRPO
+  round on a 16 GB GPU to take hours for a few hundred tasks.
+- Step-level tasks check one step at a time against a reference, not the whole turn against the world. For online RL
+  with the real tools and graders in the loop, NeMo Gym drives gbot through the
+  [NeMo Gym endpoint](#nemo-gym-endpoint).
+
 In code, `trainingRollouts(rollouts, { includeModels })`, `sftExamples(kept, { minReward, unrated, maxTokens })` (or
 `sftExamples(kept, 0.8)`), `judgeUnrated(rollouts, rubric, models)`, `trainingStats(examples)`, `replaySuite(rollouts, { agent })` and
-`preferencePairs(kept)` do the same. Serve the
+`preferencePairs(kept)`, `rewardGroups(kept)` and `rlvrTasks(kept, { minReward })` do the same. Serve the
 trained model behind an OpenAI-compatible server, add it under `providers`, and compare it with the model it learned
 from using `gbot eval sweep --gate` or `gbot eval compare` (see [Evaluating agents](#evaluating-agents)). For online RL, NeMo Gym drives
 gbot through the [NeMo Gym endpoint](#nemo-gym-endpoint).
@@ -1947,8 +1991,12 @@ one rated, one corrected and two unrated, kept with `includeModels: ["claude-*"]
 after a judge's scores.
 [traffic-replay](../examples/traffic-replay/src/main.ts) replays three live requests to two teacher models, two
 samples each, judges every answer, and turns the good ones into SFT examples.
-[training-round](../examples/training-round/src/main.ts) makes SFT examples from an eval's samples, shows their
-`session_id`s, and prints what each step of `training/round.sh` would run on the GPU machine.
+[training-round](../examples/training-round/src/main.ts) is an SFT round: it makes SFT examples from an eval's
+samples, shows their `session_id`s, and prints what each step of `training/round.sh` would run on the GPU machine,
+for Qwen3.5, for Nemotron (`GBOT_TRAIN_PROFILE`), and on the GPU machine itself (`GBOT_TRAIN_HOST=local`).
+[rlvr-round](../examples/rlvr-round/src/main.ts) is an RLVR round: four samples of a weather lookup, scored by
+`toolCalled` and `answerIncludes`, become rewards and GRPO advantages, the verified sample becomes two RLVR tasks,
+the verifier scores four completions of the first, and round.sh prints the grpo, merge and convert steps.
 
 The [providers-agent](../examples/providers-agent/src/main.ts) example runs one agent on a stand-in OpenAI-compatible
 server offline, and also on Claude, GPT and Grok when their keys are set.
@@ -3223,7 +3271,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `RoutineTask`, `routineInput`, `nextRun`, `missedRuns`, `chooseRuns` | | The task and its scheduling rules, exported for tests |
 | CLI | `node packages/server/src/cli.ts serve [--config <file>] [--data <dir>] [--faux]` | Section 6 |
 | CLI | `node packages/server/src/cli.ts chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]` | Section 6; `pnpm gbot` from the repo root |
-| CLI | `node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--data <dir>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] \| --dpo] [--unrated clean\|judge] [--judge-model <ref>] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--out <file>]` | [Exporting rollouts](#exporting-rollouts), [Training an open-weights model](#training-an-open-weights-model) |
+| CLI | `node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--data <dir>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] \| --dpo \| --rlvr [--min-reward <r>]] [--unrated clean\|judge] [--judge-model <ref>] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--out <file>]` | [Exporting rollouts](#exporting-rollouts), [Training an open-weights model](#training-an-open-weights-model) |
 | CLI | `node packages/server/src/cli.ts eval run <suite-module> [--k <n>] [--model <provider/id>] [--variants <names>] [--baseline <file>] ...`; also `eval report`, `eval compare`, `eval chaos`, `eval gym` | [Evaluating agents](#evaluating-agents) |
 | CLI | `node packages/server/src/cli.ts eval capture <turn> [--config <file>] [--agent <name>] [--out <file>]` | [Feedback and online evaluation](#feedback-and-online-evaluation) |
 | CLI | `node packages/server/src/cli.ts eval replay [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--user <name>] [--model <id> \| --variants <models>] [--k <n>] [--context <n>] [--max-cases <n>] [--judge-model <ref>] [--world] [--machine local\|firecracker] [--out <dir>]` | [Training an open-weights model](#training-an-open-weights-model) |

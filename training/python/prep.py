@@ -362,8 +362,8 @@ def main() -> None:
     ap.add_argument("--server-key", default=os.environ.get("LLAMA_API_KEY"), help="its API key (default $LLAMA_API_KEY)")
     ap.add_argument("--server-sample", type=int, default=40)
     args = ap.parse_args()
-    out = args.out or prof.rows_dir(args.run)
     prof = profile(args.profile)
+    out = args.out or prof.rows_dir(args.run)
     args.base = args.base or prof.base
     args.template = args.template or prof.template_path()
 

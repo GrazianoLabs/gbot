@@ -741,6 +741,25 @@ describe("examples", () => {
 		expect(out).toContain("convert_hf_to_gguf.py ~/gbot-sft/models/r1/merged --outtype q8_0 --no-nextn");
 		expect(out).toContain("(gbot: local/qwen3.5-9b-r1)");
 		expect(out).toContain("without --dry-run or --yes: round: train loads the GPU on marco@gpu-box");
+		expect(out).toContain("prep.py --profile nemotron-3-nano-4b --run ~/gbot-sft/data/capitals");
+		expect(out).toContain("--outfile ~/gbot-sft/models/base/nemotron-3-nano-4b-Q8_0.gguf");
+		expect(out).toContain("--- on local:");
+	});
+
+	it("rlvr-round turns an eval's rewards into GRPO advantages, RLVR tasks and verifier scores", async () => {
+		const out = await example("rlvr-round");
+		expect(out).toContain("rewards 1.00, 0.50, 1.00, 0.00, mean 0.63");
+		expect(out).toContain("advantages 0.90, -0.30, 0.90, -1.51");
+		expect(out).toContain("2 RLVR tasks from the verified sample (pass rate 0.5)");
+		expect(out).toContain('step 0: 2 messages -> {"tool_calls":[{"name":"weather","arguments":{"city":"Lisbon"}}]}');
+		expect(out).toContain("also: 2 SFT examples, 1 DPO pair");
+		expect(out).toContain('verifier: weather("lisbon ") scores 1.000');
+		expect(out).toContain('verifier: weather("Porto") scores 0.625');
+		expect(out).toContain("verifier: It is sunny. scores 0.000");
+		expect(out).toContain("(2 tasks) to marco@gpu-box:~/gbot-sft/data/forecast/rlvr/shard-0.jsonl");
+		expect(out).toContain("train.py grpo --profile qwen3.5 --base ~/gbot-sft/models/r1/merged");
+		expect(out).toContain("train.py merge ~/gbot-sft/models/g1/adapter --out ~/gbot-sft/models/g1");
+		expect(out).toContain("convert_hf_to_gguf.py ~/gbot-sft/models/g1/merged");
 	});
 
 	it("gym-endpoint runs Gym lines on fresh agents and returns the verifier's rewards", async () => {

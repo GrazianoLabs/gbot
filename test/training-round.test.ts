@@ -54,6 +54,19 @@ describe("training/round.sh", () => {
 				"--alias qwen3.5-9b-r2",
 			);
 			expect((await round("serve-variant", "claude-haiku-5-5")).stdout).toContain("not served here");
+			const tasks = join(dir, "rlvr.jsonl");
+			await writeFile(tasks, '{"messages":[],"tools":[],"reference":{"content":"hi"}}\n');
+			expect((await round("--dry-run", "push", tasks, "live")).stdout).toContain(
+				"(1 tasks) to nobody@gpu.invalid:~/gbot-sft/data/live/rlvr/shard-0.jsonl",
+			);
+			const grpo = await round("--dry-run", "grpo", "g1", "live", "r1");
+			expect(grpo.stdout).toContain(
+				"train.py grpo --profile qwen3.5 --base ~/out/r1/merged --tasks ~/gbot-sft/data/live/rlvr --out ~/out/g1",
+			);
+			expect(grpo.stdout).toContain("training/round.sh merge g1 r1 --yes");
+			expect((await round("--dry-run", "merge", "g1", "r1")).stdout).toContain(
+				"train.py merge ~/out/g1/adapter --out ~/out/g1 --profile qwen3.5 --base ~/out/r1/merged",
+			);
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 		}
@@ -118,7 +131,7 @@ describe("training/round.sh", () => {
 		expect(stdout).toContain("-DGGML_CUDA=ON");
 	});
 
-	it("passes the trainer's own tests (prep.py's split, records and tool-call rendering)", async () => {
+	it("passes the trainer's own tests (prep.py's split and rendering, rlvr.py's verifier)", async () => {
 		const dir = join(import.meta.dirname, "..", "training", "python");
 		const { stderr } = await run("python3", ["-B", "-m", "unittest", "discover", "-s", dir]);
 		expect(stderr).toMatch(/Ran \d+ tests[\s\S]*OK/);
@@ -129,6 +142,8 @@ describe("training/round.sh", () => {
 			["setup"],
 			["train", "r1", "live"],
 			["pick", "r1", "live"],
+			["grpo", "g1", "live"],
+			["merge", "g1"],
 			["serve", "r1"],
 			["stop"],
 			["clean", "r1"],

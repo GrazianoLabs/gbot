@@ -15,6 +15,8 @@ Commands, each its own process:
   train    train; saves a checkpoint every --save-steps and the final adapter in OUT/adapter
   pick     score OUT's checkpoints and final adapter on dev loss in a fresh process, and with --merge merge the best
   merge    apply one adapter to a fresh bf16 base and write OUT/merged for llama.cpp's converter
+  grpo     RL with verifiable rewards: sample a group of completions per `gbot export --rlvr` task, reward each with
+           rlvr.py's verifier, and update toward the better ones (TRL's GRPOTrainer); --plan prints the settings only
 
 `pick` is not part of `train`: after training, Unsloth keeps about 8.5 GB on the card that `del model` does not free,
 and loading the scoring model next to it runs a 16 GB card out of memory.
@@ -333,7 +335,9 @@ def merge(args, adapter: Path, out: Path) -> Path:
     embed_served_template(dest, args.prof)
     for name in args.prof.base_files:
         try:
-            shutil.copy(hf_hub_download(args.base, name), dest / name)
+            # A local base (an earlier round's merged model, which grpo starts from) already holds the base's files.
+            local = Path(args.base).expanduser() / name
+            shutil.copy(local if local.is_file() else hf_hub_download(args.base, name), dest / name)
         except Exception as e:  # noqa: BLE001  a base without that file
             print(f"  {name}: not copied ({e})", file=sys.stderr)
     flags = " ".join(("--outtype", "q8_0", *args.prof.convert_flags))
@@ -536,6 +540,129 @@ def cmd_train(args, dry: bool) -> None:
     print(f"next, in a fresh process: python {Path(__file__).name} pick {out} --run {' '.join(map(str, args.run))} --merge")
 
 
+def grpo_kwargs(args, out: Path, n_tasks: int) -> dict:
+    """What GRPOConfig is asked for; grpo_config() maps the names. Each optimiser step sees `--grad-accum` prompts,
+    each with a group of `--group` sampled completions."""
+    steps = math.ceil(n_tasks / args.grad_accum * args.epochs)
+    return dict(
+        output_dir=str(out / "checkpoints"),
+        seed=args.seed,
+        report_to="none",
+        disable_tqdm=True,
+        per_device_train_batch_size=args.group,  # TRL counts completions: one prompt's group per micro-batch
+        gradient_accumulation_steps=args.grad_accum,
+        num_generations=args.group,
+        max_completion_length=args.max_completion,
+        temperature=args.temperature,
+        num_train_epochs=args.epochs,
+        max_steps=args.max_steps or -1,
+        learning_rate=args.lr,
+        lr_scheduler_type="cosine",
+        warmup_ratio=0.05,
+        weight_decay=0.0,
+        max_grad_norm=1.0,
+        beta=args.beta,
+        bf16=True,
+        optim="adamw_8bit" if not args.bf16_lora else "adamw_torch",
+        logging_steps=1,
+        save_strategy="steps",
+        save_steps=args.save_steps or max(5, math.ceil(steps / 8)),
+        save_total_limit=args.keep,
+        gradient_checkpointing=args.no_unsloth,
+    )
+
+
+#: Settings that only some TRL versions have: left out, with a note, where this TRL lacks them.
+GRPO_OPTIONAL = {"mask_truncated_completions": True, "max_prompt_length": None}
+
+
+def grpo_config(GRPOConfig, **wanted):
+    names = {f.name for f in dataclasses.fields(GRPOConfig)}
+    kw = {}
+    for k, v in wanted.items():
+        if k not in names:
+            raise SystemExit(f"this TRL's GRPOConfig has no {k!r}; use the pinned TRL")
+        kw[k] = v
+    for k, v in GRPO_OPTIONAL.items():
+        if k in names:
+            kw[k] = v
+        else:
+            print(f"this TRL's GRPOConfig has no {k!r}; left out", file=sys.stderr)
+    return GRPOConfig(**kw)
+
+
+def grpo_rows(tok, tasks: list[dict], prof: Profile, max_tokens: int) -> tuple[list[dict], int]:
+    """Each task's messages rendered with the served template and the generation prompt (thinking off), as prep.py
+    renders a prompt; tasks whose prompt is longer than max_tokens are left out. Returns (rows, left out)."""
+    from prep import normalise, render
+
+    rows, over = [], 0
+    for task in tasks:
+        messages, _ = normalise(task["messages"])
+        prompt = render(tok, messages, task.get("tools") or [], True)
+        if len(tok(prompt, add_special_tokens=False)["input_ids"]) > max_tokens:
+            over += 1
+            continue
+        rows.append({"prompt": prompt, "reference": json.dumps(task["reference"], ensure_ascii=False)})
+    return rows, over
+
+
+def cmd_grpo(args) -> None:
+    import rlvr
+
+    tasks = rlvr.load_tasks(args.tasks)
+    if not tasks:
+        raise SystemExit(f"no tasks in {[str(t) for t in args.tasks]}; write them with gbot export --rlvr")
+    out = args.out
+    if (out / "adapter").exists() and not args.resume:
+        raise SystemExit(f"{out}/adapter exists; pick another --out, or --resume a checkpoint")
+    kinds = Counter("tool_call" if t["reference"].get("tool_calls") else "text" for t in tasks)
+    print(json.dumps({"tasks": len(tasks), "kinds": dict(kinds)}), file=sys.stderr)
+    if args.plan:
+        print(json.dumps(grpo_kwargs(args, out, len(tasks)), indent=1))
+        return
+
+    import torch
+    from datasets import Dataset
+
+    model, tok = load_model(args)  # the policy: the base, or an SFT round's merged model with --base
+    path = args.prof.template_path()
+    if path is not None:
+        tok.chat_template = path.read_text(encoding="utf-8")
+    rows, over = grpo_rows(tok, tasks, args.prof, args.max_tokens - args.max_completion)
+    print(json.dumps({"rows": len(rows), "prompt_too_long": over}), file=sys.stderr)
+    out.mkdir(parents=True, exist_ok=True)
+
+    from trl import GRPOConfig, GRPOTrainer
+
+    trainer = GRPOTrainer(
+        model=model,
+        processing_class=tok,
+        reward_funcs=[rlvr.reward_func(args.prof)],
+        args=grpo_config(GRPOConfig, **grpo_kwargs(args, out, len(rows))),
+        train_dataset=Dataset.from_list(rows),
+    )
+    torch.cuda.reset_peak_memory_stats()
+    t0 = time.monotonic()
+    result = trainer.train(resume_from_checkpoint=str(args.resume) if args.resume else None)
+    adapter = out / "adapter"
+    model.save_pretrained(adapter)
+    tok.save_pretrained(adapter)
+    summary = {
+        "profile": args.prof.name,
+        "base": args.base,
+        "tasks": len(tasks),
+        "rows": len(rows),
+        "seconds": round(time.monotonic() - t0),
+        "metrics": result.metrics,
+        "peak_gpu_gb": round(torch.cuda.max_memory_allocated() / 2**30, 2),
+        "log_history": trainer.state.log_history[-200:],
+    }
+    (out / "grpo-summary.json").write_text(json.dumps(summary, indent=1, default=str), encoding="utf-8")
+    print(f"adapter → {adapter}; summary → {out}/grpo-summary.json (reward per step in log_history)")
+    print(f"next: python {Path(__file__).name} merge {adapter} --out {out} --profile {args.prof.name} --base {args.base}")
+
+
 def cmd_pick(args) -> None:
     best = score_checkpoints(args, args.out)
     if best and args.merge:
@@ -586,6 +713,16 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--eval-examples", type=int, default=60, help="dev examples to score each checkpoint on")
     p.add_argument("--eval-max-tokens", type=int, default=0, help="context cap when scoring (0: --max-tokens)")
     p.set_defaults(func=cmd_pick)
+    p = sub.add_parser("grpo", parents=[common, hyper], help="RL with verifiable rewards on gbot export --rlvr tasks")
+    p.add_argument("--tasks", type=Path, nargs="+", required=True, help="gbot export --rlvr files, or folders of them")
+    p.add_argument("--out", type=Path, required=True, help="the model's directory")
+    p.add_argument("--group", type=int, default=4, help="completions sampled per prompt (GRPO's group)")
+    p.add_argument("--max-completion", type=int, default=512, help="tokens per sampled completion")
+    p.add_argument("--temperature", type=float, default=1.0, help="sampling temperature for the group")
+    p.add_argument("--beta", type=float, default=0.0, help="KL penalty against the reference model (0: none, no copy)")
+    p.add_argument("--max-steps", type=int, default=0, help="stop after N optimiser steps (0: --epochs)")
+    p.add_argument("--plan", action="store_true", help="print the tasks and the GRPO settings; no model, no GPU")
+    p.set_defaults(func=cmd_grpo)
     p = sub.add_parser("merge", parents=[common], help="merge one adapter into OUT/merged")
     p.add_argument("adapter", type=Path)
     p.add_argument("--out", type=Path, required=True)
@@ -597,13 +734,14 @@ def main(argv: list[str] | None = None) -> None:
     args = parser().parse_args(argv)
     args.prof = profile(args.profile)
     args.base = args.base or args.prof.base
-    if args.command in ("dry-run", "train") and not args.no_unsloth:
+    if args.command in ("dry-run", "train", "grpo") and not args.no_unsloth:
         try:
             import unsloth  # noqa: F401  before transformers, or its patches are skipped
         except ImportError:
             pass
     try:
-        import transformers  # noqa: F401
+        if not getattr(args, "plan", False):
+            import transformers  # noqa: F401
     except ImportError as e:
         raise SystemExit(
             f"transformers is not importable from {sys.executable} ({e}); activate the training venv "
@@ -611,7 +749,7 @@ def main(argv: list[str] | None = None) -> None:
         )
     if hasattr(args, "lora_r"):
         args.lora_alpha = args.lora_alpha or 2 * args.lora_r
-        args.lr = args.lr or (1e-4 if args.bf16_lora else 2e-4)
+        args.lr = args.lr or (5e-6 if args.command == "grpo" else 1e-4 if args.bf16_lora else 2e-4)
     args.func(args)
 
 
