@@ -3,8 +3,8 @@
 // model it started from and with a hosted one. See "Comparing models across suites" in docs/PROGRAMMERS_MANUAL.md.
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type { RunSuiteOptions, Suite, SuiteSummary } from "./eval.ts";
-import { type Comparison, compareSummaries, type MatrixRun, runVariants } from "./eval-compare.ts";
+import { type RunSuiteOptions, runSuite, type Suite, type SuiteRun, type SuiteSummary } from "./eval.ts";
+import { type Comparison, compareSummaries, type MatrixRun, matrixReport, resolveVariant } from "./eval-compare.ts";
 
 export interface SweepGate {
 	/** The variant the candidate must not fall behind, such as the base model. */
@@ -19,6 +19,11 @@ export interface SweepOptions extends Omit<RunSuiteOptions, "variant" | "outDir"
 	/** Write each suite's matrix and `sweep.md` to a new directory under this one. */
 	readonly outDir?: string;
 	readonly gate?: SweepGate;
+	/**
+	 * Runs before each variant's suites, such as to serve that variant's model on a server that holds one model at a
+	 * time (`gbot eval sweep --before-variant`).
+	 */
+	readonly beforeVariant?: (name: string) => void | Promise<void>;
 }
 
 export interface SweepRun {
@@ -35,8 +40,8 @@ const pct = (value: number | null) => (value === null ? "n/a" : `${Math.round(va
 const num = (value: number | null) => (value === null ? "n/a" : value.toFixed(3));
 
 /**
- * Run every suite on every variant (`runVariants()` names: the suite's own variants, or models such as
- * `claude-haiku-5-5` and `local/qwen3.5-9b`), one suite after another, and report them together. With a `gate`, each
+ * Run every suite on every variant (`resolveVariant()` names: the suite's own variants, or models such as
+ * `claude-haiku-5-5` and `local/qwen3.5-9b`), one variant after another, and report them together. With a `gate`, each
  * suite's candidate run is compared with its baseline run as `gbot eval compare` would.
  */
 export async function runSweep(
@@ -46,7 +51,7 @@ export async function runSweep(
 ): Promise<SweepRun> {
 	if (suites.length === 0) throw new Error("runSweep needs at least one suite");
 	if (variants.length === 0) throw new Error("runSweep needs at least one variant");
-	const { gate, outDir, ...common } = options;
+	const { gate, outDir, beforeVariant: _hook, ...common } = options;
 	if (gate !== undefined) {
 		for (const name of [gate.baseline, gate.candidate]) {
 			if (!variants.includes(name)) throw new Error(`the gate's ${name} is not one of the variants`);
@@ -54,10 +59,32 @@ export async function runSweep(
 	}
 	const dir =
 		outDir === undefined ? undefined : resolve(outDir, `sweep-${new Date().toISOString().replace(/[:.]/g, "-")}`);
+	// Variant by variant, so a hook can swap the served model once per variant rather than once per suite.
+	const bySuite = suites.map(() => [] as { name: string; run: SuiteRun }[]);
+	for (const name of variants) {
+		await options.beforeVariant?.(name);
+		for (const [index, suite] of suites.entries()) {
+			const run = await runSuite(suite, {
+				...common,
+				variant: { name, ...resolveVariant(suite, name) },
+				...(dir === undefined ? {} : { outDir: join(dir, safe(suite.name), safe(name)) }),
+			});
+			bySuite[index]?.push({ name, run });
+		}
+	}
 	const runs: { suite: string; matrix: MatrixRun }[] = [];
-	for (const suite of suites) {
-		const matrix = await runVariants(suite, variants, { ...common, ...(dir === undefined ? {} : { outDir: dir }) });
-		runs.push({ suite: suite.name, matrix });
+	for (const [index, suite] of suites.entries()) {
+		const variantsRun = bySuite[index] ?? [];
+		const report = matrixReport(variantsRun);
+		const matrixDir = dir === undefined ? undefined : join(dir, safe(suite.name));
+		if (matrixDir !== undefined) {
+			await mkdir(matrixDir, { recursive: true });
+			await writeFile(join(matrixDir, "matrix.md"), report);
+		}
+		runs.push({
+			suite: suite.name,
+			matrix: { variants: variantsRun, report, ...(matrixDir === undefined ? {} : { dir: matrixDir }) },
+		});
 	}
 	const comparisons =
 		gate === undefined
@@ -135,4 +162,8 @@ export function sweepReport(
 		);
 	}
 	return `${lines.join("\n").trimEnd()}\n`;
+}
+
+function safe(name: string): string {
+	return name.replace(/[^A-Za-z0-9._-]/g, "_");
 }

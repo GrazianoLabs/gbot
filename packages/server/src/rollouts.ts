@@ -97,6 +97,8 @@ export interface Rollout {
 			readonly error: boolean;
 		};
 		readonly email_bodies_dropped: boolean;
+		/** In the rollouts an eval run writes: the suite, case and sample the turn belongs to. */
+		readonly eval?: { readonly suite: string; readonly case: string; readonly sample: number };
 		/** Where an exported turn's reward came from, and the signals behind it; absent when it has none. */
 		readonly reward?: RewardInfo;
 	};
@@ -477,6 +479,11 @@ export interface SftExample {
 	readonly metadata: {
 		readonly agent: string;
 		readonly conversation_id: string;
+		/**
+		 * The conversation the turn belongs to, for splitting train and dev data by conversation: an eval sample
+		 * (`<suite>:<case>:<sample>`), else the agent's conversation (`<agent>:<user>:<conversation>`).
+		 */
+		readonly session_id: string;
 		readonly turn_index: number;
 		/** `null` for an unrated turn kept by `unrated: "clean"`. */
 		readonly reward: number | null;
@@ -636,6 +643,7 @@ export function sftExamples(rollouts: readonly Rollout[], options: number | SftO
 			metadata: {
 				agent: rollout.gbot.agent,
 				conversation_id: rollout.gbot.conversation_id,
+				session_id: sessionId(rollout),
 				turn_index: rollout.gbot.turn_index,
 				reward: rollout.reward,
 				reward_source: rated ? (rollout.gbot.reward?.source ?? "eval") : "clean",
@@ -645,6 +653,13 @@ export function sftExamples(rollouts: readonly Rollout[], options: number | SftO
 		});
 	}
 	return examples;
+}
+
+/** The conversation a turn belongs to: its eval sample, else the agent's conversation with this user. */
+function sessionId(rollout: Rollout): string {
+	const run = rollout.gbot.eval;
+	if (run !== undefined) return `${run.suite}:${run.case}:${run.sample}`;
+	return `${rollout.gbot.agent}:${rollout.gbot.user ?? ""}:${rollout.gbot.conversation_id}`;
 }
 
 /** Counts that describe a training export: examples by model and by reward source, and their lengths in tokens. */

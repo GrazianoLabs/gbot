@@ -688,12 +688,27 @@ describe("examples", () => {
 	it("model-sweep compares a base model, its fine-tuned version and Claude on two suites and gates them", async () => {
 		const out = await example("model-sweep", { GBOT_COMPAT_URL: undefined });
 		expect(out).toContain("# Sweep: 2 suites, 3 variants");
+		expect(out).toContain(
+			"before local/qwen3.5-9b: serve it\nbefore local/qwen3.5-9b-gbot: serve it\nbefore claude-haiku-5-5",
+		);
 		expect(out).toContain("| hours | 0.500 | 1.000 | 1.000 |");
 		expect(out).toContain("| sums | 0.500 | 1.000 | 1.000 |");
 		expect(out).toContain(
 			"Passed: local/qwen3.5-9b-gbot fell behind local/qwen3.5-9b by more than 0.05 on no suite.",
 		);
 		expect(out).toContain("gate passed; sweep.md written: true");
+	});
+
+	it("training-round makes SFT data and plans each step of a round with round.sh --dry-run", async () => {
+		const out = await example("training-round");
+		expect(out).toContain("2 SFT examples of 4 samples");
+		expect(out).toContain("first message: system; session_ids: capitals:australia:0, capitals:australia:2");
+		expect(out).toContain("(2 examples) to marco@gpu-box:~/gbot-sft/data/capitals/sft_chat/shard-0.jsonl");
+		expect(out).toContain("./sft_train_prep.py --run ~/gbot-sft/data/capitals");
+		expect(out).toContain("--out ~/gbot-sft/models/r1 --epochs 1");
+		expect(out).toContain("convert_hf_to_gguf.py ~/gbot-sft/models/r1/merged --outtype q8_0 --no-nextn");
+		expect(out).toContain("(gbot: local/qwen3.5-9b-r1)");
+		expect(out).toContain("without --dry-run or --yes: round: train loads the GPU on marco@gpu-box");
 	});
 
 	it("gym-endpoint runs Gym lines on fresh agents and returns the verifier's rewards", async () => {

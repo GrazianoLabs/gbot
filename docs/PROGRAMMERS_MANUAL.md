@@ -1908,6 +1908,19 @@ gbot export --from .eval/<agent>-replay-matrix-<time>/<variant>/rollouts.jsonl -
 - The agent's memory, files and routines at the time of the turn are not replayed, so answers that depended on them
   will differ.
 - Keep the newest days out of the replay (`--until`) and export them with `--since` for the held-out comparison.
+- `--from <rollouts.jsonl>` replays turns from a file, such as one `gbot export` wrote on the serving machine,
+  instead of reading the agent's storage. `--since`, `--until`, `--user` and `--agent` filter it the same way.
+- Each SFT example's `metadata.session_id` names the conversation it came from (`<agent>:<user>:<conversation>`), or
+  the eval sample (`<suite>:<case>:<sample>`), so a trainer can keep a conversation's turns on one side of its
+  train/dev split.
+
+**A fine-tuning round.** [training/round.sh](../training/round.sh) runs a round of QLoRA fine-tuning on a GPU machine
+over ssh, with a trainer already installed there (Unsloth and TRL, llama.cpp to convert and serve). gbot ships the
+driver, not the trainer: `push` copies the SFT file over, `prep` renders it with the model's chat template, `train`
+runs in the background and keeps the checkpoint with the best dev loss, `convert` makes a Q8_0 GGUF, `serve` puts it
+behind llama-server, and `clean` frees the merged weights. Steps that load the GPU need `--yes`, `train` refuses
+while the GPU is busy or the disk is short, and `--dry-run` prints what each step would run.
+[training/README.md](../training/README.md) walks through a round and lists the `GBOT_TRAIN_*` settings.
 
 In code, `trainingRollouts(rollouts, { includeModels })`, `sftExamples(kept, { minReward, unrated, maxTokens })` (or
 `sftExamples(kept, 0.8)`), `judgeUnrated(rollouts, rubric, models)`, `trainingStats(examples)`, `replaySuite(rollouts, { agent })` and
@@ -1923,6 +1936,8 @@ one rated, one corrected and two unrated, kept with `includeModels: ["claude-*"]
 after a judge's scores.
 [traffic-replay](../examples/traffic-replay/src/main.ts) replays three live requests to two teacher models, two
 samples each, judges every answer, and turns the good ones into SFT examples.
+[training-round](../examples/training-round/src/main.ts) makes SFT examples from an eval's samples, shows their
+`session_id`s, and prints what each step of `training/round.sh` would run on the GPU machine.
 
 The [providers-agent](../examples/providers-agent/src/main.ts) example runs one agent on a stand-in OpenAI-compatible
 server offline, and also on Claude, GPT and Grok when their keys are set.
@@ -2985,8 +3000,12 @@ gbot eval sweep evals/hours.ts evals/sums.ts --replay --since 2026-11-25 \
   any suite. Both must be among `--variants`.
 - Models from the config's `providers` work, so a local server's models sit next to Claude's. Each suite's matrix
   (a run directory per variant) is kept under the sweep directory.
-- `runSweep(suites, variants, { models, k, gate, outDir })` does the same in code and returns `ok`, `report` and
-  each suite's `MatrixRun`.
+- Variants run one at a time, every suite on the first before the next. `--before-variant <command>` runs a shell
+  command before each one, with `{variant}` (and `GBOT_VARIANT`) set to its name, and stops the sweep when it fails.
+  When a GPU holds one model at a time, `--before-variant 'training/round.sh serve-variant {variant} --yes'` serves
+  each local model in turn and does nothing for the others.
+- `runSweep(suites, variants, { models, k, gate, outDir, beforeVariant })` does the same in code and returns `ok`,
+  `report` and each suite's `MatrixRun`.
 
 Example: [model-sweep](../examples/model-sweep/src/main.ts) sweeps two suites on a base model, its fine-tuned
 version and Claude Haiku 5.5, and gates the fine-tuned model against the base.
@@ -3103,7 +3122,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `caseInputs`, `duration`, `DEFAULT_USER_MODEL` | | A case's messages, `"90m"` in ms, Claude Haiku 5.5 |
 | `runSuite` | `(suite, { models, model?, variant?, k?, concurrency?, only?, outDir?, keep?, onResult? }) => Promise<SuiteRun>` | `{ summary, results, dir? }`; what `gbot eval run` does |
 | `runVariants` | `(suite, names, options) => Promise<MatrixRun>` | A run per variant and `report` side by side (`matrix.md`); see [Evaluating agents](#evaluating-agents) |
-| `runSweep`, `sweepReport` | `(suites, variants, { models, k?, gate?, outDir? }) => Promise<SweepRun>` | Several suites on several variants in one report (`sweep.md`), with an optional gate; see [Comparing models across suites](#comparing-models-across-suites) |
+| `runSweep`, `sweepReport` | `(suites, variants, { models, k?, gate?, outDir?, beforeVariant? }) => Promise<SweepRun>` | Several suites on several variants in one report (`sweep.md`), with an optional gate; see [Comparing models across suites](#comparing-models-across-suites) |
 | `compareSummaries`, `loadSummary` | `(baseline, summary, { maxDrop? }) => Comparison`; `(path) => Promise<SuiteSummary>` | `{ ok, drops, report }`, the gate; a summary from a file or run directory |
 | `runChaos` | `(suiteModule, { kills?, events?, seed?, faux?, ...runSuite options }) => Promise<ChaosRun>` | A durability eval; `{ ...SuiteRun, seed, kills }`; what `gbot eval chaos` does |
 | `recordEffect`, `effectRecorded`, `readEffects`, `LEDGER_ENV` | `(key) => void`; `(key) => boolean`; `(path) => string[]` | A tool's side effects, counted in a durability eval |
@@ -3155,8 +3174,8 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | CLI | `node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--data <dir>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] \| --dpo] [--unrated clean\|judge] [--judge-model <ref>] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--out <file>]` | [Exporting rollouts](#exporting-rollouts), [Training an open-weights model](#training-an-open-weights-model) |
 | CLI | `node packages/server/src/cli.ts eval run <suite-module> [--k <n>] [--model <provider/id>] [--variants <names>] [--baseline <file>] ...`; also `eval report`, `eval compare`, `eval chaos`, `eval gym` | [Evaluating agents](#evaluating-agents) |
 | CLI | `node packages/server/src/cli.ts eval capture <turn> [--config <file>] [--agent <name>] [--out <file>]` | [Feedback and online evaluation](#feedback-and-online-evaluation) |
-| CLI | `node packages/server/src/cli.ts eval replay [--config <file>] [--agent <name>] [--since <date>] [--until <date>] [--user <name>] [--model <id> \| --variants <models>] [--k <n>] [--context <n>] [--max-cases <n>] [--judge-model <ref>] [--world] [--machine local\|firecracker] [--out <dir>]` | [Training an open-weights model](#training-an-open-weights-model) |
-| CLI | `node packages/server/src/cli.ts eval sweep [<suite-module>...] [--replay] --variants <models> [--gate <baseline>:<candidate>] [--max-drop <share>] [--k <n>] [--out <dir>] [--faux]` | [Comparing models across suites](#comparing-models-across-suites) |
+| CLI | `node packages/server/src/cli.ts eval replay [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--user <name>] [--model <id> \| --variants <models>] [--k <n>] [--context <n>] [--max-cases <n>] [--judge-model <ref>] [--world] [--machine local\|firecracker] [--out <dir>]` | [Training an open-weights model](#training-an-open-weights-model) |
+| CLI | `node packages/server/src/cli.ts eval sweep [<suite-module>...] [--replay] --variants <models> [--gate <baseline>:<candidate>] [--max-drop <share>] [--before-variant <command>] [--k <n>] [--out <dir>] [--faux]` | [Comparing models across suites](#comparing-models-across-suites) |
 | CLI | `node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]` | Section 6; token from `GBOT_VIEW_TOKEN` or random |
 
 ### `@gbot/computer`

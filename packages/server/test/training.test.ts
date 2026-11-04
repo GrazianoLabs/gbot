@@ -115,6 +115,7 @@ describe("training data from live traffic", () => {
 		expect(examples.map((e) => e.metadata.turn_index)).toEqual([0, 1]);
 		expect(examples.map((e) => e.metadata.reward_source)).toEqual(["eval", "clean"]);
 		expect(examples[1]?.metadata.reward).toBeNull();
+		expect(examples[1]?.metadata.session_id).toBe("helper::main");
 		expect(examples[0]?.metadata.tokens).toBe(approxTokens(examples[0] as (typeof examples)[0]));
 		expect(sftExamples(rollouts, { unrated: "clean", maxTokens: 500, dedupe: false })).toHaveLength(3);
 		const stats = trainingStats(examples);
