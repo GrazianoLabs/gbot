@@ -660,6 +660,18 @@ describe("examples", () => {
 		expect(out).toContain("// On Monday it opens at 08:00.");
 	});
 
+	it("live-training-data turns rated, clean and judged live turns into SFT data, Claude's only when named", async () => {
+		const out = await example("live-training-data");
+		expect(out).toContain("live turns: 4, rewards 1, none, 0, none");
+		expect(out).toContain("default: 0 kept, 4 written by Claude left out");
+		expect(out).toContain("with claude-*: 4 kept");
+		expect(out).toContain("rated >= 0.8 only: 0 (feedback)");
+		expect(out).toContain("plus unrated clean turns: 0 (feedback), 1 (clean), 3 (clean)");
+		expect(out).toContain("judge scored 2 unrated turns: 1, 0.3, 0, 1");
+		expect(out).toContain("after judging, reward >= 0.8: 0 (feedback), 3 (judge)");
+		expect(out).toMatch(/stats: 2 examples, models \{"claude-haiku-5-5":2\}, sources \{"feedback":1,"judge":1\}/);
+	});
+
 	it("gym-endpoint runs Gym lines on fresh agents and returns the verifier's rewards", async () => {
 		const out = await example("gym-endpoint");
 		expect(out).toContain('Paris: answer "Paris", reward 1, tools ignored 1, status pass');

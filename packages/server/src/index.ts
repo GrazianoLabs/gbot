@@ -196,8 +196,10 @@ export {
 	gymVerify,
 	type JudgeOptions,
 	type JudgeRolloutOptions,
+	type JudgeUnratedOptions,
 	judge,
 	judgeRollout,
+	judgeUnrated,
 	rolloutTranscript,
 	type Verdict,
 } from "./judges.ts";
@@ -259,7 +261,9 @@ export {
 	staticReview,
 } from "./review.ts";
 export {
+	approxTokens,
 	chatMessages,
+	cleanTurn,
 	exportAgentRollouts,
 	exportRollouts,
 	type PreferenceOptions,
@@ -273,8 +277,11 @@ export {
 	rolloutLines,
 	rolloutModels,
 	type SftExample,
+	type SftOptions,
 	sftExamples,
+	type TrainingStats,
 	trainingRollouts,
+	trainingStats,
 	type UserConversation,
 	writtenByClaude,
 } from "./rollouts.ts";

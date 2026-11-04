@@ -1849,15 +1849,45 @@ gbot export --since 2026-11-01 --sft --out live.jsonl               # the agent'
   one eval case. Each group gives its best turn (reward at least 0.8) against its worst (at most 0.5).
 - **Claude's turns are left out** of both, by default. Anthropic's terms limit using Claude's outputs to train
   competing models, and every rollout names the models that wrote it. `--include-model claude-haiku-5-5` keeps turns
-  by that model, at your own judgment of the terms. Rollouts from open-weights models carry no such limit.
+  by that model, and a pattern such as `--include-model 'claude-*'` keeps every Claude model's, at your own judgment
+  of the terms. Turns by other providers' models (GPT, Grok) are kept; their terms can have similar limits, so check
+  them too. Rollouts from open-weights models carry no such limit.
 
-In code, `trainingRollouts(rollouts)`, `sftExamples(kept, 0.8)` and `preferencePairs(kept)` do the same. Serve the
+**From live traffic.** An agent's live turns are mostly unrated: the owner gives thumbs to few of them. Two flags put
+the rest to use:
+
+```bash
+gbot export --until 2026-11-25 --sft --include-model 'claude-*' --unrated clean --max-tokens 16000 --out train.jsonl
+gbot export --until 2026-11-25 --sft --include-model 'claude-*' --unrated judge --out train.jsonl
+gbot export --since 2026-11-25 --out held-out.jsonl                # the last days, kept out of training for evals
+```
+
+- `--unrated clean` keeps an unrated turn when it ended with a final answer, no request failed and no tool call
+  returned an error (`cleanTurn()`). A turn the owner corrected is rated 0, so it is never clean.
+- `--unrated judge` first scores every unrated turn with an LLM judge (`judgeUnrated()`): the agent's
+  `feedback.judge` rubric and model when it has them, else `DEFAULT_ONLINE_RUBRIC` and Claude Sonnet 5.5;
+  `--judge-model provider/id` picks another. Judged turns then pass `--min-reward` like rated ones, and the judge's
+  reasons are kept in `gbot.reward.signals`. It works with `--dpo` too. The judge costs a request per unrated turn,
+  and the stats line says what it cost.
+- `--max-tokens <n>` leaves out examples longer than about n tokens (four characters a token, `approxTokens()`);
+  the trainer's tokenizer gives the exact count. Copies of the same messages are kept once.
+- The stats line on stderr counts the examples by model and by reward source (`feedback`, `implicit`, `judge`,
+  `eval`, `clean`) and gives their median, longest and total length in tokens. Each example's `metadata` carries
+  `reward_source` and `tokens`.
+- `--since` and `--until` split by date: train on the older traffic, evaluate on the newest.
+
+In code, `trainingRollouts(rollouts, { includeModels })`, `sftExamples(kept, { minReward, unrated, maxTokens })` (or
+`sftExamples(kept, 0.8)`), `judgeUnrated(rollouts, rubric, models)`, `trainingStats(examples)` and
+`preferencePairs(kept)` do the same. Serve the
 trained model behind an OpenAI-compatible server, add it under `providers`, and compare it with the model it learned
 from using `gbot eval compare` (see [Evaluating agents](#evaluating-agents)). For online RL, NeMo Gym drives
 gbot through the [NeMo Gym endpoint](#nemo-gym-endpoint).
 
 The [training-export](../examples/training-export/src/main.ts) example runs a suite on an open model and on Claude,
 then makes SFT examples and a DPO pair from the open model's turns only.
+[live-training-data](../examples/live-training-data/src/main.ts) turns an agent's live turns on Claude into SFT data:
+one rated, one corrected and two unrated, kept with `includeModels: ["claude-*"]`, then with clean signals, then
+after a judge's scores.
 
 The [providers-agent](../examples/providers-agent/src/main.ts) example runs one agent on a stand-in OpenAI-compatible
 server offline, and also on Claude, GPT and Grok when their keys are set.
@@ -3050,7 +3080,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `Outbox` | class | The `send_to_user` tool as `outbox.extension`; `subscribe(listener)` |
 | `startApiServer` | `({ agents \| host, router, routines?, webhooks?, listen?, token? }) => Promise<ApiServer>` | The HTTP and WebSocket API on its own; `ApiServer` is `{ url, host, port, token, close() }` |
 | `transcript` | `(host) => Promise<TranscriptItem[]>` | What `GET /v1/transcript` returns |
-| `trainingRollouts`, `sftExamples`, `preferencePairs`, `writtenByClaude`, `chatMessages` | | Training exports ([Training an open-weights model](#training-an-open-weights-model)) |
+| `trainingRollouts`, `sftExamples`, `preferencePairs`, `writtenByClaude`, `chatMessages`, `cleanTurn`, `approxTokens`, `trainingStats`, `judgeUnrated` | | Training exports ([Training an open-weights model](#training-an-open-weights-model)) |
 | `resolveJobModels`, `JOBS`, `DEFAULT_JOB_MODELS` | `(models, agentModel, configured?) => Promise<Record<Job, ModelRef>>` | The model each side job runs on ([A model per job](#a-model-per-job)) |
 | `gbotModels`, `checkModels`, `configuredModels` | `({ providers?, refs?, onLog? }) => Promise<Models>`; `(models, uses) => Promise<void>`; `(config) => Promise<Models>` | The models a config runs on, and the start-up check of each agent's model and key ([Model providers](#model-providers)) |
 | `compatibleProvider`, `parseModelRef`, `TESTED_PROVIDERS` | | A pi-ai provider for one OpenAI-compatible server; `provider/id` to a model reference; the tested providers and their key variables |
@@ -3062,7 +3092,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `RoutineTask`, `routineInput`, `nextRun`, `missedRuns`, `chooseRuns` | | The task and its scheduling rules, exported for tests |
 | CLI | `node packages/server/src/cli.ts serve [--config <file>] [--data <dir>] [--faux]` | Section 6 |
 | CLI | `node packages/server/src/cli.ts chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]` | Section 6; `pnpm gbot` from the repo root |
-| CLI | `node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--data <dir>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>]] [--out <file>]` | [Exporting rollouts](#exporting-rollouts) |
+| CLI | `node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--data <dir>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] \| --dpo] [--unrated clean\|judge] [--judge-model <ref>] [--include-model <ids>] [--from <file>] [--out <file>]` | [Exporting rollouts](#exporting-rollouts) |
 | CLI | `node packages/server/src/cli.ts eval capture <turn> [--config <file>] [--agent <name>] [--out <file>]` | [Feedback and online evaluation](#feedback-and-online-evaluation) |
 | CLI | `node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]` | Section 6; token from `GBOT_VIEW_TOKEN` or random |
 
