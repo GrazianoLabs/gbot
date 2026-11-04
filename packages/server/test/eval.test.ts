@@ -127,6 +127,9 @@ describe("graders", () => {
 		expect((await answerIncludes(["9.80", "euro"]).grade(run)).score).toBe(0.5);
 		expect((await answerMatches(/\d+\.\d\d/g).grade(run)).score).toBe(1);
 		expect((await answerMatches(/\d+\.\d\d/g).grade(run)).score).toBe(1); // no lastIndex carried over
+		const curly = { ...run, answer: "Sadly I won\u2019t be able to \u201cspeak\u201d." };
+		expect((await answerMatches(/won't be able/).grade(curly)).score).toBe(1);
+		expect((await answerIncludes(["won't", '"speak"']).grade(curly)).score).toBe(1);
 	});
 
 	it("find and check JSON", async () => {
