@@ -78,7 +78,7 @@ describe("training/round.sh", () => {
 		expect(convertBase).toContain("--outfile ~/out/base/nemotron-3-nano-4b-Q8_0.gguf");
 		const baseline = await step("serve", "baseline");
 		expect(baseline).toContain("-m ~/out/base/nemotron-3-nano-4b-Q8_0.gguf --alias nemotron-3-nano-4b ");
-		expect(baseline).toContain('[ -n "${LLAMA_API_KEY:-}" ] || {');
+		expect(baseline).toContain("llama-server would serve without a key");
 		await expect(
 			run("bash", [script, "status"], { env: { ...env, GBOT_TRAIN_PROFILE: "llama" } }),
 		).rejects.toMatchObject({ stderr: expect.stringContaining("no profile 'llama'") });
