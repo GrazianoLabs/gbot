@@ -2,16 +2,20 @@
 
 gbot is a server for durable, always-on AI agents. Agents are durable workflows built on
 [pi-durable](https://github.com/earendil-works/pi/tree/main/packages/durable): every model turn, tool call and piece
-of state is committed to storage before anything is shown, so a killed process picks up where it stopped.
+of state is committed to storage before anything is shown, so a killed process picks up where it stopped. An agent
+runs on Claude, GPT, Grok, a model through OpenRouter or an open-weights model on your own GPU, and can serve one
+person or several, each with a role, a conversation and a computer account of their own.
 
 The system has three parts:
 
-- **Agent:** a TypeScript definition (model, instructions, tools, durable tasks) written with `@gbot/sdk`.
+- **Agent:** a TypeScript definition (model, instructions, tools, durable tasks) written with `@gbot/sdk`. The config
+  can run the same agent on another provider, and pick other models for jobs such as compaction and auto-review.
 - **gbot server:** hosts one or more agents, each on a pi-durable Harness and owns the database, context, memory, messaging,
-  scheduling and tool calls (`@gbot/server`).
+  scheduling and tool calls (`@gbot/server`). It knows the agent's users and their roles, and connects the agent to MCP
+  servers, remote, on the host or inside the agent's computer, with OAuth sign-in per user.
 - **Agent's computer:** a sandbox the agent's tools reach through pi-durable's `ExecutionEnv` (`@gbot/computer`): a
-  Firecracker microVM or a local directory for development. It holds no agent state, so it can be stopped
-  when idle and rebuilt at any time.
+  Firecracker microVM or a local directory for development. Each user works as a Linux account of their own on it, or
+  on a VM of their own. It holds no agent state, so it can be stopped when idle and rebuilt at any time.
 
 | Read | For |
 | --- | --- |
@@ -20,16 +24,16 @@ The system has three parts:
 | [Setting up a Firecracker host](docs/PROGRAMMERS_MANUAL.md#on-a-new-machine) | Preparing a new Linux machine with KVM for the agent's computer |
 | [Architecture](docs/ARCHITECTURE.md) | The design, decisions and milestones |
 
-> Status: milestones 1 to 6 are done. Milestones 1 to 3: the scaffold, durable tasks, crash recovery and `gbot chat`,
-> then the agent's computer: Firecracker microVMs (optionally under the jailer) with a tools image and a desktop image
-> with Chrome, Claude's computer use and browser use, `gbot view` to watch the screen live, and snapshot on idle.
-> Milestone 4, the server: `gbot.config.ts`, `gbot serve` with its HTTP and WebSocket API and router, routines and the
-> agent's `schedule` tool, email through SendGrid, Telegram, several agents per server, and durable delivery of
-> replies. Milestone 5: approval gates, `send_email`, layered memory, compaction and tool-output offload, MCP servers,
-> and NeMo Gym rollout export. Milestone 6, hardening: telemetry and budgets, shell-command review, secrets kept out of
-> context, helpers, Postgres storage. Milestone 7, evaluation, is under way: eval suites, graders (in any language),
-> `gbot eval`, a clean machine per sample, a simulated world with a fake clock and a simulated user, an LLM judge,
-> a NeMo Gym verifier, baselines and variants, durability evals, owner feedback as rewards, and a NeMo Gym agent endpoint so far. The API will change.
+> Status: every planned feature is built and documented in the [Programmer's Manual](docs/PROGRAMMERS_MANUAL.md).
+> That covers durable agents and recovery after `kill -9`; the agent's computer (Firecracker microVMs, optionally
+> jailed, with a desktop, Chrome, computer use, browser use, a live view and snapshot on idle); the server
+> (`gbot.config.ts`, `gbot serve`, the HTTP and WebSocket API, routines, email, Telegram, several agents per server,
+> durable replies); approvals, `send_email`, layered memory, compaction, MCP and rollout export; telemetry, budgets,
+> shell-command review, secrets, helpers and Postgres; evaluation (suites, graders, clean machines per sample, a
+> simulated world, an LLM judge, baselines, durability evals, feedback as rewards, a NeMo Gym endpoint); and several
+> users with roles, models beyond Anthropic (OpenAI, xAI's Grok, OpenRouter and your own OpenAI-compatible server), a
+> model per job, a computer per user, MCP servers inside the VM and OAuth sign-in to MCP servers. The API can still
+> change.
 
 ## Layout
 
@@ -37,7 +41,7 @@ The system has three parts:
 | --- | --- | --- |
 | `packages/sdk` | `@gbot/sdk` | `defineAgent()`; compiles an agent to pi-durable agent choices and extensions |
 | `packages/computer` | `@gbot/computer` | The agent's computer: `firecrackerComputer()` (snapshot on idle, optional jailer), `localComputer()` and `testVm()` for development; `computerUse()` and `browserUse()` with `desktopBrowser()` and `cdpBrowser()` |
-| `packages/server` | `@gbot/server` | `AgentHost`: one agent on one Harness, with recovery on open; `startGbot()`: one or more agents with their router, routines, email and Telegram channels and the HTTP API; `startViewServer()`; the `gbot serve`, `gbot chat` and `gbot view` CLI |
+| `packages/server` | `@gbot/server` | `AgentHost`: one agent on one Harness, with recovery on open; `startGbot()`: one or more agents with their users, router, routines, email and Telegram channels, MCP servers and the HTTP API; model providers and the model per job; evals; `startViewServer()`; the `gbot serve`, `gbot chat`, `gbot view`, `gbot export` and `gbot eval` CLI |
 | `examples/` | | Runnable examples; see [examples/README.md](examples/README.md) |
 | `infra/firecracker` | | `setup.sh` prepares a KVM host to run the agent's microVMs; `gbot-jail`, the jailer's root helper |
 
@@ -152,6 +156,31 @@ export default defineConfig({
 pnpm gbot serve --config examples/my-agent/gbot.config.ts
 curl -s localhost:8080/v1/messages -H "Authorization: Bearer $GBOT_TOKEN" \
   -H 'content-type: application/json' -d '{"text":"What changed overnight?","wait":true}'
+```
+
+### Users, other models and MCP
+
+The same config file adds people, providers and MCP servers. A sketch (each part is explained in the manual's
+[Users and roles](docs/PROGRAMMERS_MANUAL.md#users-and-roles), [Models](docs/PROGRAMMERS_MANUAL.md#9-models) and
+[MCP servers](docs/PROGRAMMERS_MANUAL.md#mcp-servers)):
+
+```typescript
+export default defineConfig({
+	agent,
+	model: { provider: "openai", modelId: "gpt-5.4-mini" }, // or xai, openrouter, anthropic, or a server under providers
+	providers: { gpu: { baseUrl: "http://gpu-box:8002/v1", models: [{ id: "qwen3:14b" }] } },
+	models: { reviewer: { provider: "gpu", modelId: "qwen3:14b" } }, // a model per job: helpers, compaction, reviewer
+	http: { listen: "127.0.0.1:8080", token: process.env.GBOT_TOKEN, publicUrl: "https://gbot.example.com" },
+	users: {
+		marco: { role: "owner", email: ["marco@example.com"] },
+		ann: { role: "member", token: process.env.GBOT_TOKEN_ANN, budget: { dailyUsd: 2 } },
+	},
+	computerPerUser: "account", // each user a Linux account on the agent's machine; "vm" for a VM each
+	mcp: {
+		browser: { runOn: "computer", command: "gbot-playwright-mcp", approval: "none" }, // inside the agent's VM
+		linear: { url: "https://mcp.linear.app/mcp", oauth: true }, // each user signs in with OAuth
+	},
+});
 ```
 
 To host an agent inside your own program instead, open it with `AgentHost.open()` or start the whole server with

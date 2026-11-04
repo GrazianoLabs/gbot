@@ -1,7 +1,9 @@
 # gbot architecture
 
 gbot is a TypeScript server that runs agents as durable workflows on pi-durable. It owns the database, context,
-memory, messaging, scheduling and tool calls, and gives each agent its own sandboxed computer.
+memory, messaging, scheduling and tool calls, and gives each agent its own sandboxed computer. An agent can serve
+several people with different roles, run on any of several model providers, and use MCP servers, including ones that
+run inside its computer.
 
 The living version of this design, with diagrams, is the
 [gbot architecture and scaffold plan](https://claude.ai/artifact/SA4JwM32cY9R2hpv95mtUJ). This file is the in-repo
@@ -12,7 +14,9 @@ summary. How to use what exists today is in the [Programmer's Manual](PROGRAMMER
 | Question | Decision |
 | --- | --- |
 | Language | TypeScript, using pi-durable directly |
-| Model providers | Anthropic only to start; from milestone 8 (decided 2026-11-03) also OpenAI, xAI (Grok), OpenRouter and OpenAI-compatible servers for open-weights models, tested live on a self-hosted GPU server |
+| Model providers | Anthropic, OpenAI, xAI (Grok) and OpenRouter registered by default, plus OpenAI-compatible servers (vLLM, Ollama, llama.cpp) for open-weights models, tested live on a self-hosted GPU server; other pi-ai providers load with a warning. Anthropic only until milestone 8; Grok replaced Gemini as the tested third provider on 2026-11-04 |
+| Users | One owner until milestone 8; now `users` with roles (owner, member, guest), a conversation per user, a Linux account or a VM per user, per-user tokens, budgets and approvers |
+| MCP | gbot is the client. Servers remote (Streamable HTTP), on the host or inside the agent's VM (stdio over SSH); OAuth 2.1 sign-in per user with dynamic client registration |
 | Channels | HTTP first, then email (SendGrid: Mail Send API out, Inbound Parse webhook in) and Telegram (webhooks, secret-token header) |
 | Agent's computer | Firecracker microVMs from day one (Linux host with KVM) |
 | Host | Any Linux x86_64 machine with KVM, prepared by `infra/firecracker/setup.sh`; gbot server and microVM on one machine. The development host is `nucbox` on Marco's LAN (13th-gen Intel i7 with VT-x, 16 cores, 31 GB RAM) |
@@ -24,14 +28,16 @@ summary. How to use what exists today is in the [Programmer's Manual](PROGRAMMER
 The model follows Lee Robinson's Stanford CS146S lecture
 [How always-on agents work](https://www.youtube.com/watch?v=L1OBRtfPS34):
 
-- **Agent:** a definition (model, instructions, tools, routines). gbot stores its choices per conversation in
+- **Agent:** a definition (model, instructions, tools, routines). The config may run it on another provider and give
+  its background jobs (helpers, compaction, auto-review, the feedback judge) models of their own. gbot stores its choices per conversation in
   pi-durable's `pi.agent` document and installs its code as extensions in the registry. Helpers are subagents in child
   conversations.
 - **gbot server:** one or more agents, each on its own pi-durable Harness, plus the router, channels, scheduler, memory and context
   management around it. All state lives here, so any trigger can wake the agent from cold.
 - **Agent's computer:** a Firecracker microVM behind pi-durable's `ExecutionEnv`, with files, a shell, Chrome and
   virtual desktops. Tools call `exec` and file operations on it. It keeps no agent state, so it is snapshotted and shut
-  down when idle and can be rebuilt at any time. The user can open a live view and take control.
+  down when idle and can be rebuilt at any time. The user can open a live view and take control. Each user works as a
+  Linux account of their own on it, or on a VM of their own; MCP servers can run on it too.
 
 From the lecture transcript, details the server must get right:
 
@@ -67,6 +73,9 @@ From the lecture transcript, details the server must get right:
 | Computer manager | Boots, snapshots and restores the agent's Firecracker microVM, optionally under the jailer; live view | Firecracker and its jailer, pi-env `RemoteExecutionEnv` over SSH | Built (M3) |
 | Helpers | Sub-agents the agent starts with one `helper` tool: named profiles plus `general` on Haiku, background with reports back or `wait: true`, one level deep, at most 3 working, a token budget per message, listed in the API and exported as linked rollouts | pi-durable task-owned child conversations under a background anchor task, reporter tasks, a `gbot.helpers` document, a `GenerationTask` `afterResponse` hook | Built (M6) |
 | Telemetry | Spans and metrics for turns, model requests, API requests, routines, deliveries and the computer; cost per agent and day; a daily budget that stops background work | pi-telemetry contract, gbot's own OTLP/HTTP JSON exporter (Honeycomb), Prometheus text on `/metrics`, a `gbot.usage` session document | Built (M6) |
+| Users | Users with roles and per-role or per-user tool policies; a durable conversation per user (the first owner keeps the root, where routines run); channels and API tokens routed by user; a private profile, budget and approvers per user; Telegram group mentions as background work | A `gbot.users` session document, a `beforeTool` hook that refuses tools a user may not call | Built (M8) |
+| Models | Providers registered from the environment, OpenAI-compatible servers from the config, a start-up check of every model and key, a model per job falling back to the agent's, computer use as plain tools for non-Claude vision models | pi-ai model catalog and providers | Built (M8) |
+| MCP client | Remote, host and in-VM servers as `mcp__<server>__<tool>` tools; writes need approval; output marked untrusted; tool lists cached; in-VM servers installed once, given only named secrets, restarted after a restore; OAuth sign-in per user, tokens encrypted under `GBOT_SECRET_KEY` | MCP TypeScript SDK, SSH to the agent's computer | Remote and host built (M5); in the VM and OAuth built (M8) |
 | API | Send input, stream a conversation, read the transcript, manage routines; later approve drafts and inspect the task graph | `node:http` and `ws` on Node 22 | Built (M4); approvals built (M5); task graph later |
 
 ## Trajectory export (NeMo Gym rollouts)
@@ -213,7 +222,8 @@ log probabilities are not available from Anthropic's API and are left out.
    document keyed by turn, an opt-in nightly Haiku judge on a sample, `gbot export --sft`, `gbot eval capture`. M7
    (h): `POST /v1/agents/<name>/gym/run` runs a Gym line as an eval case on a fresh agent in a simulated world and
    answers with the rollout and the `/verify` reward; `/gym/verify` passes through; off unless `gym` is set.)*
-8. **Users, models, MCP in the VM:** the gaps from the deck review. Marco decided on 2026-11-03 in the
+8. **Users, models, MCP in the VM:** the gaps from the deck review. *(done; examples in `providers-agent`,
+   `training-export`, `users-agent`, `user-computers`, `vm-mcp` and `mcp-oauth`)* Marco decided on 2026-11-03 in the
    [milestone 8 decisions](https://claude.ai/artifact/8q9cUr9Ye8VJrDpzhksC5r): all as recommended, except that
    open-weights models are tested live only on a self-hosted server (a 16 GB GPU machine on the LAN). PRs: (a)
    providers; (b) a model per job and portable Claude-only features; (c) open weights and training exports; (d) users
@@ -244,4 +254,9 @@ agents' email domain is `agent.dialogika.ai` (MX to SendGrid). Bring-up steps: t
 
 - **Remote computer host.** Today gbot and the microVMs share one machine. A daemon on the KVM host that gbot drives
   over the network would let gbot run elsewhere, such as on macOS; not decided.
+- **OAuth gaps.** No device flow for servers that offer it instead of a redirect, and no route to sign a user out.
+  The first live test against a hosted server (Linear or Notion) is still to do.
+- **One screen per machine.** With `computerPerUser: "account"`, users share the machine's one desktop and Chrome, so
+  computer use and browser use should stay with owners; `"vm"` gives each user a screen of their own.
+- **Simulated world.** Stub MCP servers, and durability evals for suites with a world or a machine, are not built.
 - **Snapshot size.** A snapshot holds all of the guest's memory; a balloon device could shrink it.

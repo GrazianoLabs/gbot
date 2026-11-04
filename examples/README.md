@@ -1,7 +1,8 @@
 # gbot examples
 
 Each example is a small program you can run. Without `ANTHROPIC_API_KEY` they use pi-ai's faux provider with a
-scripted model, so they run offline and in CI. With the key set, the model-backed ones call Claude. Offline, every
+scripted model, so they run offline and in CI. With the key set, the model-backed ones call Claude;
+[providers-agent](providers-agent/src/main.ts) also uses `OPENAI_API_KEY` and `XAI_API_KEY` when they are set. Offline, every
 example runs on Linux or macOS; the `GBOT_FC=1` paths need a Linux x86_64 host with KVM.
 
 The three **real agents** (`bugfix-agent`, `research-agent`, `signup-agent`) are the place to start for what gbot is
