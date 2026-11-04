@@ -7,6 +7,8 @@ import {
 	judgeUnrated,
 	ROLLOUT_SCHEMA,
 	type Rollout,
+	rewardGroups,
+	rlvrTasks,
 	sftExamples,
 	trainingRollouts,
 	trainingStats,
@@ -79,6 +81,53 @@ function turn(
 		},
 	};
 }
+
+/** A turn that looks something up, then answers: two steps. */
+function lookupTurn(index: number, question: string, key: string, reward: number): Rollout {
+	const base = turn(index, question, `It is ${key}.`, { reward });
+	return {
+		...base,
+		response: {
+			...base.response,
+			output: [
+				{ type: "function_call", call_id: `c${index}`, name: "lookup", arguments: JSON.stringify({ key }) },
+				{ type: "function_call_output", call_id: `c${index}`, output: key.toUpperCase() },
+				...base.response.output,
+			],
+		},
+		gbot: { ...base.gbot, eval: { suite: "s", case: question, sample: index } },
+	};
+}
+
+describe("training data for RL", () => {
+	it("groups the samples of a request and gives each its advantage over the group", () => {
+		const groups = rewardGroups([
+			lookupTurn(0, "q1", "a", 1),
+			lookupTurn(1, "q1", "b", 0),
+			lookupTurn(2, "q2", "a", 1),
+			lookupTurn(3, "q2", "a", 1),
+			turn(4, "q3", "unrated"),
+		]);
+		expect(groups.map((g) => g.request)).toEqual([["q1"], ["q2"]]);
+		expect(groups[0]?.mean).toBe(0.5);
+		expect(groups[0]?.advantages).toEqual([1, -1]);
+		// Every sample scored the same: no signal.
+		expect(groups[1]?.advantages).toEqual([0, 0]);
+	});
+
+	it("makes a task of each step of a request's verified turn", () => {
+		const rollouts = [lookupTurn(0, "q1", "b", 0), lookupTurn(1, "q1", "a", 1), lookupTurn(2, "q2", "x", 0.5)];
+		const tasks = rlvrTasks(rollouts);
+		expect(tasks).toHaveLength(2);
+		expect(tasks[0]?.reference).toEqual({ tool_calls: [{ name: "lookup", arguments: { key: "a" } }] });
+		expect(tasks[0]?.messages.map((m) => m.role)).toEqual(["system", "user"]);
+		expect(tasks[1]?.reference).toEqual({ content: "It is a." });
+		expect(tasks[1]?.messages.map((m) => m.role)).toEqual(["system", "user", "assistant", "tool"]);
+		expect(tasks[1]?.metadata).toMatchObject({ step: 1, pass_rate: 0.5, group_size: 2, session_id: "s:q1:1" });
+		expect(rlvrTasks(rollouts, { minReward: 0.5 })).toHaveLength(4);
+		expect(rlvrTasks(rollouts, { minReward: 0.5, maxPassRate: 0.5 })).toHaveLength(2);
+	});
+});
 
 describe("training data from live traffic", () => {
 	it("keeps Claude's turns only for the models or patterns given", () => {

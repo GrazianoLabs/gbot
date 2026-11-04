@@ -47,9 +47,15 @@ class Profile:
     sampling: tuple[str, ...] = ()
     #: The base model's GGUF on the GPU machine, served by round.sh's `serve baseline`; empty means set GBOT_BASE_GGUF.
     base_gguf: str = ""
+    #: The folder under a run that holds this profile's rendered rows (prep.py writes it, train.py reads it); each
+    #: family renders the same records differently, so each has its own. Empty means train-<name>.
+    rows: str = ""
 
     def template_path(self) -> Path | None:
         return HERE / self.template if self.template else None
+
+    def rows_dir(self, run: Path) -> Path:
+        return run / (self.rows or f"train-{self.name}")
 
 
 QWEN35 = Profile(
@@ -81,6 +87,7 @@ QWEN35 = Profile(
     base_files=("preprocessor_config.json", "video_preprocessor_config.json"),
     sampling=("--temp", "0.7", "--top-p", "0.8", "--top-k", "20", "--min-p", "0", "--presence-penalty", "1.5"),
     base_gguf="~/unsloth/Qwen3.5-9B-GGUF/Qwen3.5-9B-UD-Q8_K_XL.gguf",
+    rows="train",  # the first family, before there were others
 )
 
 NEMOTRON3_NANO_4B = Profile(
@@ -133,5 +140,7 @@ if __name__ == "__main__":  # round.sh reads a profile's serving facts as shell 
         "CONVERT_FLAGS": " ".join(prof.convert_flags),
         "SAMPLING": " ".join(prof.sampling),
         "PROFILE_BASE_GGUF": prof.base_gguf,
+        "ROWS": prof.rows or f"train-{prof.name}",
+        "PROFILE_HF_BASE": prof.base,
     }.items():
         print(f"{key}={shlex.quote(value)}")

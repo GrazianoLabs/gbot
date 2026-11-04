@@ -54,6 +54,19 @@ describe("training/round.sh", () => {
 				"--alias qwen3.5-9b-r2",
 			);
 			expect((await round("serve-variant", "claude-haiku-5-5")).stdout).toContain("not served here");
+			const tasks = join(dir, "rlvr.jsonl");
+			await writeFile(tasks, '{"messages":[],"tools":[],"reference":{"content":"hi"}}\n');
+			expect((await round("--dry-run", "push", tasks, "live")).stdout).toContain(
+				"(1 tasks) to nobody@gpu.invalid:~/gbot-sft/data/live/rlvr/shard-0.jsonl",
+			);
+			const grpo = await round("--dry-run", "grpo", "g1", "live", "r1");
+			expect(grpo.stdout).toContain(
+				"train.py grpo --profile qwen3.5 --base ~/out/r1/merged --tasks ~/gbot-sft/data/live/rlvr --out ~/out/g1",
+			);
+			expect(grpo.stdout).toContain("training/round.sh merge g1 r1 --yes");
+			expect((await round("--dry-run", "merge", "g1", "r1")).stdout).toContain(
+				"train.py merge ~/out/g1/adapter --out ~/out/g1 --profile qwen3.5 --base ~/out/r1/merged",
+			);
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 		}
@@ -71,12 +84,30 @@ describe("training/round.sh", () => {
 		const serve = await step("serve-variant", "local/nemotron-3-nano-4b-n1");
 		expect(serve).toContain("--alias nemotron-3-nano-4b-n1 ");
 		expect(serve).toContain("--temp 0.6 --top-p 0.95 --port 8009");
-		await expect(run("bash", [script, "--dry-run", "serve", "baseline"], { env: nemotron })).rejects.toMatchObject({
-			stderr: expect.stringContaining("set GBOT_BASE_GGUF"),
-		});
+		expect(await step("prep", "live")).toContain("wc -l ~/gbot-sft/data/live/train-nemotron-3-nano-4b/train.jsonl");
+		// The baseline is the profile's base, converted by `convert baseline` to <out>/base/.
+		const convertBase = await step("convert", "baseline");
+		expect(convertBase).toContain('snapshot_download("nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16")');
+		expect(convertBase).toContain("--outfile ~/out/base/nemotron-3-nano-4b-Q8_0.gguf");
+		const baseline = await step("serve", "baseline");
+		expect(baseline).toContain("-m ~/out/base/nemotron-3-nano-4b-Q8_0.gguf --alias nemotron-3-nano-4b ");
+		expect(baseline).toContain("llama-server would serve without a key");
 		await expect(
 			run("bash", [script, "status"], { env: { ...env, GBOT_TRAIN_PROFILE: "llama" } }),
 		).rejects.toMatchObject({ stderr: expect.stringContaining("no profile 'llama'") });
+	});
+
+	it("runs on the GPU machine itself with GBOT_TRAIN_HOST=local", async () => {
+		const local = { ...env, GBOT_TRAIN_HOST: "local" };
+		const step = async (...args: string[]) =>
+			(await run("bash", [script, "--dry-run", ...args], { env: local })).stdout;
+		const prep = await step("prep", "live");
+		expect(prep).toContain("--- on local:");
+		expect(prep).toContain(
+			`python ${join(import.meta.dirname, "..", "training", "python")}/prep.py --profile qwen3.5`,
+		);
+		expect(prep).not.toContain("copy training");
+		expect(await step("setup")).toContain(`bash ${join(import.meta.dirname, "..", "training", "setup.sh")} all`);
 	});
 
 	it("uses scripts already on the GPU machine with GBOT_TRAIN_SCRIPTS", async () => {
@@ -100,7 +131,7 @@ describe("training/round.sh", () => {
 		expect(stdout).toContain("-DGGML_CUDA=ON");
 	});
 
-	it("passes the trainer's own tests (prep.py's split, records and tool-call rendering)", async () => {
+	it("passes the trainer's own tests (prep.py's split and rendering, rlvr.py's verifier)", async () => {
 		const dir = join(import.meta.dirname, "..", "training", "python");
 		const { stderr } = await run("python3", ["-B", "-m", "unittest", "discover", "-s", dir]);
 		expect(stderr).toMatch(/Ran \d+ tests[\s\S]*OK/);
@@ -111,6 +142,8 @@ describe("training/round.sh", () => {
 			["setup"],
 			["train", "r1", "live"],
 			["pick", "r1", "live"],
+			["grpo", "g1", "live"],
+			["merge", "g1"],
 			["serve", "r1"],
 			["stop"],
 			["clean", "r1"],

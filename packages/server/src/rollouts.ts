@@ -719,15 +719,8 @@ export interface PreferenceOptions {
 export function preferencePairs(rollouts: readonly Rollout[], options: PreferenceOptions = {}): PreferencePair[] {
 	const minChosen = options.minChosen ?? 0.8;
 	const maxRejected = options.maxRejected ?? 0.5;
-	const groups = new Map<string, { rollout: Rollout; reward: number }[]>();
-	for (const rollout of rollouts) {
-		if (rollout.reward === null) continue;
-		const users = chatMessages(rollout).prompt.filter((message) => message.role === "user");
-		const key = JSON.stringify([rollout.gbot.agent, users.map((message) => message.content)]);
-		groups.set(key, [...(groups.get(key) ?? []), { rollout, reward: rollout.reward }]);
-	}
 	const pairs: PreferencePair[] = [];
-	for (const group of groups.values()) {
+	for (const group of sameRequestGroups(rollouts)) {
 		const sorted = [...group].sort((a, b) => b.reward - a.reward);
 		const best = sorted[0];
 		const worst = sorted.at(-1);
@@ -747,4 +740,153 @@ export function preferencePairs(rollouts: readonly Rollout[], options: Preferenc
 		});
 	}
 	return pairs;
+}
+
+/** The rated turns that answer the same request: the same agent and the same user messages. */
+function sameRequestGroups(rollouts: readonly Rollout[]): { rollout: Rollout; reward: number }[][] {
+	const groups = new Map<string, { rollout: Rollout; reward: number }[]>();
+	for (const rollout of rollouts) {
+		if (rollout.reward === null) continue;
+		const users = chatMessages(rollout).prompt.filter((message) => message.role === "user");
+		const key = JSON.stringify([rollout.gbot.agent, users.map((message) => message.content)]);
+		groups.set(key, [...(groups.get(key) ?? []), { rollout, reward: rollout.reward }]);
+	}
+	return [...groups.values()];
+}
+
+/** A group of turns that answer the same request, with each turn's advantage over the group. */
+export interface RewardGroup {
+	readonly agent: string;
+	/** The request's user messages. */
+	readonly request: readonly string[];
+	readonly rewards: readonly number[];
+	readonly mean: number;
+	readonly std: number;
+	/**
+	 * Each turn's reward less the group's mean, over the group's standard deviation (GRPO's group-relative
+	 * advantage); all 0 when every turn scored the same, since such a group teaches a policy gradient nothing.
+	 */
+	readonly advantages: readonly number[];
+	readonly rollouts: readonly Rollout[];
+}
+
+/**
+ * The rated turns grouped by request (such as the k samples of an eval case), with GRPO's group-relative advantage
+ * for each turn. Groups where every turn scored the same have no signal for RL; `passRate` in `rlvrTasks()` and the
+ * spread here say which requests are worth training on.
+ */
+export function rewardGroups(rollouts: readonly Rollout[]): RewardGroup[] {
+	return sameRequestGroups(rollouts).map((group) => {
+		const rewards = group.map((member) => member.reward);
+		const mean = rewards.reduce((sum, r) => sum + r, 0) / rewards.length;
+		const std = Math.sqrt(rewards.reduce((sum, r) => sum + (r - mean) ** 2, 0) / rewards.length);
+		const first = group[0]?.rollout as Rollout;
+		return {
+			agent: first.gbot.agent,
+			request: chatMessages(first)
+				.prompt.filter((message) => message.role === "user")
+				.map((message) => String(message.content)),
+			rewards,
+			mean,
+			std,
+			advantages: rewards.map((r) => (std === 0 ? 0 : (r - mean) / std)),
+			rollouts: group.map((member) => member.rollout),
+		};
+	});
+}
+
+/**
+ * One line of an RLVR export: a step of a verified turn, as a prompt the policy completes and a reference its
+ * completion is checked against. `training/python/rlvr.py` scores a completion: the same tool with the same
+ * arguments, or a text answer where the reference answered in text.
+ */
+export interface RlvrTask {
+	/** The conversation up to the step: what the policy is given. */
+	readonly messages: Record<string, unknown>[];
+	readonly tools: Record<string, unknown>[];
+	/** What the verified turn did at this step: its tool calls (arguments parsed), or its text answer. */
+	readonly reference:
+		| { readonly tool_calls: { readonly name: string; readonly arguments: Record<string, unknown> }[] }
+		| { readonly content: string };
+	readonly metadata: {
+		readonly agent: string;
+		readonly session_id: string;
+		/** The step's place in the turn, from 0. */
+		readonly step: number;
+		readonly reward: number;
+		/** The share of the group's turns with reward at least `minReward`. */
+		readonly pass_rate: number;
+		readonly group_size: number;
+		readonly models: readonly string[];
+	};
+}
+
+export interface RlvrOptions {
+	/** A verified turn's reward must be at least this. Default 1: only turns that passed every check. */
+	readonly minReward?: number;
+	/**
+	 * Leave out groups whose pass rate is above this. Default 1 (keep all): a request every sample solved still
+	 * anchors the policy, but lowering this (such as 0.75) spends the RL steps on requests the model sometimes fails.
+	 */
+	readonly maxPassRate?: number;
+}
+
+function parsedArguments(text: unknown): Record<string, unknown> {
+	try {
+		const parsed: unknown = JSON.parse(String(text ?? "{}"));
+		return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
+	} catch {
+		return {};
+	}
+}
+
+/**
+ * Tasks for reinforcement learning with verifiable rewards (RLVR, such as GRPO): for each request with a verified
+ * turn (reward at least `minReward`), one task per step of that turn, from the conversation up to the step and what
+ * the turn did there. The trainer samples several completions of each task and rewards those that match the
+ * reference, so the reward is checked by a program, not judged. Pass the rollouts through `trainingRollouts()` first,
+ * as `gbot export --rlvr` does.
+ */
+export function rlvrTasks(rollouts: readonly Rollout[], options: RlvrOptions = {}): RlvrTask[] {
+	const minReward = options.minReward ?? 1;
+	const maxPassRate = options.maxPassRate ?? 1;
+	const tasks: RlvrTask[] = [];
+	for (const group of sameRequestGroups(rollouts)) {
+		const sorted = [...group].sort((a, b) => b.reward - a.reward);
+		const best = sorted[0];
+		if (best === undefined || best.reward < minReward) continue;
+		const passRate = group.filter((member) => member.reward >= minReward).length / group.length;
+		if (passRate > maxPassRate) continue;
+		const { prompt, completion } = chatMessages(best.rollout);
+		const tools = chatTools(best.rollout);
+		let step = 0;
+		completion.forEach((message, index) => {
+			if (message.role !== "assistant") return;
+			const calls = (message.tool_calls ?? []) as { function: { name: string; arguments: unknown } }[];
+			const reference =
+				calls.length > 0
+					? {
+							tool_calls: calls.map((call) => ({
+								name: call.function.name,
+								arguments: parsedArguments(call.function.arguments),
+							})),
+						}
+					: { content: String(message.content ?? "") };
+			tasks.push({
+				messages: [...prompt, ...completion.slice(0, index)],
+				tools,
+				reference,
+				metadata: {
+					agent: best.rollout.gbot.agent,
+					session_id: sessionId(best.rollout),
+					step: step++,
+					reward: best.reward,
+					pass_rate: passRate,
+					group_size: group.length,
+					models: rolloutModels(best.rollout),
+				},
+			});
+		});
+	}
+	return tasks;
 }
