@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # One fine-tuning round of an open-weights Qwen3.5 model on gbot's training data, on a GPU machine reached over ssh.
-# It drives an existing SFT toolchain there (a prep script, a trainer, llama.cpp's converter and llama-server) and
-# keeps every step separate, so each one that loads the GPU runs only when you say so with --yes.
+# It copies gbot's trainer (training/python) there before each step that uses it, and keeps every step separate, so
+# each one that loads the GPU runs only when you say so with --yes. Each step prints what it runs; the same commands
+# work typed on the GPU machine itself (see training/README.md).
 #
+#   training/round.sh [--dry-run] setup --yes                     copy the trainer and run training/setup.sh all there
 #   training/round.sh [--dry-run] status
 #   training/round.sh [--dry-run] push <sft.jsonl> <run>          copy a `gbot export --sft` file to <data>/<run>/sft_chat/
 #   training/round.sh [--dry-run] prep <run> [--check-template]   render it to prompt/completion rows (CPU only)
@@ -19,10 +21,11 @@
 #
 # Settings, from the environment (defaults fit the machine this was written for; see training/README.md):
 #   GBOT_TRAIN_HOST     ssh target                          marco@192.168.1.50
-#   GBOT_TRAIN_SCRIPTS  directory of sft_train_prep.py and sft_train.py
-#   GBOT_TRAIN_VENV     the trainer's virtualenv             ~/sft/.venv
-#   GBOT_CONVERT_VENV   the converter's virtualenv (CPU)     ~/sft/.convert
-#   GBOT_LLAMA_CPP      llama.cpp checkout with build/bin    ~/Development/voice-agent/llama.cpp
+#   GBOT_TRAIN_HOME     setup.sh's directory there           ~/gbot-train
+#   GBOT_TRAIN_SCRIPTS  run prep.py and train.py from this directory there instead of copying training/python
+#   GBOT_TRAIN_VENV     the trainer's virtualenv             <home>/.venv
+#   GBOT_CONVERT_VENV   the converter's virtualenv (CPU)     <home>/.convert
+#   GBOT_LLAMA_CPP      llama.cpp checkout with build/bin    <home>/llama.cpp
 #   GBOT_TRAIN_DATA     where runs' data go                  ~/gbot-sft/data
 #   GBOT_TRAIN_OUT      where trained models go              ~/gbot-sft/models
 #   GBOT_BASE_GGUF      the baseline model, served by `serve baseline`
@@ -31,10 +34,13 @@
 set -euo pipefail
 
 HOST="${GBOT_TRAIN_HOST:-marco@192.168.1.50}"
-SCRIPTS="${GBOT_TRAIN_SCRIPTS:-~/Development/private-project/dev/voice}"
-VENV="${GBOT_TRAIN_VENV:-~/sft/.venv}"
-CONVERT_VENV="${GBOT_CONVERT_VENV:-~/sft/.convert}"
-LLAMA_CPP="${GBOT_LLAMA_CPP:-~/Development/voice-agent/llama.cpp}"
+TRAIN_HOME="${GBOT_TRAIN_HOME:-~/gbot-train}"
+SRC="$TRAIN_HOME/src"
+SCRIPTS="${GBOT_TRAIN_SCRIPTS:-$SRC/python}"
+VENV="${GBOT_TRAIN_VENV:-$TRAIN_HOME/.venv}"
+CONVERT_VENV="${GBOT_CONVERT_VENV:-$TRAIN_HOME/.convert}"
+LLAMA_CPP="${GBOT_LLAMA_CPP:-$TRAIN_HOME/llama.cpp}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
 DATA="${GBOT_TRAIN_DATA:-~/gbot-sft/data}"
 OUT="${GBOT_TRAIN_OUT:-~/gbot-sft/models}"
 BASE_GGUF="${GBOT_BASE_GGUF:-~/unsloth/Qwen3.5-9B-GGUF/Qwen3.5-9B-UD-Q8_K_XL.gguf}"
@@ -54,7 +60,7 @@ done
 set -- "${args[@]+"${args[@]}"}"
 
 usage() {
-	sed -n '5,18p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '7,21p' "$0" | sed 's/^# \{0,1\}//'
 	exit 2
 }
 
@@ -82,6 +88,17 @@ $(cat)"
 		return 0
 	fi
 	ssh -o BatchMode=yes "$HOST" bash -s <<<"$script"
+}
+
+# Copy training/setup.sh and training/python to <home>/src on the GPU machine, unless GBOT_TRAIN_SCRIPTS points at
+# scripts already there.
+sync_trainer() {
+	[ -z "${GBOT_TRAIN_SCRIPTS:-}" ] || [ "${1:-}" = setup ] || return 0
+	if [ "$DRY" = 1 ]; then
+		echo "--- copy training/setup.sh and training/python to $HOST:$SRC"
+		return 0
+	fi
+	tar -C "$HERE" --exclude __pycache__ -cf - setup.sh python | ssh -o BatchMode=yes "$HOST" "mkdir -p $SRC && tar -C $SRC -xf -"
 }
 
 # Refuse when something else holds the GPU or the disk is short, before a step that needs them.
@@ -120,6 +137,13 @@ if [ "$command" = serve-variant ]; then
 fi
 
 case "$command" in
+setup)
+	need_yes "setup"
+	sync_trainer setup
+	remote <<EOF
+GBOT_TRAIN_HOME=$TRAIN_HOME bash $SRC/setup.sh all
+EOF
+	;;
 status)
 	remote <<EOF
 echo "GPU: \$(nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv,noheader)"
@@ -157,10 +181,10 @@ prep)
 	name_ok "$run"
 	server=""
 	[ "${2:-}" = "--check-template" ] && server="--server http://127.0.0.1:$PORT"
+	sync_trainer
 	remote <<EOF
 source $VENV/bin/activate
-cd $SCRIPTS
-./sft_train_prep.py --run $DATA/$run $server
+python $SCRIPTS/prep.py --run $DATA/$run $server
 wc -l $DATA/$run/train/train.jsonl $DATA/$run/train/dev.jsonl
 EOF
 	;;
@@ -178,15 +202,15 @@ train)
 	done
 	need_yes "train"
 	preflight
+	sync_trainer
 	remote <<EOF
 source $VENV/bin/activate
-cd $SCRIPTS
 mkdir -p $OUT
 [ -e $OUT/$name ] && { echo "round: $OUT/$name exists; pick another name" >&2; exit 1; }
 # Picking the best checkpoint is its own step (pick): in the same process it loads a second model while the trained
 # one still holds the GPU, and runs out of memory on 16 GB.
-nohup ./sft_train.py --run$runs --out $OUT/$name --epochs 1 --lr 2e-4 --grad-accum 8 --lora-r 32 --lora-alpha 64 \\
-	>$OUT/$name.log 2>&1 </dev/null &
+nohup python $SCRIPTS/train.py train --run$runs --out $OUT/$name --epochs 1 --lr 2e-4 --grad-accum 8 --lora-r 32 \\
+	--lora-alpha 64 >$OUT/$name.log 2>&1 </dev/null &
 echo "round: training $name in the background on $HOST (pid \$!); follow it with: ssh $HOST tail -f $OUT/$name.log"
 echo "round: when it has finished, run: training/round.sh pick $name$runnames --yes"
 EOF
@@ -203,11 +227,11 @@ pick)
 	done
 	need_yes "pick"
 	preflight
+	sync_trainer
 	remote <<EOF
 [ -d $OUT/$name/adapter ] || { echo "round: $OUT/$name/adapter is missing; has training finished?" >&2; exit 1; }
 source $VENV/bin/activate
-cd $SCRIPTS
-nohup ./sft_train.py --pick-best-only $OUT/$name --merge --run$runs >$OUT/$name-pick.log 2>&1 </dev/null &
+nohup python $SCRIPTS/train.py pick $OUT/$name --merge --run$runs >$OUT/$name-pick.log 2>&1 </dev/null &
 echo "round: scoring $name's checkpoints and merging the best in the background on $HOST (pid \$!); follow it with: ssh $HOST tail -f $OUT/$name-pick.log"
 EOF
 	;;

@@ -1,0 +1,604 @@
+#!/usr/bin/env python3
+"""Fine-tune Qwen3.5 on the rows prep.py wrote: QLoRA with Unsloth and TRL, checkpoint scoring, merge.
+
+Input is what prep.py wrote in each <run>/train/: train.jsonl and dev.jsonl of {"prompt", "completion", "n_tokens",
+...}, already rendered with the served chat template. No template is applied here: the prompt is fed as text and the
+loss is on the completion only (TRL's prompt-completion format with completion_only_loss).
+
+The model, Qwen/Qwen3.5-9B, is Qwen3_5ForConditionalGeneration: a vision tower plus a 32-layer text model of which 24
+layers are gated-delta linear attention (in_proj_qkv, in_proj_z, out_proj) and 8 full attention (q/k/v/o_proj), with
+MLPs everywhere. The LoRA goes on those projections inside model.language_model only (TARGET_MODULES); the vision
+tower and the MTP head stay frozen. The usual "q,k,v,o" list would miss three quarters of the attention layers.
+
+Commands, each its own process:
+  check    load the data and the tokenizer, validate, print the plan; no model, no GPU
+  dry-run  load the model, run three optimiser steps, print peak memory and the time an epoch would take
+  train    train; saves a checkpoint every --save-steps and the final adapter in OUT/adapter
+  pick     score OUT's checkpoints and final adapter on dev loss in a fresh process, and with --merge merge the best
+  merge    apply one adapter to a fresh bf16 base and write OUT/merged for llama.cpp's converter
+
+`pick` is not part of `train`: after training, Unsloth keeps about 8.5 GB on the card that `del model` does not free,
+and loading the scoring model next to it runs a 16 GB card out of memory.
+
+There is no in-loop eval: a dev forward over Qwen3.5's 248k-token vocabulary builds a [seq, 248k] fp32 logit tensor
+that does not fit next to training on 16 GB. `pick` runs the LM head on the completion span only (logits_to_keep).
+
+  python train.py check --run ~/gbot-sft/data/gbot-r1
+  python train.py dry-run --run ~/gbot-sft/data/gbot-r1 --out ~/gbot-sft/models/r1
+  python train.py train --run ~/gbot-sft/data/gbot-r1 --out ~/gbot-sft/models/r1
+  python train.py pick ~/gbot-sft/models/r1 --run ~/gbot-sft/data/gbot-r1 --merge
+  python train.py merge ~/gbot-sft/models/r1/adapter --out ~/gbot-sft/models/r1
+  python llama.cpp/convert_hf_to_gguf.py ~/gbot-sft/models/r1/merged --outtype q8_0 --no-nextn \\
+      --outfile ~/gbot-sft/models/r1/qwen3.5-9b-r1-Q8_0.gguf
+
+Memory, rough: QLoRA keeps the base at ~5 GB; at 16k tokens with Unsloth's checkpointing expect 12-16 GB in all, so
+on a 16 GB card use --max-tokens 12288 if the dry run runs out. bf16 LoRA (--bf16-lora) wants 24 GB or more.
+"""
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import json
+import os
+import random
+import shutil
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+
+DEFAULT_BASE = "Qwen/Qwen3.5-9B"
+END = "<|im_end|>"
+# The language model's big projections, full-attention and linear-attention layers alike, and the MLPs (module names
+# from the Hub's model.safetensors.index.json). in_proj_a and in_proj_b are tiny gate projections, left alone. A
+# regex that peft matches in full against module names.
+TARGET_MODULES = (
+    r"model\.language_model\.layers\.\d+\."
+    r"(self_attn\.(q_proj|k_proj|v_proj|o_proj)"
+    r"|linear_attn\.(in_proj_qkv|in_proj_z|out_proj)"
+    r"|mlp\.(gate_proj|up_proj|down_proj))"
+)
+# The template prep.py renders with and the merged model carries, so the GGUF serves what was trained. The base
+# repo's own chat_template.jinja differs in the thinking default and the tool-call rendering, so it is not copied.
+SERVED_TEMPLATE = Path(__file__).resolve().parent / "chat_template.qwen3.5.jinja"
+BASE_FILES = ("preprocessor_config.json", "video_preprocessor_config.json")
+
+
+# ---- data -------------------------------------------------------------------------------------------------------
+def load_examples(path: Path, max_tokens: int) -> tuple[list[dict], dict]:
+    rows, stats = [], {"read": 0, "over_max_tokens": 0, "bad_end": 0}
+    if not path.exists():
+        return rows, {**stats, "kept": 0, "tokens": 0}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        e = json.loads(line)
+        stats["read"] += 1
+        if not e["completion"].endswith(END):
+            stats["bad_end"] += 1
+            continue
+        if e["n_tokens"] > max_tokens:
+            stats["over_max_tokens"] += 1
+            continue
+        rows.append({"prompt": e["prompt"], "completion": e["completion"], "n_tokens": e["n_tokens"]})
+    stats["kept"] = len(rows)
+    stats["tokens"] = sum(r["n_tokens"] for r in rows)
+    return rows, stats
+
+
+def load_runs(runs: list[Path], max_tokens: int) -> tuple[list[dict], list[dict], dict, dict]:
+    train_rows, dev_rows = [], []
+    train_stats, dev_stats = Counter(), Counter()
+    for run in runs:
+        tr, ts = load_examples(run / "train" / "train.jsonl", max_tokens)
+        dv, ds = load_examples(run / "train" / "dev.jsonl", max_tokens)
+        train_rows += tr
+        dev_rows += dv
+        train_stats.update(ts)
+        dev_stats.update(ds)
+    return train_rows, dev_rows, dict(train_stats), dict(dev_stats)
+
+
+def check_tokenizer(tok, rows: list[dict], sample: int, seed: int) -> dict:
+    """The loaded tokenizer must see what the prep saw: the same length, no token added at the front, and the prompt a
+    clean prefix of the whole."""
+    out = {"checked": 0, "length_mismatch": 0, "boundary_mismatch": 0}
+    for r in random.Random(seed).sample(rows, k=min(sample, len(rows))):
+        p = tok(r["prompt"], add_special_tokens=False).input_ids
+        both = tok(r["prompt"] + r["completion"], add_special_tokens=False).input_ids
+        out["checked"] += 1
+        out["length_mismatch"] += len(both) != r["n_tokens"]
+        out["boundary_mismatch"] += both[: len(p)] != p
+    if tok("x").input_ids != tok("x", add_special_tokens=False).input_ids:
+        out["adds_special_tokens"] = True  # TRL tokenises with the default; the prep did not
+    out["eos_token"] = tok.eos_token
+    out["eos_is_end"] = tok.eos_token == END
+    return out
+
+
+def tokenizer_ok(report: dict) -> bool:
+    return not (
+        report["length_mismatch"]
+        or report["boundary_mismatch"]
+        or report.get("adds_special_tokens")
+        or not report["eos_is_end"]
+    )
+
+
+# ---- model ------------------------------------------------------------------------------------------------------
+def _tokenizer_of(tok):
+    """A multimodal checkpoint comes with a Processor; its text tokenizer is what text-only training wants (a
+    Processor called on a string tries to read it as an image)."""
+    return tok.tokenizer if hasattr(tok, "tokenizer") else tok
+
+
+def load_model(args):
+    """(model with LoRA attached, tokenizer)."""
+    if not args.no_unsloth:
+        try:
+            from unsloth import FastModel  # before transformers: it patches them
+
+            model, tok = FastModel.from_pretrained(
+                model_name=args.base,
+                max_seq_length=args.max_tokens,
+                load_in_4bit=not args.bf16_lora,
+                load_in_8bit=False,
+                dtype=None,
+                full_finetuning=False,
+            )
+            try:
+                model = FastModel.get_peft_model(
+                    model,
+                    r=args.lora_r,
+                    lora_alpha=args.lora_alpha,
+                    lora_dropout=0.0,
+                    bias="none",
+                    target_modules=TARGET_MODULES,
+                    use_gradient_checkpointing="unsloth",
+                    random_state=args.seed,
+                    finetune_vision_layers=False,
+                    finetune_language_layers=True,
+                )
+            except (TypeError, ValueError) as e:  # a version that wants its own target list
+                print(f"unsloth get_peft_model refused the target regex ({e}); using peft directly", file=sys.stderr)
+                model = _peft(model, args)
+            return model, _tokenizer_of(tok)
+        except ImportError as e:
+            print(f"unsloth not usable ({e}); falling back to transformers + peft", file=sys.stderr)
+    import torch
+    from transformers import AutoModelForImageTextToText, AutoTokenizer
+
+    kw = {"dtype": torch.bfloat16, "device_map": {"": 0}}
+    if not args.bf16_lora:
+        kw["quantization_config"] = _nf4()
+    model = AutoModelForImageTextToText.from_pretrained(args.base, **kw)
+    tok = AutoTokenizer.from_pretrained(args.base)
+    if not args.bf16_lora:
+        from peft import prepare_model_for_kbit_training
+
+        model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
+    else:
+        model.gradient_checkpointing_enable()
+    return _peft(model, args), _tokenizer_of(tok)
+
+
+def _nf4():
+    import torch
+    from transformers import BitsAndBytesConfig
+
+    return BitsAndBytesConfig(
+        load_in_4bit=True,
+        bnb_4bit_quant_type="nf4",
+        bnb_4bit_use_double_quant=True,
+        bnb_4bit_compute_dtype=torch.bfloat16,
+    )
+
+
+def _peft(model, args):
+    from peft import LoraConfig, get_peft_model
+
+    cfg = LoraConfig(
+        r=args.lora_r,
+        lora_alpha=args.lora_alpha,
+        lora_dropout=0.0,
+        bias="none",
+        target_modules=TARGET_MODULES,
+        task_type="CAUSAL_LM",
+    )
+    return get_peft_model(model, cfg)
+
+
+class StepTimer:
+    """Seconds per optimiser step; the last one is the rate, the first one is kernel compilation."""
+
+    def __init__(self):
+        self.t0, self.seconds = None, []
+
+    def on_step_begin(self, args, state, control, **kw):
+        self.t0 = time.monotonic()
+
+    def on_step_end(self, args, state, control, **kw):
+        self.seconds.append(round(time.monotonic() - self.t0, 1))
+
+
+def trainable_report(model) -> dict:
+    total = trainable = 0
+    for p in model.parameters():
+        total += p.numel()
+        trainable += p.numel() if p.requires_grad else 0
+    return {"trainable": trainable, "total": total, "share": round(trainable / max(total, 1), 5)}
+
+
+# ---- config -----------------------------------------------------------------------------------------------------
+# Names that moved between TRL and transformers versions (transformers 5 dropped warmup_ratio; warmup_steps takes a
+# float ratio instead).
+RENAMES = {
+    "max_length": ["max_seq_length"],
+    "eval_strategy": ["evaluation_strategy"],
+    "warmup_ratio": ["warmup_steps"],
+}
+
+
+def training_kwargs(args, out: Path, dry: bool) -> dict:
+    """What SFTConfig is asked for; sft_config() maps the names."""
+    return dict(
+        output_dir=str(out / "checkpoints"),
+        seed=args.seed,
+        report_to="none",
+        disable_tqdm=True,  # a nohup log wants lines, not a bar rewritten in place
+        per_device_train_batch_size=1,
+        per_device_eval_batch_size=1,
+        gradient_accumulation_steps=args.grad_accum,
+        num_train_epochs=args.epochs,
+        max_steps=3 if dry else -1,
+        learning_rate=args.lr,
+        lr_scheduler_type="cosine",
+        warmup_ratio=0.03,
+        weight_decay=0.0,
+        max_grad_norm=1.0,
+        bf16=True,
+        optim="adamw_8bit" if not args.bf16_lora else "adamw_torch",
+        logging_steps=1 if dry else 10,
+        eval_strategy="no",  # see the module docstring; `pick` scores the checkpoints afterwards
+        save_strategy="no" if dry else "steps",
+        save_steps=args.save_steps,
+        save_total_limit=args.keep,
+        load_best_model_at_end=False,
+        max_length=args.max_tokens,
+        packing=False,
+        completion_only_loss=True,
+        dataset_num_proc=2,
+        gradient_checkpointing=args.no_unsloth,
+    )
+
+
+def sft_config(SFTConfig, **wanted):
+    """SFTConfig across TRL versions: known renames are tried, anything else unknown is an error rather than a setting
+    dropped in silence."""
+    names = {f.name for f in dataclasses.fields(SFTConfig)}
+    kw = {}
+    for k, v in wanted.items():
+        for cand in [k] + RENAMES.get(k, []):
+            if cand in names:
+                kw[cand] = v
+                break
+        else:
+            raise SystemExit(f"this TRL's SFTConfig has no {k!r} (nor {RENAMES.get(k, [])}); use the pinned TRL")
+    return SFTConfig(**kw)
+
+
+# ---- merge ------------------------------------------------------------------------------------------------------
+def embed_served_template(dest: Path) -> None:
+    """Write the served chat template into the merged model. convert_hf_to_gguf reads tokenizer_config.json's
+    chat_template first and only then chat_template.jinja, so both are set; otherwise the GGUF carries the base's
+    template and the served fine-tune renders prompts differently from training."""
+    tmpl = SERVED_TEMPLATE.read_text(encoding="utf-8")
+    (dest / "chat_template.jinja").write_text(tmpl, encoding="utf-8")
+    tc = dest / "tokenizer_config.json"
+    if tc.is_file():
+        cfg = json.loads(tc.read_text(encoding="utf-8"))
+        cfg["chat_template"] = tmpl
+        tc.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"  chat template: embedded {SERVED_TEMPLATE.name} ({len(tmpl)} B)", file=sys.stderr)
+
+
+def merge(args, adapter: Path, out: Path) -> Path:
+    """The adapter applied to a fresh bf16 base (never to the dequantised 4-bit weights it was trained against), saved
+    as out/merged with the tokenizer, the served chat template and the base's preprocessor files."""
+    import torch
+    from huggingface_hub import hf_hub_download
+    from peft import PeftModel
+    from transformers import AutoModelForImageTextToText, AutoTokenizer
+
+    dest = out / "merged"
+    print(f"merging {adapter} into {args.base} on {args.merge_device} → {dest}", file=sys.stderr)
+    base = AutoModelForImageTextToText.from_pretrained(args.base, dtype=torch.bfloat16, device_map=args.merge_device)
+    model = PeftModel.from_pretrained(base, str(adapter)).merge_and_unload()
+    dest.mkdir(parents=True, exist_ok=True)
+    model.save_pretrained(dest, safe_serialization=True, max_shard_size="4GB")
+    AutoTokenizer.from_pretrained(args.base).save_pretrained(dest)
+    embed_served_template(dest)
+    for name in BASE_FILES:
+        try:
+            shutil.copy(hf_hub_download(args.base, name), dest / name)
+        except Exception as e:  # noqa: BLE001  a base without that file
+            print(f"  {name}: not copied ({e})", file=sys.stderr)
+    print(
+        f"merged {adapter.name} → {dest}\n"
+        f"next: python <llama.cpp>/convert_hf_to_gguf.py {dest} --outtype q8_0 --no-nextn --outfile "
+        f"{out}/<name>-Q8_0.gguf  (--no-nextn: Qwen3.5's MTP head has no weights in the merged model)"
+    )
+    return dest
+
+
+# ---- checkpoint scoring -----------------------------------------------------------------------------------------
+def _dev_loss(model, tok, rows, max_ctx: int) -> float:
+    """Mean per-token NLL on the completion only. The LM head runs on the completion span alone (logits_to_keep), so
+    the [seq, vocab] logits are never built. Sequences longer than max_ctx keep their tail (the completion and as much
+    prompt as fits), so this ranks checkpoints consistently; it is not the exact training loss."""
+    import torch
+    import torch.nn.functional as F
+
+    model.eval()
+    tot_loss, tot_tok = 0.0, 0
+    for r in rows:
+        p = tok(r["prompt"], add_special_tokens=False).input_ids
+        full = tok(r["prompt"] + r["completion"], add_special_tokens=False).input_ids
+        ids = full[-max_ctx:] if len(full) > max_ctx else full
+        n_comp = min(len(full) - len(p), len(ids) - 1)  # at least one token must precede the completion
+        if n_comp <= 0:
+            continue
+        input_ids = torch.tensor([ids], device=model.device)
+        with torch.no_grad():
+            try:
+                logits = model(input_ids=input_ids, logits_to_keep=n_comp + 1).logits
+            except TypeError:  # a forward without logits_to_keep
+                logits = model(input_ids=input_ids).logits[:, -(n_comp + 1) :, :]
+        pred = logits[:, :-1, :].reshape(-1, logits.size(-1))
+        targets = input_ids[:, -n_comp:].reshape(-1)
+        for i in range(0, pred.size(0), 256):  # chunk the fp32 upcast to bound memory
+            tot_loss += F.cross_entropy(pred[i : i + 256].float(), targets[i : i + 256], reduction="sum").item()
+        tot_tok += n_comp
+    return tot_loss / max(tot_tok, 1)
+
+
+def checkpoints_under(out: Path) -> list[Path]:
+    """Saved checkpoints oldest first, then out/adapter (the end of the run) unless it is the last checkpoint's twin."""
+
+    def step(p: Path) -> int:
+        tail = p.name.split("-")[-1]
+        return int(tail) if tail.isdigit() else 0
+
+    ckpts = sorted((out / "checkpoints").glob("checkpoint-*"), key=step)
+    if (out / "adapter" / "adapter_config.json").exists():
+        ckpts.append(out / "adapter")
+    return ckpts
+
+
+def score_checkpoints(args, out: Path) -> Path | None:
+    """Load a clean 4-bit base once, score every checkpoint's dev loss by swapping its adapter in, and return the best
+    (lowest-loss) adapter directory."""
+    from peft import PeftModel
+    from transformers import AutoModelForImageTextToText, AutoTokenizer
+
+    import torch
+
+    ckpts = checkpoints_under(out)
+    if not ckpts:
+        print(f"no checkpoints under {out / 'checkpoints'} and no {out / 'adapter'}", file=sys.stderr)
+        return None
+    _, dev_rows, _, _ = load_runs(args.run, args.max_tokens)
+    if not dev_rows:
+        print("no dev examples; taking the final adapter", file=sys.stderr)
+        return ckpts[-1]
+    rows = random.Random(args.seed).sample(dev_rows, k=min(args.eval_examples, len(dev_rows)))
+    max_ctx = args.eval_max_tokens or args.max_tokens
+    tok = _tokenizer_of(AutoTokenizer.from_pretrained(args.base))
+    base = AutoModelForImageTextToText.from_pretrained(
+        args.base, dtype=torch.bfloat16, device_map={"": 0}, quantization_config=_nf4()
+    )
+    print(f"scoring {len(ckpts)} checkpoints on {len(rows)} dev examples (context ≤{max_ctx})", file=sys.stderr)
+    pm, scores = None, {}
+    for i, ckpt in enumerate(ckpts):
+        name = f"c{i}"
+        if pm is None:
+            pm = PeftModel.from_pretrained(base, str(ckpt), adapter_name=name)
+        else:
+            pm.load_adapter(str(ckpt), adapter_name=name)
+        pm.set_adapter(name)
+        scores[str(ckpt)] = _dev_loss(pm, tok, rows, max_ctx)
+        print(f"  {ckpt.name}: dev_loss {scores[str(ckpt)]:.4f}", file=sys.stderr)
+        if name != "c0":
+            pm.set_adapter("c0")
+            pm.delete_adapter(name)  # keep one extra adapter resident at most
+    best = min(scores, key=scores.get)
+    (out / "pick-best.json").write_text(
+        json.dumps({"eval_max_tokens": max_ctx, "eval_examples": len(rows), "scores": scores, "best": best}, indent=1)
+    )
+    print(f"best: {Path(best).name} (dev_loss {scores[best]:.4f}) → {out}/pick-best.json")
+    del pm, base
+    torch.cuda.empty_cache()
+    return Path(best)
+
+
+# ---- commands ---------------------------------------------------------------------------------------------------
+def cmd_check(args) -> None:
+    from transformers import AutoTokenizer
+
+    train_rows, dev_rows, train_stats, dev_stats = load_runs(args.run, args.max_tokens)
+    if not train_rows:
+        raise SystemExit(f"no training examples in {[str(r / 'train') for r in args.run]}; run prep.py first")
+    tok = _tokenizer_of(AutoTokenizer.from_pretrained(args.base))
+    report = check_tokenizer(tok, train_rows + dev_rows, 200, args.seed)
+    steps = int(len(train_rows) / args.grad_accum * args.epochs)
+    print(
+        json.dumps(
+            {
+                "data": {"train": train_stats, "dev": dev_stats},
+                "tokenizer": report,
+                "plan": {"optimiser_steps": steps, "train_tokens_per_epoch": train_stats.get("tokens", 0)},
+            },
+            indent=1,
+            default=str,
+        )
+    )
+    if not tokenizer_ok(report):
+        raise SystemExit("tokenizer check failed: the prep and this tokenizer disagree; do not train on this")
+
+
+def cmd_train(args, dry: bool) -> None:
+    train_rows, dev_rows, train_stats, dev_stats = load_runs(args.run, args.max_tokens)
+    if not train_rows:
+        raise SystemExit(f"no training examples in {[str(r / 'train') for r in args.run]}; run prep.py first")
+    out = args.out
+    if not dry and (out / "adapter").exists() and not args.resume:
+        raise SystemExit(f"{out}/adapter exists; pick another --out, or --resume a checkpoint")
+    out.mkdir(parents=True, exist_ok=True)
+    summary = {
+        "args": {k: [str(x) for x in v] if isinstance(v, list) else str(v) if isinstance(v, Path) else v
+                 for k, v in vars(args).items() if k != "func"},
+        "data": {"train": train_stats, "dev": dev_stats},
+        "target_modules": TARGET_MODULES,
+    }
+    print(json.dumps(summary["data"]), file=sys.stderr)
+
+    import torch
+    from datasets import Dataset
+
+    model, tok = load_model(args)
+    summary["tokenizer"] = check_tokenizer(tok, train_rows + dev_rows, 50, args.seed)
+    summary["parameters"] = trainable_report(model)
+    print(json.dumps({"tokenizer": summary["tokenizer"], "parameters": summary["parameters"]}), file=sys.stderr)
+    if summary["tokenizer"]["boundary_mismatch"] or not summary["tokenizer"]["eos_is_end"]:
+        raise SystemExit("tokenizer check failed; see `train.py check`")
+
+    from transformers import TrainerCallback
+    from trl import SFTConfig, SFTTrainer
+
+    train_ds = Dataset.from_list([{"prompt": r["prompt"], "completion": r["completion"]} for r in train_rows])
+    cfg = sft_config(SFTConfig, **training_kwargs(args, out, dry))
+    timer = StepTimer()
+    callback = type(
+        "StepTimerCallback",
+        (TrainerCallback,),
+        {
+            "on_step_begin": lambda self, *a, **k: timer.on_step_begin(*a, **k),
+            "on_step_end": lambda self, *a, **k: timer.on_step_end(*a, **k),
+        },
+    )()
+    trainer = SFTTrainer(
+        model=model, processing_class=tok, args=cfg, train_dataset=train_ds, eval_dataset=None, callbacks=[callback]
+    )
+    if not getattr(trainer, "completion_only_loss", True):
+        raise SystemExit("the trainer did not take completion_only_loss; the prompt would be trained on")
+
+    torch.cuda.reset_peak_memory_stats()
+    t0 = time.monotonic()
+    result = trainer.train(resume_from_checkpoint=str(args.resume) if args.resume else None)
+    summary["train"] = {
+        "seconds": round(time.monotonic() - t0),
+        "metrics": result.metrics,
+        "peak_gpu_gb": round(torch.cuda.max_memory_allocated() / 2**30, 2),
+        "step_seconds": timer.seconds[:50],
+        "log_history": trainer.state.log_history[-200:],
+    }
+    if dry:
+        mean_tokens = train_stats["tokens"] / len(train_rows)
+        last = timer.seconds[-1] if timer.seconds else (result.metrics.get("train_runtime") or 1.0)
+        tps = args.grad_accum * mean_tokens / last
+        steps = len(train_rows) // args.grad_accum
+        print(json.dumps({k: v for k, v in summary["train"].items() if k != "log_history"}, indent=1, default=str))
+        print(
+            f"dry run: {summary['train']['peak_gpu_gb']} GB peak for {args.max_tokens}-token sequences; steps took "
+            f"{timer.seconds} s (the first is kernel compilation); at the last step's rate ~{tps:.0f} training "
+            f"tokens/s → ~{steps * last / 3600:.1f} h per epoch of {steps} steps"
+        )
+        return
+    adapter = out / "adapter"
+    model.save_pretrained(adapter)
+    tok.save_pretrained(adapter)
+    (out / "train-summary.json").write_text(json.dumps(summary, indent=1, default=str), encoding="utf-8")
+    print(f"adapter → {adapter}; summary → {out}/train-summary.json")
+    print(f"next, in a fresh process: python {Path(__file__).name} pick {out} --run {' '.join(map(str, args.run))} --merge")
+
+
+def cmd_pick(args) -> None:
+    best = score_checkpoints(args, args.out)
+    if best and args.merge:
+        merge(args, best, args.out)
+
+
+def cmd_merge(args) -> None:
+    if not (args.adapter / "adapter_config.json").exists():
+        raise SystemExit(f"{args.adapter} is not an adapter (no adapter_config.json)")
+    merge(args, args.adapter, args.out)
+
+
+def parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--base", default=DEFAULT_BASE)
+    common.add_argument("--max-tokens", type=int, default=16384, help="drop longer examples; also the sequence cap")
+    common.add_argument("--seed", type=int, default=0)
+    common.add_argument("--merge-device", default="cpu", help="where merge runs: cpu (about 20 GB of RAM) or cuda")
+    runs = argparse.ArgumentParser(add_help=False)
+    runs.add_argument(
+        "--run", type=Path, nargs="+", required=True, help="one or more prep.py runs; reads each <run>/train/"
+    )
+    hyper = argparse.ArgumentParser(add_help=False)
+    hyper.add_argument("--epochs", type=float, default=1.0)
+    hyper.add_argument("--lr", type=float, help="default 2e-4 for QLoRA, 1e-4 for bf16 LoRA")
+    hyper.add_argument("--grad-accum", type=int, default=8, help="the effective batch (the micro-batch is 1)")
+    hyper.add_argument("--lora-r", type=int, default=32)
+    hyper.add_argument("--lora-alpha", type=int, help="default 2 × r")
+    hyper.add_argument("--save-steps", type=int, default=200, help="save a checkpoint every N steps")
+    hyper.add_argument("--keep", type=int, default=8, help="how many recent checkpoints to keep for `pick`")
+    hyper.add_argument("--bf16-lora", action="store_true", help="LoRA on the bf16 base instead of QLoRA (24 GB+)")
+    hyper.add_argument("--no-unsloth", action="store_true", help="transformers + peft (+ bitsandbytes) instead")
+    hyper.add_argument("--resume", type=Path, help="a checkpoint directory to resume from")
+
+    sub = ap.add_subparsers(dest="command", required=True)
+    sub.add_parser("check", parents=[common, runs, hyper], help="data and tokenizer only").set_defaults(
+        func=cmd_check
+    )
+    for name, dry in (("dry-run", True), ("train", False)):
+        p = sub.add_parser(name, parents=[common, runs, hyper], help="three steps" if dry else "train")
+        p.add_argument("--out", type=Path, required=True, help="the model's directory")
+        p.set_defaults(func=lambda a, dry=dry: cmd_train(a, dry))
+    p = sub.add_parser("pick", parents=[common, runs], help="score the checkpoints, merge the best")
+    p.add_argument("out", type=Path, help="the trained model's directory (holds checkpoints/ and adapter/)")
+    p.add_argument("--merge", action="store_true", help="merge the best into OUT/merged")
+    p.add_argument("--eval-examples", type=int, default=60, help="dev examples to score each checkpoint on")
+    p.add_argument("--eval-max-tokens", type=int, default=0, help="context cap when scoring (0: --max-tokens)")
+    p.set_defaults(func=cmd_pick)
+    p = sub.add_parser("merge", parents=[common], help="merge one adapter into OUT/merged")
+    p.add_argument("adapter", type=Path)
+    p.add_argument("--out", type=Path, required=True)
+    p.set_defaults(func=cmd_merge)
+    return ap
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parser().parse_args(argv)
+    if args.command in ("dry-run", "train") and not args.no_unsloth:
+        try:
+            import unsloth  # noqa: F401  before transformers, or its patches are skipped
+        except ImportError:
+            pass
+    try:
+        import transformers  # noqa: F401
+    except ImportError as e:
+        raise SystemExit(
+            f"transformers is not importable from {sys.executable} ({e}); activate the training venv "
+            "(training/setup.sh makes it)"
+        )
+    if hasattr(args, "lora_r"):
+        args.lora_alpha = args.lora_alpha or 2 * args.lora_r
+        args.lr = args.lr or (1e-4 if args.bf16_lora else 2e-4)
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

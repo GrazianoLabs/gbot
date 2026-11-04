@@ -1,0 +1,93 @@
+"""Tests of prep.py's pure parts (no transformers needed): python3 -m unittest discover -s training/python"""
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import prep
+
+
+def record(session: str, first: str, *, agent: str = "mail-assistant", turn: int = 0) -> dict:
+    return {
+        "messages": [
+            {"role": "system", "content": "You are an agent."},
+            {"role": "user", "content": first},
+            {"role": "assistant", "content": "ok"},
+        ],
+        "tools": [],
+        "metadata": {"agent": agent, "session_id": session, "turn_index": turn},
+    }
+
+
+class SplitTest(unittest.TestCase):
+    def test_replays_of_one_turn_share_a_group(self):
+        # gbot eval replay writes one session per sample: <suite>:<case>:<sample>.
+        a = record("replay:turn-7:0", "Is the fix in?")
+        b = record("replay:turn-7:1", "Is the fix in?")
+        c = record("replay:turn-8:0", "What's the weather?")
+        self.assertEqual(prep.split_key(a, "opening"), prep.split_key(b, "opening"))
+        self.assertNotEqual(prep.split_key(a, "opening"), prep.split_key(c, "opening"))
+        self.assertNotEqual(prep.split_key(a, "session"), prep.split_key(b, "session"))
+
+    def test_the_agent_is_part_of_the_group(self):
+        a = record("s1", "hello", agent="mail-assistant")
+        b = record("s2", "hello", agent="researcher")
+        self.assertNotEqual(prep.split_key(a, "opening"), prep.split_key(b, "opening"))
+
+    def test_dev_takes_whole_groups(self):
+        records = [record(f"r:{n % 10}:{k}", f"question {n % 10}") for n in range(10) for k in range(4)]
+        dev = prep.split_dev(records, 0.2, 0, "opening")
+        self.assertEqual(len(dev), 2)
+        for key in dev:
+            members = [r for r in records if prep.split_key(r, "opening") == key]
+            self.assertEqual(len(members), 4)
+
+
+class RecordsTest(unittest.TestCase):
+    def test_load_records_numbers_them_and_reads_sft_chat(self):
+        with tempfile.TemporaryDirectory() as dir:
+            (Path(dir) / "sft_chat").mkdir()
+            lines = [json.dumps(record("b", "two")), json.dumps(record("a", "one")), ""]
+            (Path(dir) / "sft_chat" / "shard-0.jsonl").write_text("\n".join(lines))
+            recs = prep.load_records(Path(dir))
+        self.assertEqual([r["metadata"]["session_id"] for r in recs], ["a", "b"])
+        self.assertEqual([r["metadata"]["record"] for r in recs], [0, 1])
+
+    def test_normalise_parses_string_arguments(self):
+        msgs = [
+            {"role": "assistant", "content": None, "tool_calls": [{"function": {"name": "f", "arguments": '{"x": 1}'}}]},
+            {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "g", "arguments": "nope"}}]},
+        ]
+        out, problems = prep.normalise(msgs)
+        self.assertEqual(out[0]["content"], "")
+        self.assertEqual(out[0]["tool_calls"][0]["function"]["arguments"], {"x": 1})
+        self.assertEqual(problems, ["arguments not JSON: g"])
+        self.assertEqual(msgs[0]["tool_calls"][0]["function"]["arguments"], '{"x": 1}')  # the input is left alone
+
+
+class ToolCallTest(unittest.TestCase):
+    COMPLETION = (
+        "<tool_call>\n<function=search>\n<parameter=query>\ntinyparse\n</parameter>\n"
+        "<parameter=archived>\nFalse\n</parameter>\n<parameter=limit>\nNone\n</parameter>\n"
+        "</function>\n</tool_call><|im_end|>"
+    )
+    MESSAGE = {"tool_calls": [{"function": {"name": "search", "arguments": {"query": "tinyparse", "archived": False, "limit": None}}}]}
+
+    def test_check_calls_accepts_a_full_render(self):
+        self.assertIsNone(prep.check_calls(self.COMPLETION, self.MESSAGE))
+
+    def test_check_calls_names_a_missing_call(self):
+        two = {"tool_calls": self.MESSAGE["tool_calls"] * 2}
+        self.assertEqual(prep.check_calls(self.COMPLETION, two), "tool_call_render: 1 blocks for 2 calls")
+
+    def test_clean_params_writes_json_literals_and_drops_nulls(self):
+        out = prep.clean_params(self.COMPLETION, self.MESSAGE)
+        self.assertIn("<parameter=archived>\nfalse\n</parameter>\n", out)
+        self.assertNotIn("limit", out)
+        self.assertTrue(out.endswith("</tool_call><|im_end|>"))
+
+
+if __name__ == "__main__":
+    unittest.main()
