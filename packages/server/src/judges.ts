@@ -79,6 +79,63 @@ export async function judgeRollout(
 	);
 }
 
+export interface JudgeUnratedOptions extends JudgeRolloutOptions {
+	/** Judges asked at once. Default 4. */
+	readonly concurrency?: number;
+	readonly now?: () => number;
+	/** Called after each verdict, such as to show progress or stop at a budget. */
+	readonly onVerdict?: (rollout: Rollout, verdict: Verdict) => void;
+}
+
+/**
+ * Judge the turns that have no reward yet, such as a backlog of live traffic before a training export, and give each
+ * the judge's score as its reward (`gbot.reward.source` is `judge`). Rated turns pass through unchanged. Returns the
+ * rollouts in their order, how many were judged, and what the judge cost.
+ */
+export async function judgeUnrated(
+	rollouts: readonly Rollout[],
+	rubric: string | readonly Criterion[],
+	models: Models,
+	options: JudgeUnratedOptions = {},
+): Promise<{ rollouts: Rollout[]; judged: number; costUsd: number }> {
+	const out = [...rollouts];
+	const todo = out.flatMap((rollout, index) => (rollout.reward === null ? [index] : []));
+	const now = options.now ?? Date.now;
+	let costUsd = 0;
+	let next = 0;
+	const work = async () => {
+		while (next < todo.length) {
+			const index = todo[next++] as number;
+			const rollout = out[index] as Rollout;
+			const verdict = await judgeRollout(rollout, rubric, models, options);
+			costUsd += verdict.costUsd;
+			out[index] = {
+				...rollout,
+				reward: verdict.score,
+				gbot: {
+					...rollout.gbot,
+					reward: {
+						source: "judge",
+						signals: [
+							{
+								score: verdict.score,
+								kind: "judge",
+								source: "judge",
+								weight: 1,
+								at: new Date(now()).toISOString(),
+								note: verdict.reason.slice(0, 2000),
+							},
+						],
+					},
+				},
+			};
+			options.onVerdict?.(rollout, verdict);
+		}
+	};
+	await Promise.all(Array.from({ length: Math.max(1, options.concurrency ?? 4) }, work));
+	return { rollouts: out, judged: todo.length, costUsd };
+}
+
 function criteriaOf(rubric: string | readonly Criterion[]): readonly Criterion[] {
 	const criteria: readonly Criterion[] =
 		typeof rubric === "string" ? [{ name: "rubric", description: rubric }] : rubric;

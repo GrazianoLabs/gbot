@@ -478,8 +478,12 @@ export interface SftExample {
 		readonly agent: string;
 		readonly conversation_id: string;
 		readonly turn_index: number;
-		readonly reward: number;
+		/** `null` for an unrated turn kept by `unrated: "clean"`. */
+		readonly reward: number | null;
+		/** `eval`, `feedback`, `implicit`, `judge`, or `clean` (unrated, kept for its clean signals). */
 		readonly reward_source: string;
+		/** An estimate of the example's length in tokens (`approxTokens()`). */
+		readonly tokens: number;
 		/** The models that wrote the turn. */
 		readonly models: readonly string[];
 	};
@@ -546,47 +550,129 @@ export function writtenByClaude(rollout: Rollout): boolean {
 	return rolloutModels(rollout).some((model) => /claude/i.test(model));
 }
 
+/** A model ID, or a pattern with `*` (such as `claude-*`), as a regular expression. */
+function modelPattern(text: string): RegExp {
+	const escaped = text.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"));
+	return new RegExp(`^${escaped.join(".*")}$`);
+}
+
 /**
  * The turns that may go into a training export: by default every turn no Claude model wrote, since Anthropic's terms
  * limit using Claude's outputs to train other models. `includeModels` lets turns by those models in anyway, at your
- * own judgment of the terms.
+ * own judgment of the terms: model IDs, or patterns such as `claude-*`. Other providers' terms can have similar
+ * limits; their turns are kept, so check those terms too.
  */
 export function trainingRollouts(
 	rollouts: readonly Rollout[],
 	options: { readonly includeModels?: readonly string[] } = {},
 ): { kept: Rollout[]; leftOut: number } {
-	const included = new Set(options.includeModels ?? []);
+	const included = (options.includeModels ?? []).map(modelPattern);
 	const kept = rollouts.filter(
-		(rollout) => !rolloutModels(rollout).some((model) => /claude/i.test(model) && !included.has(model)),
+		(rollout) =>
+			!rolloutModels(rollout).some(
+				(model) => /claude/i.test(model) && !included.some((pattern) => pattern.test(model)),
+			),
 	);
 	return { kept, leftOut: rollouts.length - kept.length };
+}
+
+export interface SftOptions {
+	/** The lowest reward a rated turn may have. Default 0.8. */
+	readonly minReward?: number;
+	/**
+	 * Turns no one rated: `skip` them (the default), or keep the `clean` ones: the turn finished with a final answer,
+	 * no request failed, and no tool call returned an error. A correction from the owner rates a turn 0, so a
+	 * corrected turn is never clean.
+	 */
+	readonly unrated?: "skip" | "clean";
+	/** Leave out examples longer than this many tokens (by `approxTokens()`). */
+	readonly maxTokens?: number;
+	/** Keep one copy of examples with the same messages. Default true. */
+	readonly dedupe?: boolean;
+}
+
+/** Whether a turn ended well by its own signals: a final answer, no failed request, no tool error. */
+export function cleanTurn(rollout: Rollout): boolean {
+	const signals = rollout.gbot.signals;
+	return rollout.response.status === "completed" && !signals.unanswered && !signals.error && signals.tool_errors === 0;
+}
+
+/**
+ * An estimate of a training example's length in tokens: its messages and tools as JSON, at four characters a token.
+ * The trainer's own tokenizer gives the exact count.
+ */
+export function approxTokens(example: { readonly messages: unknown; readonly tools: unknown }): number {
+	return Math.ceil(JSON.stringify([example.messages, example.tools]).length / 4);
 }
 
 /**
  * The turns whose reward is at least `minReward`, as supervised fine-tuning examples in the chat format (`messages`
  * with `system`, `user`, `assistant` with `tool_calls`, and `tool` roles, plus `tools`): rejection sampling, the
- * usual first step before RL. Turns without a reward are left out. Pass the rollouts through `trainingRollouts()`
- * first, as `gbot export --sft` does.
+ * usual first step before RL. Unrated turns are left out unless `unrated` is `clean`. Pass the rollouts through
+ * `trainingRollouts()` first, as `gbot export --sft` does.
  */
-export function sftExamples(rollouts: readonly Rollout[], minReward = 0.8): SftExample[] {
+export function sftExamples(rollouts: readonly Rollout[], options: number | SftOptions = {}): SftExample[] {
+	const settings: SftOptions = typeof options === "number" ? { minReward: options } : options;
+	const minReward = settings.minReward ?? 0.8;
+	const seen = new Set<string>();
 	const examples: SftExample[] = [];
 	for (const rollout of rollouts) {
-		if (rollout.reward === null || rollout.reward < minReward) continue;
+		const rated = rollout.reward !== null;
+		if (rated ? (rollout.reward as number) < minReward : settings.unrated !== "clean" || !cleanTurn(rollout))
+			continue;
 		const { prompt, completion } = chatMessages(rollout);
+		const messages = [...prompt, ...completion];
+		const tools = chatTools(rollout);
+		const tokens = approxTokens({ messages, tools });
+		if (settings.maxTokens !== undefined && tokens > settings.maxTokens) continue;
+		if (settings.dedupe !== false) {
+			const key = JSON.stringify(messages);
+			if (seen.has(key)) continue;
+			seen.add(key);
+		}
 		examples.push({
-			messages: [...prompt, ...completion],
-			tools: chatTools(rollout),
+			messages,
+			tools,
 			metadata: {
 				agent: rollout.gbot.agent,
 				conversation_id: rollout.gbot.conversation_id,
 				turn_index: rollout.gbot.turn_index,
 				reward: rollout.reward,
-				reward_source: rollout.gbot.reward?.source ?? "eval",
+				reward_source: rated ? (rollout.gbot.reward?.source ?? "eval") : "clean",
+				tokens,
 				models: rolloutModels(rollout),
 			},
 		});
 	}
 	return examples;
+}
+
+/** Counts that describe a training export: examples by model and by reward source, and their lengths in tokens. */
+export interface TrainingStats {
+	readonly examples: number;
+	readonly models: Record<string, number>;
+	readonly sources: Record<string, number>;
+	readonly tokens: { readonly median: number; readonly max: number; readonly total: number };
+}
+
+export function trainingStats(examples: readonly SftExample[]): TrainingStats {
+	const models: Record<string, number> = {};
+	const sources: Record<string, number> = {};
+	for (const example of examples) {
+		for (const model of example.metadata.models) models[model] = (models[model] ?? 0) + 1;
+		sources[example.metadata.reward_source] = (sources[example.metadata.reward_source] ?? 0) + 1;
+	}
+	const lengths = examples.map((example) => example.metadata.tokens).sort((a, b) => a - b);
+	return {
+		examples: examples.length,
+		models,
+		sources,
+		tokens: {
+			median: lengths[Math.floor((lengths.length - 1) / 2)] ?? 0,
+			max: lengths.at(-1) ?? 0,
+			total: lengths.reduce((sum, n) => sum + n, 0),
+		},
+	};
 }
 
 /** One line of a DPO export, in the conversational preference format TRL reads. */
