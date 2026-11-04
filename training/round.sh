@@ -182,7 +182,7 @@ mkdir -p $OUT
 [ -e $OUT/$name ] && { echo "round: $OUT/$name exists; pick another name" >&2; exit 1; }
 nohup ./sft_train.py --run$runs --out $OUT/$name --epochs 1 --lr 2e-4 --grad-accum 8 --lora-r 32 --lora-alpha 64 \\
 	--pick-best --merge >$OUT/$name.log 2>&1 </dev/null &
-echo "round: training $name in the background (pid \$!); follow it with: tail -f $OUT/$name.log"
+echo "round: training $name in the background on $HOST (pid \$!); follow it with: ssh $HOST tail -f $OUT/$name.log"
 EOF
 	;;
 convert)
