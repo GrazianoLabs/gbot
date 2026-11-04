@@ -165,7 +165,7 @@ export interface GbotConfig extends Partial<AgentConfig> {
 	/**
 	 * OpenAI-compatible model servers, such as vLLM, Ollama or llama.cpp, by the provider name agents use in `model`:
 	 * `providers: { local: { baseUrl: "http://127.0.0.1:11434/v1", models: [{ id: "qwen3:14b" }] } }` and then
-	 * `model: { provider: "local", modelId: "qwen3:14b" }`. Anthropic, OpenAI, Google and OpenRouter need no entry.
+	 * `model: { provider: "local", modelId: "qwen3:14b" }`. Anthropic, OpenAI, xAI and OpenRouter need no entry.
 	 */
 	readonly providers?: ProviderSettings;
 	/** Storage directory, shared by the agents: each lives in `<storage>/<agent name>.sqlite`. Default `.data`. */

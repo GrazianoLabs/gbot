@@ -23,7 +23,7 @@ describe("providers", () => {
 			providers: { local: { baseUrl: "http://127.0.0.1:1/v1/", models: [{ id: "qwen3:14b", images: true }] } },
 		});
 		expect(models.getProviders().map((provider) => provider.id)).toEqual(
-			expect.arrayContaining(["anthropic", "openai", "google", "openrouter", "local"]),
+			expect.arrayContaining(["anthropic", "openai", "xai", "openrouter", "local"]),
 		);
 		const model = models.getModel("local", "qwen3:14b");
 		expect(model).toMatchObject({
@@ -56,14 +56,12 @@ describe("providers", () => {
 			{ where: "agent b", ref: { provider: "openai", modelId: "gpt-9-mega" } },
 		];
 		const error = await checkModels(models, uses).catch((caught: Error) => caught);
-		expect((error as Error).message).toMatch(
-			/^agent a: no provider nope; known: anthropic, openai, google, openrouter/,
-		);
+		expect((error as Error).message).toMatch(/^agent a: no provider nope; known: anthropic, openai, xai, openrouter/);
 		expect((error as Error).message).toContain("agent b: openai has no model gpt-9-mega; try ");
-		if (!process.env.GEMINI_API_KEY) {
+		if (!process.env.XAI_API_KEY) {
 			await expect(
-				checkModels(models, [{ where: "agent c", ref: { provider: "google", modelId: "gemini-3.5-flash" } }]),
-			).rejects.toThrow("agent c: google has no API key: set GEMINI_API_KEY");
+				checkModels(models, [{ where: "agent c", ref: { provider: "xai", modelId: "grok-4.3" } }]),
+			).rejects.toThrow("agent c: xai has no API key: set XAI_API_KEY");
 		}
 	});
 

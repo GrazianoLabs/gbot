@@ -1082,7 +1082,7 @@ touch ~/.config/gbot/gbot.env ~/.config/gbot/tunnel.env && chmod 600 ~/.config/g
 | Variable | File | Needed for |
 | --- | --- | --- |
 | `ANTHROPIC_API_KEY` | `gbot.env` | Claude. Without the key of the agents' provider, `gbot serve` refuses to start unless given `--faux` |
-| `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` | `gbot.env` | Agents on [other providers](#model-providers) |
+| `OPENAI_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY` | `gbot.env` | Agents on [other providers](#model-providers) |
 | `GBOT_MODEL` | `gbot.env` | The examples' configs: the model, default `claude-haiku-5-5` |
 | `GBOT_TOKEN` | `gbot.env` | The API's bearer token. Make it with `openssl rand -hex 32`; without it a new one is printed at each start |
 | `SENDGRID_API_KEY` | `gbot.env` | [Email](#email): a SendGrid key with Mail Send only |
@@ -1742,11 +1742,11 @@ config lists under `providers`:
 | --- | --- | --- | --- |
 | Anthropic | `anthropic` | `ANTHROPIC_API_KEY` | `claude-haiku-5-5`, `claude-sonnet-5-5` |
 | OpenAI | `openai` | `OPENAI_API_KEY` | `gpt-5.4-mini`, `gpt-5-nano` |
-| Google | `google` | `GEMINI_API_KEY` | `gemini-3.5-flash`, `gemini-3.1-pro-preview` |
+| xAI (Grok) | `xai` | `XAI_API_KEY` | `grok-4.3`, `grok-4.7` |
 | OpenRouter | `openrouter` | `OPENROUTER_API_KEY` | `qwen/qwen3-32b`, `anthropic/claude-haiku-5.5` |
 | Your own server | the name under `providers` | `apiKey`, if the server wants one | what the server serves |
 
-These are the providers gbot tests. A model that names any other pi-ai provider, such as `mistral`, `groq` or
+These are the providers gbot tests. A model that names any other pi-ai provider, such as `google` (Gemini), `mistral`, `groq` or
 `deepseek`, loads that provider too, with a log line saying gbot does not test it.
 
 ### Model providers
@@ -1784,7 +1784,7 @@ start with every problem in one message:
 
 ```text
 gbot: agent mail-assistant: openai has no model gpt-9-mega; try gpt-4.1-mini, gpt-5.4-mini
-agent researcher: google has no API key: set GEMINI_API_KEY
+agent researcher: xai has no API key: set XAI_API_KEY
 (or pass --faux for an offline echo model)
 ```
 
@@ -1860,7 +1860,7 @@ The [training-export](../examples/training-export/src/main.ts) example runs a su
 then makes SFT examples and a DPO pair from the open model's turns only.
 
 The [providers-agent](../examples/providers-agent/src/main.ts) example runs one agent on a stand-in OpenAI-compatible
-server offline, and also on Claude, GPT and Gemini when their keys are set.
+server offline, and also on Claude, GPT and Grok when their keys are set.
 
 ## 10. The agent's computer
 

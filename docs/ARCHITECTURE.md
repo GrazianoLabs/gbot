@@ -12,7 +12,7 @@ summary. How to use what exists today is in the [Programmer's Manual](PROGRAMMER
 | Question | Decision |
 | --- | --- |
 | Language | TypeScript, using pi-durable directly |
-| Model providers | Anthropic only to start; from milestone 8 (decided 2026-11-03) also OpenAI, Google, OpenRouter and OpenAI-compatible servers for open-weights models, tested live on a self-hosted GPU server |
+| Model providers | Anthropic only to start; from milestone 8 (decided 2026-11-03) also OpenAI, xAI (Grok), OpenRouter and OpenAI-compatible servers for open-weights models, tested live on a self-hosted GPU server |
 | Channels | HTTP first, then email (SendGrid: Mail Send API out, Inbound Parse webhook in) and Telegram (webhooks, secret-token header) |
 | Agent's computer | Firecracker microVMs from day one (Linux host with KVM) |
 | Host | Any Linux x86_64 machine with KVM, prepared by `infra/firecracker/setup.sh`; gbot server and microVM on one machine. The development host is `nucbox` on Marco's LAN (13th-gen Intel i7 with VT-x, 16 cores, 31 GB RAM) |
@@ -218,7 +218,7 @@ log probabilities are not available from Anthropic's API and are left out.
    open-weights models are tested live only on a self-hosted server (a 16 GB GPU machine on the LAN). PRs: (a)
    providers; (b) a model per job and portable Claude-only features; (c) open weights and training exports; (d) users
    and roles; (e) a conversation per user; (f) a computer account per user; (g) MCP servers in the VM; (h) OAuth sign-in
-   for MCP servers. *(M8 (a): Anthropic, OpenAI, Google and OpenRouter registered by default, OpenAI-compatible servers
+   for MCP servers. *(M8 (a): Anthropic, OpenAI, xAI (Grok; Google before 2026-11-04) and OpenRouter registered by default, OpenAI-compatible servers
    under `providers`, other pi-ai providers on request, and a start-up check of every agent's model and key. M8 (b):
    a `models` map for helpers, compaction, auto-review and the feedback judge, each falling back to the agent's model
    when Claude has no key; computer use refused at start on a model that cannot read images. M8 (c): `gbot export --dpo`, `--from <rollouts.jsonl>`,
