@@ -8,8 +8,12 @@
 #   training/setup.sh [--dry-run] llama     llama.cpp at a pinned commit, with llama-server built for CUDA
 #   training/setup.sh [--dry-run] all       train, convert and llama
 #
-# It needs uv (https://docs.astral.sh/uv/), git, cmake and the CUDA toolkit's nvcc, whose major version must be the
-# one torch was built for (12 for cu126). About 15 GB of disk; the base model (19 GB) downloads on first use.
+# It needs uv (https://docs.astral.sh/uv/), git and cmake. causal-conv1d comes as a prebuilt wheel when one matches
+# torch and CUDA; otherwise it compiles, with a CUDA 12 nvcc (found on PATH, in $CUDA_HOME or /usr/local/cuda-12*).
+# About 15 GB of disk; the base model downloads on first use (19 GB for Qwen3.5-9B).
+#
+# A machine with venvs made by hand needs none of this: point round.sh at them with GBOT_TRAIN_VENV,
+# GBOT_CONVERT_VENV and GBOT_LLAMA_CPP.
 #
 # Settings, from the environment:
 #   GBOT_TRAIN_HOME     where it all goes                    ~/gbot-train
@@ -50,9 +54,21 @@ need() {
 	}
 }
 
+# The first nvcc with major version 12: $CUDA_HOME's, the one on PATH, or /usr/local/cuda-12*'s.
+nvcc12() {
+	local candidate version
+	for candidate in "${CUDA_HOME:-/nonexistent}/bin/nvcc" "$(command -v nvcc || true)" /usr/local/cuda-12*/bin/nvcc; do
+		[ -x "$candidate" ] || continue
+		version=$("$candidate" --version | sed -n 's/.*release \([0-9.]*\).*/\1/p')
+		[ "${version%%.*}" = 12 ] && echo "$candidate" && return 0
+	done
+	return 1
+}
+
 check() {
 	echo "GPU: $(nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader 2>/dev/null || echo none)"
-	echo "nvcc: $(nvcc --version 2>/dev/null | sed -n 's/.*release \([0-9.]*\).*/\1/p' || true)"
+	echo "nvcc on PATH: $(nvcc --version 2>/dev/null | sed -n 's/.*release \([0-9.]*\).*/\1/p' || echo none)"
+	echo "CUDA 12 nvcc: $(nvcc12 || echo "none (causal-conv1d then needs a prebuilt wheel)")"
 	echo "uv: $(uv --version 2>/dev/null || echo missing)"
 	for venv in .venv .convert; do
 		if [ -x "$HOME_DIR/$venv/bin/python" ]; then
@@ -70,16 +86,23 @@ check() {
 }
 
 train_venv() {
-	need uv "install it from https://docs.astral.sh/uv/getting-started/installation/"
-	need nvcc "causal-conv1d compiles against the CUDA toolkit; install the one matching torch's CUDA major"
+	need uv "install it with: curl -LsSf https://astral.sh/uv/install.sh | sh"
 	run mkdir -p "$HOME_DIR"
 	run uv venv "$HOME_DIR/.venv" --python 3.12
 	# cu126 first, PyPI for the rest; unsafe-best-match lets the +cu126 torch win over PyPI's.
 	run uv pip install --python "$HOME_DIR/.venv/bin/python" --index-strategy unsafe-best-match \
 		--index-url "$TORCH_INDEX" --extra-index-url https://pypi.org/simple -r "$HERE/python/requirements-train.txt"
-	# causal-conv1d compiles; without --no-build-isolation uv's build sandbox pulls another torch and the build fails.
-	CAUSAL_CONV1D_FORCE_BUILD=TRUE run uv pip install --python "$HOME_DIR/.venv/bin/python" --no-build-isolation \
-		causal-conv1d==1.7.0
+	# causal-conv1d's setup fetches a prebuilt wheel for this torch and CUDA when there is one, and compiles otherwise.
+	# --no-build-isolation keeps uv's build sandbox from pulling another torch.
+	if ! run uv pip install --python "$HOME_DIR/.venv/bin/python" --no-build-isolation causal-conv1d==1.7.0; then
+		local nvcc
+		nvcc=$(nvcc12) || {
+			echo "setup: no prebuilt causal-conv1d wheel fits, and compiling it needs a CUDA 12 nvcc; install the CUDA 12 toolkit (or set CUDA_HOME) and run setup.sh train again" >&2
+			exit 1
+		}
+		CUDA_HOME="$(dirname "$(dirname "$nvcc")")" PATH="$(dirname "$nvcc"):$PATH" CAUSAL_CONV1D_FORCE_BUILD=TRUE \
+			run uv pip install --python "$HOME_DIR/.venv/bin/python" --no-build-isolation causal-conv1d==1.7.0
+	fi
 	run "$HOME_DIR/.venv/bin/python" -c 'import torch, transformers, trl, peft, unsloth, fla, causal_conv1d
 from transformers import AutoConfig
 print(torch.__version__, torch.cuda.get_device_name(0), "transformers", transformers.__version__, "trl", trl.__version__)

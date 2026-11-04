@@ -89,5 +89,29 @@ class ToolCallTest(unittest.TestCase):
         self.assertTrue(out.endswith("</tool_call><|im_end|>"))
 
 
+
+
+
+class ProfileTest(unittest.TestCase):
+    def test_qwen_profile_has_its_template_and_targets(self):
+        from profiles import profile
+
+        prof = profile("qwen3.5")
+        self.assertTrue(prof.template_path().is_file())
+        self.assertIn("linear_attn", prof.target_modules)
+        self.assertEqual(prof.convert_flags, ("--no-nextn",))
+
+    def test_a_profile_without_a_tool_call_pattern_checks_only_the_end(self):
+        import dataclasses
+
+        from profiles import QWEN35
+
+        plain = dataclasses.replace(QWEN35, tool_call=None, tool_param=None, json_literals=False)
+        two = {"tool_calls": ToolCallTest.MESSAGE["tool_calls"] * 2}
+        self.assertIsNone(prep.check_calls(ToolCallTest.COMPLETION, two, plain))
+        self.assertEqual(prep.clean_params(ToolCallTest.COMPLETION, two, plain), ToolCallTest.COMPLETION)
+        self.assertEqual(prep.check_calls("<tool_call>…", two, plain), "tool_call_render: no end token")
+
+
 if __name__ == "__main__":
     unittest.main()

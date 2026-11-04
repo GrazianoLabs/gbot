@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render gbot's SFT export into prompt/completion rows for training a Qwen3.5 model.
+"""Render gbot's SFT export into prompt/completion rows for training an open-weights model.
 
 Reads the chat records `gbot export --sft` writes ({messages, tools, metadata}: a system message, the conversation,
 assistant messages with tool_calls, tool results, the final text) and renders each one through the chat template the
@@ -33,8 +33,9 @@ the turns of one conversation, and the replays of one live turn to several teach
 --split-by session groups by metadata.session_id instead, which keeps a replay's samples apart: dev then shares
 prompts with train and its loss flatters the model.
 
-The template is chat_template.qwen3.5.jinja next to this script, the one train.py embeds in the merged model, so
-what is trained, what is converted and what is served agree. Needs ``transformers`` (the tokenizer of --base).
+The template is the --profile's (profiles.py; qwen3.5 by default: chat_template.qwen3.5.jinja), the one train.py embeds
+in the merged model, so what is trained, what is converted and what is served agree. The tool-call notes above are
+Qwen3.5's; another profile names its own rendering, or skips the call check. Needs ``transformers`` (the tokenizer of --base).
 --server checks a sample of prompts against a llama.cpp server's /apply-template, the rendering that matters.
 
   python prep.py --run ~/gbot-sft/data/gbot-r1
@@ -49,7 +50,6 @@ import hashlib
 import json
 import os
 import random
-import re
 import sys
 import time
 import urllib.error
@@ -57,14 +57,7 @@ import urllib.request
 from collections import Counter
 from pathlib import Path
 
-DEFAULT_BASE = "Qwen/Qwen3.5-9B"
-TEMPLATE = Path(__file__).resolve().parent / "chat_template.qwen3.5.jinja"
-ASSISTANT_HEAD = "<|im_start|>assistant\n"
-END = "<|im_end|>"
-
-# The XML tool-call block the Qwen3.5 template renders (and llama.cpp parses back).
-XML_CALL = re.compile(r"<tool_call>\n<function=(?P<name>[^>\n]+)>\n(?P<params>.*?)</function>\n</tool_call>", re.S)
-XML_PARAM = re.compile(r"<parameter=(?P<key>[^>\n]+)>\n(?P<value>.*?)\n</parameter>\n", re.S)
+from profiles import QWEN35, PROFILES, Profile, profile
 
 
 # ---- records ----------------------------------------------------------------------------------------------------
@@ -152,30 +145,34 @@ def common_prefix_len(a: str, b: str) -> int:
     return i
 
 
-def check_calls(completion: str, message: dict) -> str | None:
-    """The rendered XML must carry every call of the message, in order, with every argument; returns the first problem
-    or None."""
+def check_calls(completion: str, message: dict, prof: Profile = QWEN35) -> str | None:
+    """The rendered calls must carry every call of the message, in order, with every argument; returns the first
+    problem or None. A profile without a tool-call pattern only checks the end token."""
     expected = [c.get("function") or {} for c in message.get("tool_calls") or []]
-    found = XML_CALL.findall(completion)
+    if expected and not completion.endswith(prof.end):
+        return "tool_call_render: no end token"
+    if prof.tool_call is None or prof.tool_param is None:
+        return None
+    found = [(m.group("name"), m.group("params")) for m in prof.tool_call.finditer(completion)]
     if len(found) != len(expected):
         return f"tool_call_render: {len(found)} blocks for {len(expected)} calls"
     for (name, params), fn in zip(found, expected):
         if name != fn.get("name"):
             return f"tool_call_render: name {name!r} != {fn.get('name')!r}"
-        keys = [k for k, _ in XML_PARAM.findall(params)]
+        keys = [m.group("key") for m in prof.tool_param.finditer(params)]
         if keys != list((fn.get("arguments") or {}).keys()):
             return f"tool_call_render: parameters {keys} != {list((fn.get('arguments') or {}).keys())}"
-    if expected and not completion.endswith(END):
-        return "tool_call_render: no end token"
     return None
 
 
-def clean_params(completion: str, message: dict) -> str:
+def clean_params(completion: str, message: dict, prof: Profile = QWEN35) -> str:
     """The target's tool-call parameters as they should be generated: booleans as JSON literals, which llama.cpp parses
     back to typed values, and null-valued parameters left out ("None" as text would reach the tool as a string)."""
+    if not prof.json_literals or prof.tool_call is None:
+        return completion
     calls = [c.get("function") or {} for c in message.get("tool_calls") or []]
     out, pos = [], 0
-    for m, fn in zip(XML_CALL.finditer(completion), calls):
+    for m, fn in zip(prof.tool_call.finditer(completion), calls):
         params = m.group("params")
         for k, v in (fn.get("arguments") or {}).items():
             if v is None:
@@ -189,7 +186,7 @@ def clean_params(completion: str, message: dict) -> str:
     return "".join(out) + completion[pos:]
 
 
-def examples_for(tok, record: dict, max_tokens: int) -> tuple[list[dict], list[dict]]:
+def examples_for(tok, record: dict, max_tokens: int, prof: Profile = QWEN35) -> tuple[list[dict], list[dict]]:
     """Prompt/completion pairs for the assistant steps of the record's last turn; the dropped ones carry a reason."""
     meta = record["metadata"]
     msgs, problems = normalise(record["messages"])
@@ -221,22 +218,22 @@ def examples_for(tok, record: dict, max_tokens: int) -> tuple[list[dict], list[d
             continue
         gen_tail, body = prompt[len(before) :], full[len(before) :]
         cut = common_prefix_len(body, gen_tail)
-        if cut < len(ASSISTANT_HEAD) or not body.startswith(ASSISTANT_HEAD):
+        if cut < len(prof.assistant_head) or not body.startswith(prof.assistant_head):
             dropped.append({**info, "reason": "rendered message does not start with the assistant head"})
             continue
         think_ok = cut == len(gen_tail)  # the message carries the think block the prompt ends with
         completion = body[cut:].rstrip("\n")
-        if not completion.endswith(END):
+        if not completion.endswith(prof.end):
             dropped.append({**info, "reason": "completion does not end with the end token"})
             continue
-        if completion == END:
+        if completion == prof.end:
             dropped.append({**info, "reason": "empty completion"})
             continue
-        problem = check_calls(completion, msgs[j])
+        problem = check_calls(completion, msgs[j], prof)
         if problem:
             dropped.append({**info, "reason": problem})
             continue
-        completion = clean_params(completion, msgs[j])
+        completion = clean_params(completion, msgs[j], prof)
         ids_p = tok(prompt, add_special_tokens=False).input_ids
         ids_c = tok(completion, add_special_tokens=False).input_ids
         ids_all = tok(prompt + completion, add_special_tokens=False).input_ids
@@ -347,8 +344,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--run", type=Path, required=True, help="a directory of `gbot export --sft` files (or its sft_chat/)")
     ap.add_argument("--out", type=Path, help="default <run>/train")
-    ap.add_argument("--base", default=DEFAULT_BASE, help="the model whose tokenizer renders the examples")
-    ap.add_argument("--template", type=Path, default=TEMPLATE, help=f"the chat template (default {TEMPLATE.name})")
+    ap.add_argument("--profile", default="qwen3.5", choices=sorted(PROFILES), help="the model family (profiles.py)")
+    ap.add_argument("--base", help="the model whose tokenizer renders the examples (default: the profile's)")
+    ap.add_argument("--template", type=Path, help="the chat template (default: the profile's)")
     ap.add_argument("--dev-frac", type=float, default=0.05, help="share of split groups held out for dev loss")
     ap.add_argument("--split-by", choices=["opening", "session"], default="opening")
     ap.add_argument("--seed", type=int, default=0)
@@ -365,6 +363,9 @@ def main() -> None:
     ap.add_argument("--server-sample", type=int, default=40)
     args = ap.parse_args()
     out = args.out or args.run / "train"
+    prof = profile(args.profile)
+    args.base = args.base or prof.base
+    args.template = args.template or prof.template_path()
 
     try:
         from transformers import AutoTokenizer
@@ -372,7 +373,10 @@ def main() -> None:
         raise SystemExit("needs transformers: activate the training venv (training/setup.sh makes it)")
     tok = AutoTokenizer.from_pretrained(args.base)
     tok = tok.tokenizer if hasattr(tok, "tokenizer") else tok
-    tok.chat_template = args.template.read_text(encoding="utf-8")
+    if args.template:
+        tok.chat_template = args.template.read_text(encoding="utf-8")
+    if not tok.chat_template:
+        raise SystemExit(f"{args.base} has no chat template; give --template")
 
     records = load_records(args.run)
     if not records:
@@ -385,7 +389,7 @@ def main() -> None:
     t0 = time.monotonic()
     train, dev, dropped = [], [], []
     for n, r in enumerate(records, 1):
-        kept, bad = examples_for(tok, r, args.max_tokens)
+        kept, bad = examples_for(tok, r, args.max_tokens, prof)
         (dev if split_key(r, args.split_by) in dev_keys else train).extend(kept)
         dropped.extend(bad)
         if n % 200 == 0:
@@ -400,7 +404,13 @@ def main() -> None:
         (out / name).write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in rows), encoding="utf-8")
     (out / "chat_template.jinja").write_text(tok.chat_template, encoding="utf-8")
     summary = summarise(train, dev, dropped, len(records), len(keys), len(dev_keys & keys))
-    summary.update(base=args.base, template=str(args.template), split_by=args.split_by, max_tokens=args.max_tokens)
+    summary.update(
+        profile=prof.name,
+        base=args.base,
+        template=str(args.template or "tokenizer's"),
+        split_by=args.split_by,
+        max_tokens=args.max_tokens,
+    )
     if args.server and (train or dev):
         summary["server_check"] = check_server(
             args.server, args.server_key, records, train + dev, args.server_sample, args.seed
