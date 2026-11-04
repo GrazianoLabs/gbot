@@ -35,6 +35,9 @@ training/round.sh clean r1 --yes                # frees the merged weights and c
 
 - The sweep reaches the served model through `providers` in `gbot.config.ts`: a `local` server at
   `http://192.168.1.50:8002/v1` listing the aliases `qwen3.5-9b` (the baseline) and `qwen3.5-9b-r1`.
+  [examples/live-agent-evals/sweep.config.ts](../examples/live-agent-evals/sweep.config.ts) is one. llama-server
+  reads `LLAMA_API_KEY` from its environment and then refuses requests without it, so when the GPU machine's shell
+  sets it, set the same `LLAMA_API_KEY` where the sweep runs.
 - Two 9B models do not fit on a 16 GB card together, so the sweep runs once per served model. `serve` replaces only a
   server that `round.sh` started (it keeps a pid file) and refuses when something else serves the port.
 - `train`, `serve` and `stop` load the GPU, so they need `--yes`. `train` also refuses while anything else uses the
