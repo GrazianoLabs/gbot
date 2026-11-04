@@ -1971,8 +1971,9 @@ training/round.sh serve g1 --yes                                # local/qwen3.5-
   up to `--max-completion` 512 tokens), rewards them with the verifier and updates a LoRA adapter with TRL's
   `GRPOTrainer` (learning rate 5e-6, no KL penalty by default: `--beta`). `--base` starts from an SFT round's merged
   model, which is how round.sh's `grpo <name> <run> <from>` runs it; `--plan` prints the settings without a GPU. Each
-  step samples completions on the GPU with transformers, which is slow next to an inference server; expect a GRPO
-  round on a 16 GB GPU to take hours for a few hundred tasks.
+  step samples completions on the GPU with transformers, which is slow next to an inference server: on a 16 GB GPU,
+  Nemotron 3 Nano 4B took 18 to 55 s a step with prompts capped at 4096 tokens (`--max-tokens`, the grpo default),
+  so a few hundred tasks take hours.
 - Step-level tasks check one step at a time against a reference, not the whole turn against the world. For online RL
   with the real tools and graders in the loop, NeMo Gym drives gbot through the
   [NeMo Gym endpoint](#nemo-gym-endpoint).

@@ -122,9 +122,14 @@ training/round.sh serve g1 --yes                # local/qwen3.5-9b-g1
 - `train.py grpo --plan` prints the task counts and the GRPO settings without loading a model. The defaults: 4
   completions per prompt, 512 tokens each, 8 prompts per optimiser step, learning rate 5e-6, no KL penalty
   (`--beta 0`, so no reference model is kept in memory), a checkpoint about every eighth of the run.
-- Sampling runs through transformers' `generate` on the training GPU, much slower than llama-server: a few hundred
-  tasks take hours on a 16 GB card. Fewer tasks with `gbot export --rlvr` on fewer cases, or `--max-steps`, keep a
-  first run short. The GRPO path is checked by its unit tests and `--plan`; it has not yet run a full round on a GPU.
+- Sampling runs through transformers' `generate` on the training GPU, much slower than llama-server. A test on genai
+  (Nemotron 3 Nano 4B, 16-bit LoRA, group 4, 2 prompts per step, 256-token completions) took 18 to 55 s a step once
+  warm, after a first step of about 10 minutes of kernel compiles, and filled the 16 GB card. Prompts are capped at
+  `--max-tokens 4096` (prompt plus completion) by default for grpo: at 8192 the second step ran out of memory, and
+  the cap left out 11 of 52 tasks. Fewer tasks, `--max-steps`, or shorter completions keep a run short; a real run
+  wants a bigger GPU or generation through vLLM.
+- A group whose completions all score the same teaches nothing (loss 0 for that group): tasks the model already always
+  solves only cost time, so `rlvrTasks(..., { maxPassRate: 0.75 })` or evals of the model being trained help.
 - The policy step is LoRA, as in SFT (QLoRA on Qwen3.5, 16-bit LoRA on Nemotron). The reward per step is in
   `<out>/<name>/grpo-summary.json` (`log_history`) and in `<out>/<name>.log`.
 

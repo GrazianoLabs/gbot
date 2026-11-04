@@ -304,7 +304,7 @@ mkdir -p $OUT
 $check_from
 python $SCRIPTS/train.py grpo --profile $PROFILE $base --tasks $DATA/$run/rlvr --out $OUT/$name --plan >/dev/null
 nohup python $SCRIPTS/train.py grpo --profile $PROFILE $base --tasks $DATA/$run/rlvr --out $OUT/$name \\
-	--group 4 --max-completion 512 --max-tokens 12288 >$OUT/$name.log 2>&1 </dev/null &
+	--group 4 --max-completion 512 --max-tokens 4096 >$OUT/$name.log 2>&1 </dev/null &
 echo "round: GRPO $name in the background on $WHERE (pid \$!); follow it with: $TAIL $OUT/$name.log"
 echo "round: when it has finished, run: training/round.sh merge $name${from:+ $from} --yes"
 EOF

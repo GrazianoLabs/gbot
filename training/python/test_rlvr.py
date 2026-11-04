@@ -79,6 +79,22 @@ class GrpoSettingsTest(unittest.TestCase):
         self.assertEqual(kw["learning_rate"], 5e-6)
         self.assertEqual(kw["save_steps"], 5)  # 160 tasks / 8 = 20 steps, eight checkpoints at least 5 apart
 
+    def test_grpo_config_maps_renamed_settings_and_drops_optional_ones(self):
+        import dataclasses
+
+        import train
+
+        @dataclasses.dataclass
+        class GRPOConfig:  # transformers 5: warmup_steps only, and no max_prompt_length
+            warmup_steps: float = 0
+            beta: float = 0.04
+            mask_truncated_completions: bool = False
+
+        cfg = train.grpo_config(GRPOConfig, warmup_ratio=0.05, beta=0.0)
+        self.assertEqual((cfg.warmup_steps, cfg.beta, cfg.mask_truncated_completions), (0.05, 0.0, True))
+        with self.assertRaises(SystemExit):
+            train.grpo_config(GRPOConfig, no_such_setting=1)
+
 
 if __name__ == "__main__":
     unittest.main()
