@@ -3047,6 +3047,10 @@ weekly routine, an email it cannot send) and fifteen for researcher (confidence,
 premise, a follow-up, answer length, and GitHub lookups). An agent with an MCP server gets a stand-in for it as a
 suite extension: tools with the names gbot gives the live server's tools (`mcp__github__list_issues` and so on) that
 answer from fixed data, so the cases run offline and grade which tool the model called.
+Its [sweep.config.ts](../examples/live-agent-evals/sweep.config.ts) names the llama.cpp server on the GPU machine
+under `providers.local`, so `gbot eval sweep src/*.suite.ts --config sweep.config.ts --variants
+local/qwen3.5-9b-r1,claude-haiku-5-5` compares a fine-tune with Claude; the server holds one 9B model at a time, so the
+base model gets its own run.
 
 **NeMo Gym.** `gymLines(suite)` (or `gbot eval gym`) writes a line per case with `responses_create_params.input` (the
 case's messages as user messages), `expected_answer` from the case's `expected`, `gbot_suite` and `gbot_case`.
