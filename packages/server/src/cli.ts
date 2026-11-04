@@ -3,7 +3,7 @@
 //   node packages/server/src/cli.ts serve [--config <file>] [--data <dir>] [--faux]
 //   node packages/server/src/cli.ts chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]
 //   node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]
-//   node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] | --dpo] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--out <file>]
+//   node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] | --dpo] [--unrated clean|judge] [--judge-model <ref>] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--out <file>]
 //   node packages/server/src/cli.ts eval run <suite-module> [--k <n>] [--model <id>] [--concurrency <n>] [--only <ids>] [--out <dir>] [--keep] [--faux]
 //   node packages/server/src/cli.ts eval report <run-dir>
 //   node packages/server/src/cli.ts eval compare <baseline> <run> [--max-drop <share>]
@@ -66,8 +66,9 @@ import { gymLines, runSuite, type Suite, type SuiteSummary } from "./eval.ts";
 import { captureCase, findTurn } from "./eval-capture.ts";
 import { runChaos } from "./eval-chaos.ts";
 import { compareSummaries, loadSummary, runVariants } from "./eval-compare.ts";
-import { Feedback, type TurnRef, thumbs } from "./feedback.ts";
+import { DEFAULT_ONLINE_RUBRIC, Feedback, type TurnRef, thumbs } from "./feedback.ts";
 import { Helpers } from "./helpers.ts";
+import { DEFAULT_JUDGE_MODEL, judgeUnrated } from "./judges.ts";
 import { checkModels, gbotModels, parseModelRef } from "./providers.ts";
 import { Reviewer } from "./review.ts";
 import {
@@ -77,6 +78,7 @@ import {
 	rolloutLines,
 	sftExamples,
 	trainingRollouts,
+	trainingStats,
 	type UserConversation,
 } from "./rollouts.ts";
 import { Outbox } from "./router.ts";
@@ -91,7 +93,7 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
        gbot chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]
        gbot view [--listen <host:port>] [--vnc <host:port>] [--control]
        gbot export [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>]
-                   [--no-email-bodies] [--sft [--min-reward <r>] | --dpo] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--out <file>]
+                   [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] | --dpo] [--unrated clean|judge] [--judge-model <ref>] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--out <file>]
        gbot eval run <suite-module> [--k <n>] [--model <id>] [--variants <names>] [--concurrency <n>] [--only <ids>]
                      [--out <dir>] [--keep] [--faux] [--baseline <file>] [--save-baseline <file>] [--max-drop <share>]
        gbot eval report <run-dir>
@@ -125,7 +127,14 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
   --dpo                write preference pairs (a turn rewarded >= 0.8 against one <= 0.5 for the same request) as
                        DPO JSONL
   --include-model <ids>  with --sft or --dpo: also keep turns these Claude models wrote (left out by default, since
-                       Anthropic's terms limit training other models on Claude's outputs); comma-separated
+                       Anthropic's terms limit training other models on Claude's outputs); comma-separated IDs or
+                       patterns such as claude-*
+  --unrated <how>      with --sft or --dpo, for turns no one rated: clean (--sft only) keeps those that ended with an
+                       answer and no errors; judge scores them with an LLM judge first (the config's feedback.judge
+                       rubric, else the default one)
+  --judge-model <ref>  the judge for --unrated judge (default: the config's feedback.judge.model, else
+                       claude-sonnet-5-5); provider/id for other providers
+  --max-tokens <n>     with --sft: leave out examples longer than about n tokens (4 characters a token)
   --from <file>        read rollouts from a JSONL file, such as an eval run's rollouts.jsonl, instead of an agent
   --user <name>        only the turns of this user's conversation, for an agent with users
   --exclude-user <names>  leave out these users' turns (comma-separated), such as someone who opted out of training
@@ -417,6 +426,17 @@ async function exportCommand(values: Values): Promise<number> {
 	if (values.sft && values.dpo) throw new Error("give --sft or --dpo, not both");
 	const training = values.sft || values.dpo;
 	if (values["include-model"] !== undefined && !training) throw new Error("--include-model goes with --sft or --dpo");
+	const unrated = values.unrated;
+	if (unrated !== undefined && unrated !== "clean" && unrated !== "judge")
+		throw new Error(`--unrated is clean or judge, not ${unrated}`);
+	if (unrated !== undefined && !training) throw new Error("--unrated goes with --sft or --dpo");
+	if (unrated === "clean" && !values.sft) throw new Error("--unrated clean goes with --sft");
+	if (values["judge-model"] !== undefined && unrated !== "judge")
+		throw new Error("--judge-model goes with --unrated judge");
+	const maxTokens = values["max-tokens"] === undefined ? undefined : Number(values["max-tokens"]);
+	if (maxTokens !== undefined && !(Number.isInteger(maxTokens) && maxTokens > 0))
+		throw new Error("--max-tokens wants a whole number, 1 or more");
+	if (maxTokens !== undefined && !values.sft) throw new Error("--max-tokens goes with --sft");
 	const loaded = values.from === undefined ? await loadRollouts(values) : await rolloutsFromFile(values.from);
 	if (values.from !== undefined && typeof loaded !== "number") {
 		const excluded = values["exclude-user"]?.split(",") ?? [];
@@ -432,27 +452,66 @@ async function exportCommand(values: Values): Promise<number> {
 		.split(",")
 		.map((id) => id.trim())
 		.filter((id) => id !== "");
-	const { kept, leftOut } = training ? trainingRollouts(rollouts, { includeModels }) : { kept: rollouts, leftOut: 0 };
+	const filtered = training ? trainingRollouts(rollouts, { includeModels }) : { kept: rollouts, leftOut: 0 };
+	const { leftOut } = filtered;
+	let kept = filtered.kept;
+	let judgedNote = "";
+	if (unrated === "judge") {
+		const judging = await exportJudge(values);
+		const result = await judgeUnrated(kept, judging.rubric, judging.models, { model: judging.model });
+		kept = result.rollouts;
+		judgedNote = `, ${result.judged} unrated turns judged by ${judging.model.modelId} ($${result.costUsd.toFixed(4)})`;
+	}
 	const lines = (items: readonly unknown[]) => items.map((item) => `${JSON.stringify(item)}\n`).join("");
-	const text = values.sft
-		? lines(sftExamples(kept, minReward))
-		: values.dpo
-			? lines(preferencePairs(kept))
-			: rolloutLines(rollouts);
+	const examples = values.sft
+		? sftExamples(kept, { minReward, unrated: unrated === "clean" ? "clean" : "skip", maxTokens })
+		: [];
+	const text = values.sft ? lines(examples) : values.dpo ? lines(preferencePairs(kept)) : rolloutLines(rollouts);
 	const count = text === "" ? 0 : text.trimEnd().split("\n").length;
 	if (values.out !== undefined) await writeFile(values.out, text, { mode: 0o600 });
 	else process.stdout.write(text);
 	const claude = leftOut > 0 ? `, ${leftOut} written by Claude left out (--include-model keeps them)` : "";
+	const stats = trainingStats(examples);
+	const counts = (record: Record<string, number>) =>
+		Object.entries(record)
+			.map(([key, n]) => `${key} ${n}`)
+			.join(", ");
+	const detail =
+		stats.examples > 0
+			? `; by model: ${counts(stats.models)}; by reward: ${counts(stats.sources)}; tokens median ${stats.tokens.median}, max ${stats.tokens.max}, total ${stats.tokens.total}`
+			: "";
+	const clean = unrated === "clean" ? " or unrated and clean" : "";
 	const what = values.sft
-		? `${count} SFT examples (of ${rollouts.length} turns, reward >= ${minReward}${claude})`
+		? `${count} SFT examples (of ${rollouts.length} turns, reward >= ${minReward}${clean}${claude}${judgedNote}${detail})`
 		: values.dpo
-			? `${count} preference pairs (of ${rollouts.length} turns${claude})`
+			? `${count} preference pairs (of ${rollouts.length} turns${claude}${judgedNote})`
 			: `${count} rollouts`;
 	console.error(
 		`gbot: ${what} of ${name} from ${source}${skipped > 0 ? `, ${skipped} turns without a request left out` : ""}` +
 			(values.out === undefined ? "" : `, written to ${values.out}`),
 	);
 	return 0;
+}
+
+/** The judge for `export --unrated judge`: the model and rubric from the flags or the config, and its models. */
+async function exportJudge(values: Values) {
+	const configFile = resolve(values.config ?? CONFIG_FILE);
+	const config = existsSync(configFile) ? await loadConfig(configFile) : undefined;
+	const entries = config === undefined ? [] : agentConfigs(config);
+	const entry = values.agent === undefined ? entries[0] : entries.find((e) => e.agent.name === values.agent);
+	const feedback = entry?.feedback;
+	const settings = feedback === false || feedback === undefined ? undefined : feedback.judge;
+	const model =
+		values["judge-model"] !== undefined
+			? parseModelRef(values["judge-model"])
+			: (settings?.model ?? DEFAULT_JUDGE_MODEL);
+	const models = await gbotModels({
+		providers: config?.providers,
+		refs: [model],
+		onLog: (line) => console.error(`gbot: ${line}`),
+	});
+	await checkModels(models, [{ where: "--judge-model", ref: model }]);
+	return { model, models, rubric: settings?.rubric ?? DEFAULT_ONLINE_RUBRIC };
 }
 
 async function captureCommand(turn: string, values: Values): Promise<number> {
@@ -630,6 +689,9 @@ function parseCli(argv: string[]) {
 			"exclude-user": { type: "string" },
 			from: { type: "string" },
 			"min-reward": { type: "string" },
+			"max-tokens": { type: "string" },
+			unrated: { type: "string" },
+			"judge-model": { type: "string" },
 			kills: { type: "string" },
 			events: { type: "string" },
 			seed: { type: "string" },
