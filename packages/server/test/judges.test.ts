@@ -103,6 +103,25 @@ describe("judge", () => {
 		const run = await runSuite(suite, { models: models(() => "It is nice, 9/10.") });
 		expect(run.results[0]?.status).toBe("error");
 		expect(run.results[0]?.error).toMatch(/did not answer with criteria JSON/);
+		// Asked twice, and the error quotes what the judge said.
+		expect(run.results[0]?.error).toContain("the judge said: It is nice, 9/10.");
+	});
+
+	it("asks again once after a verdict it cannot read, and reads a renamed criterion or a string score", async () => {
+		const suite = defineSuite({
+			name: "judged",
+			agent,
+			cases: [{ id: "a", input: "hi", graders: [judge("Is it nice?", { passAt: 0.8 })] }],
+		});
+		let asked = 0;
+		const replies = [
+			'{"criteria": [{"name": "rubric", "score": "high"',
+			'{"criteria": [{"name": "Niceness", "score": "0.9"}]}',
+		];
+		const run = await runSuite(suite, { models: models(() => replies[asked++] ?? "") });
+		expect(asked).toBe(2);
+		expect(run.results[0]?.status, run.results[0]?.error).toBe("pass");
+		expect(run.results[0]?.reward).toBeCloseTo(0.9);
 	});
 
 	it("checks its rubric", () => {
