@@ -1,15 +1,44 @@
 # Fine-tuning rounds
 
-`round.sh` runs one round of fine-tuning an open-weights Qwen3.5 model on gbot's training data, on a GPU machine
-reached over ssh. gbot does not ship a trainer: the script drives a toolchain already on that machine.
+gbot ships a trainer for open-weights models, in `training/python`. What it needs to know about a model family is a
+profile in `profiles.py`: the base model, the served chat template, the LoRA target modules, how tool calls render, the
+converter's flags and llama-server's alias and sampling. There are two:
 
-- A prep script, `sft_train_prep.py`, renders chat records (`messages`, `tools`, `metadata`) into prompt and
-  completion text with the model's own chat template, and can check the rendering against llama-server.
-- A trainer, `sft_train.py`, runs QLoRA with Unsloth and TRL. It picks the best checkpoint by dev loss and merges it.
-- llama.cpp's `convert_hf_to_gguf.py` converts the merged model, and `llama-server` serves it.
+| Profile | Base | Notes |
+|---|---|---|
+| `qwen3.5` (default) | `Qwen/Qwen3.5-9B` | Loads as image-text; LoRA on the gated-delta and attention layers and the MLPs; served with Unsloth's template (`chat_template.qwen3.5.jinja`); converts with `--no-nextn` |
+| `nemotron-3-nano-4b` | `nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16` | A Mamba-2 hybrid (`nemotron_h`): LoRA on the Mamba `in_proj`/`out_proj`, the four attention layers and the MLPs; the repo's own template; NVIDIA Nemotron Open Model License. Without `mamba-ssm` in the venv the Mamba layers train on slower PyTorch code |
 
-The defaults fit the machine this was written for (`genai`). Set the `GBOT_TRAIN_*` variables listed at the top of
-`round.sh` to use another one.
+`prep.py` and `train.py` take `--profile`; `round.sh` reads `GBOT_TRAIN_PROFILE`. Adding a family is adding a
+`Profile` (and its template file, if the repo's own is not the served one).
+
+
+- `prep.py` renders `gbot export --sft` records (`messages`, `tools`, `metadata`) into prompt and completion text
+  with the chat template the model is served with, one example per assistant step of
+  each record's last turn. It splits train and dev by the conversation's opening message, so the replays of one live
+  turn to several teachers stay on one side. With `--server` it checks the rendering against llama-server.
+- `train.py` runs QLoRA with Unsloth and TRL (`check`, `dry-run`, `train`), then, each in a process of its own,
+  scores the checkpoints on dev loss and merges the best (`pick --merge`) or merges one adapter (`merge`). The
+  merged model carries the same chat template, so what is trained, converted and served agree.
+- llama.cpp's `convert_hf_to_gguf.py` converts the merged model (with the profile's flags), and `llama-server` serves it.
+
+`setup.sh`, run on the GPU machine, makes what they need under `~/gbot-train`: a training venv (torch for CUDA 12.6,
+Unsloth, TRL, peft and the linear-attention kernels, versions pinned in `python/requirements-train.txt`), a CPU venv
+for the converter, and llama.cpp at a pinned commit with llama-server built for CUDA. It needs uv, git, cmake and the
+CUDA toolkit's nvcc.
+
+```bash
+git clone https://github.com/marcoeg/gbot && cd gbot
+training/setup.sh check          # GPU, driver, nvcc, uv, what is installed
+training/setup.sh all            # about 15 GB; the base model (19 GB) downloads on first use
+```
+
+`round.sh` drives a round from another machine over ssh. Before each step that uses the trainer it copies
+`training/setup.sh` and `training/python` to `~/gbot-train/src` there, and it prints every command it runs, so the
+same commands also work typed on the GPU machine. A machine set up by hand can keep its own venvs and llama.cpp:
+set `GBOT_TRAIN_VENV`, `GBOT_CONVERT_VENV` and `GBOT_LLAMA_CPP` (genai, which ran round 1, has them in
+`~/sft/.venv`, `~/sft/.convert` and `~/Development/voice-agent/llama.cpp`). The `GBOT_TRAIN_*` variables
+are listed at the top of `round.sh`.
 
 ## A round
 
@@ -21,6 +50,7 @@ gbot eval replay --until 2026-11-25 --variants claude-sonnet-5-5,openai/gpt-5.4-
 gbot export --from .eval/<agent>-replay-matrix-<time>/<variant>/rollouts.jsonl --sft --include-model 'claude-*' --out replay.jsonl
 cat live.jsonl replay.jsonl > round1.jsonl
 
+training/round.sh setup --yes                   # once: or run training/setup.sh all on the GPU machine
 training/round.sh push round1.jsonl gbot-r1     # copies it to <data>/gbot-r1/sft_chat/shard-0.jsonl
 training/round.sh prep gbot-r1                  # renders train.jsonl and dev.jsonl (CPU)
 training/round.sh status                        # GPU, disk, what serves the port
@@ -44,10 +74,33 @@ training/round.sh clean r1 --yes                # frees the merged weights and c
   GPU, or when less than `GBOT_MIN_FREE_GB` (default 40) is free on the disk. A round needs about 28 GB: 18 GB for
   the merged weights and 9.5 GB for the GGUF.
 - `--dry-run` prints the commands each step would run on the GPU machine, without ssh.
-- The prep script trains the last turn of each record, which is how `gbot export --sft` writes them: one record per
-  turn, with the conversation before it as the prompt. `metadata.session_id` keeps a conversation's turns, or an eval
-  sample's, on the same side of the train/dev split.
+- `prep.py` trains the last turn of each record, which is how `gbot export --sft` writes them: one record per turn,
+  with the conversation before it as the prompt. Records with the same agent and opening user message share a side
+  of the train/dev split: a conversation's turns, and the samples of a replayed turn (`--split-by session` splits by
+  `metadata.session_id` instead, which lets dev share prompts with train).
 - `prep gbot-r1 --check-template` also compares a sample of the rendered prompts with what the model on the port
-  renders. Serve the baseline first.
+  renders (with `LLAMA_API_KEY` from the GPU machine's environment, if the server wants a key).
+
+## On the GPU machine
+
+The same round, typed on the GPU machine itself from a gbot checkout, with the venvs `setup.sh` made:
+
+```bash
+source ~/gbot-train/.venv/bin/activate
+python training/python/prep.py --run ~/gbot-sft/data/gbot-r1
+python training/python/train.py check --run ~/gbot-sft/data/gbot-r1
+python training/python/train.py dry-run --run ~/gbot-sft/data/gbot-r1 --out ~/gbot-sft/models/r1
+nohup python training/python/train.py train --run ~/gbot-sft/data/gbot-r1 --out ~/gbot-sft/models/r1 > ~/gbot-sft/models/r1.log 2>&1 &
+python training/python/train.py pick ~/gbot-sft/models/r1 --run ~/gbot-sft/data/gbot-r1 --merge
+~/gbot-train/.convert/bin/python ~/gbot-train/llama.cpp/convert_hf_to_gguf.py ~/gbot-sft/models/r1/merged \
+  --outtype q8_0 --no-nextn --outfile ~/gbot-sft/models/r1/qwen3.5-9b-r1-Q8_0.gguf
+~/gbot-train/llama.cpp/build/bin/llama-server -m ~/gbot-sft/models/r1/qwen3.5-9b-r1-Q8_0.gguf --alias qwen3.5-9b-r1 \
+  -ngl 99 -c 32768 -np 4 --kv-unified --jinja --reasoning off --port 8002 --host 0.0.0.0
+```
+
+- `--kv-unified` lets the four parallel requests share the 32k context; without it each one gets 8k, and a long
+  researcher turn overflows.
+- `--no-nextn` is required: Qwen3.5 has an MTP head that the merged model carries no weights for, and without the flag
+  the GGUF expects them and llama-server refuses it.
 
 See "Training an open-weights model" in [docs/PROGRAMMERS_MANUAL.md](../docs/PROGRAMMERS_MANUAL.md).

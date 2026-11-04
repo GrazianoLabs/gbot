@@ -1,0 +1,21 @@
+# The training venv (CUDA). Versions as they ran round 1 on an RTX 5000 Ada (16 GB, driver 535 / CUDA 12.2).
+# torch comes from PyTorch's cu126 index: the default cu130 wheel refuses a driver older than 580.
+# setup.sh installs these, then causal-conv1d (which compiles against the system nvcc) on its own.
+torch==2.14.1+cu126
+transformers==5.17.0
+trl==1.13.0
+peft==0.21.2
+unsloth==2026.10.2
+unsloth_zoo==2026.10.2
+bitsandbytes==0.50.2
+accelerate==1.15.0
+datasets==4.8.5
+flash-linear-attention==0.5.2
+triton==3.8.0
+xformers==0.0.35
+numpy==2.2.6
+sentencepiece==0.2.2
+safetensors==0.8.0
+huggingface-hub==1.33.0
+tokenizers==0.23.3
+ninja

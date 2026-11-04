@@ -1,8 +1,9 @@
 // One fine-tuning round, planned offline. An eval suite runs four samples of an open model (scripted here); the turns
 // that scored well become SFT data in the chat shape the trainer's prep step reads (a system message first, a
 // session_id per conversation); then training/round.sh, with --dry-run, prints what each step of the round would run
-// on the GPU machine: copy the data, render it, train a LoRA, convert to GGUF, and serve it on port 8002. Without
-// --dry-run each GPU step also needs --yes. See training/README.md.
+// on the GPU machine with gbot's trainer (training/python, copied there first): copy the data, render it, train a
+// LoRA, pick and merge the best checkpoint, convert to GGUF, and serve it on port 8002. Without --dry-run each GPU step
+// also needs --yes. See training/README.md.
 import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -57,9 +58,9 @@ try {
 			.map((line) => `  ${line.trim()}`)
 			.join("\n");
 	console.log(`push:\n${lines(await step("push", file, "capitals"), /copy/)}`);
-	console.log(`prep:\n${lines(await step("prep", "capitals"), /sft_train_prep/)}`);
-	console.log(`train:\n${lines(await step("train", "r1", "capitals"), /sft_train\.py|nvidia-smi --query-compute/)}`);
-	console.log(`pick:\n${lines(await step("pick", "r1", "capitals"), /--pick-best-only/)}`);
+	console.log(`prep:\n${lines(await step("prep", "capitals"), /copy training|prep\.py/)}`);
+	console.log(`train:\n${lines(await step("train", "r1", "capitals"), /train\.py train|nvidia-smi --query-compute/)}`);
+	console.log(`pick:\n${lines(await step("pick", "r1", "capitals"), /train\.py pick/)}`);
 	console.log(`convert:\n${lines(await step("convert", "r1"), /convert_hf_to_gguf/)}`);
 	console.log(`serve:\n${lines(await step("serve", "r1"), /llama-server -m|gbot: local/)}`);
 	const refused = await run("bash", [round, "train", "r1", "capitals"], { env }).catch(

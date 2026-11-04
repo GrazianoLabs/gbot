@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# One fine-tuning round of an open-weights Qwen3.5 model on gbot's training data, on a GPU machine reached over ssh.
-# It drives an existing SFT toolchain there (a prep script, a trainer, llama.cpp's converter and llama-server) and
-# keeps every step separate, so each one that loads the GPU runs only when you say so with --yes.
+# One fine-tuning round of an open-weights model (Qwen3.5 9B by default) on gbot's training data, on a GPU machine reached over ssh.
+# It copies gbot's trainer (training/python) there before each step that uses it, and keeps every step separate, so
+# each one that loads the GPU runs only when you say so with --yes. Each step prints what it runs; the same commands
+# work typed on the GPU machine itself (see training/README.md).
 #
+#   training/round.sh [--dry-run] setup --yes                     copy the trainer and run training/setup.sh all there
 #   training/round.sh [--dry-run] status
 #   training/round.sh [--dry-run] push <sft.jsonl> <run>          copy a `gbot export --sft` file to <data>/<run>/sft_chat/
 #   training/round.sh [--dry-run] prep <run> [--check-template]   render it to prompt/completion rows (CPU only)
@@ -11,33 +13,42 @@
 #   training/round.sh [--dry-run] convert <name>                  merged weights to a Q8_0 GGUF (CPU only)
 #   training/round.sh [--dry-run] serve <name>|baseline --yes     serve it on the port as local/<alias> (GPU)
 #   training/round.sh [--dry-run] serve-variant <variant> --yes    for gbot eval sweep --before-variant: serve
-#                                                                 local/qwen3.5-9b-<name> (or local/qwen3.5-9b, the
+#                                                                 local/<alias>-<name> (or local/<alias>, the
 #                                                                 baseline); other variants need nothing
 #   training/round.sh [--dry-run] stop --yes                      stop the server this script started
 #   training/round.sh [--dry-run] clean <name> --yes              delete <name>'s merged weights and checkpoints, keep the
 #                                                                 adapter and the GGUF
 #
 # Settings, from the environment (defaults fit the machine this was written for; see training/README.md):
+#   GBOT_TRAIN_PROFILE  the model family (training/python/profiles.py)  qwen3.5; also nemotron-3-nano-4b
 #   GBOT_TRAIN_HOST     ssh target                          marco@192.168.1.50
-#   GBOT_TRAIN_SCRIPTS  directory of sft_train_prep.py and sft_train.py
-#   GBOT_TRAIN_VENV     the trainer's virtualenv             ~/sft/.venv
-#   GBOT_CONVERT_VENV   the converter's virtualenv (CPU)     ~/sft/.convert
-#   GBOT_LLAMA_CPP      llama.cpp checkout with build/bin    ~/Development/voice-agent/llama.cpp
+#   GBOT_TRAIN_HOME     setup.sh's directory there           ~/gbot-train
+#   GBOT_TRAIN_SCRIPTS  run prep.py and train.py from this directory there instead of copying training/python
+#   GBOT_TRAIN_VENV     the trainer's virtualenv             <home>/.venv
+#   GBOT_CONVERT_VENV   the converter's virtualenv (CPU)     <home>/.convert
+#   GBOT_LLAMA_CPP      llama.cpp checkout with build/bin    <home>/llama.cpp
 #   GBOT_TRAIN_DATA     where runs' data go                  ~/gbot-sft/data
 #   GBOT_TRAIN_OUT      where trained models go              ~/gbot-sft/models
-#   GBOT_BASE_GGUF      the baseline model, served by `serve baseline`
+#   GBOT_BASE_GGUF      the baseline model, served by `serve baseline`  the profile's, if it names one
 #   GBOT_SERVE_PORT     llama-server's port                  8002
 #   GBOT_MIN_FREE_GB    disk a training run needs free       40
 set -euo pipefail
 
 HOST="${GBOT_TRAIN_HOST:-marco@192.168.1.50}"
-SCRIPTS="${GBOT_TRAIN_SCRIPTS:-~/Development/private-project/dev/voice}"
-VENV="${GBOT_TRAIN_VENV:-~/sft/.venv}"
-CONVERT_VENV="${GBOT_CONVERT_VENV:-~/sft/.convert}"
-LLAMA_CPP="${GBOT_LLAMA_CPP:-~/Development/voice-agent/llama.cpp}"
+TRAIN_HOME="${GBOT_TRAIN_HOME:-~/gbot-train}"
+SRC="$TRAIN_HOME/src"
+SCRIPTS="${GBOT_TRAIN_SCRIPTS:-$SRC/python}"
+VENV="${GBOT_TRAIN_VENV:-$TRAIN_HOME/.venv}"
+CONVERT_VENV="${GBOT_CONVERT_VENV:-$TRAIN_HOME/.convert}"
+LLAMA_CPP="${GBOT_LLAMA_CPP:-$TRAIN_HOME/llama.cpp}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
 DATA="${GBOT_TRAIN_DATA:-~/gbot-sft/data}"
 OUT="${GBOT_TRAIN_OUT:-~/gbot-sft/models}"
-BASE_GGUF="${GBOT_BASE_GGUF:-~/unsloth/Qwen3.5-9B-GGUF/Qwen3.5-9B-UD-Q8_K_XL.gguf}"
+PROFILE="${GBOT_TRAIN_PROFILE:-qwen3.5}"
+# ALIAS, CONVERT_FLAGS, SAMPLING and PROFILE_BASE_GGUF, from the profile.
+facts="$(python3 "$HERE/python/profiles.py" "$PROFILE")" || exit 1
+eval "$facts"
+BASE_GGUF="${GBOT_BASE_GGUF:-$PROFILE_BASE_GGUF}"
 PORT="${GBOT_SERVE_PORT:-8002}"
 MIN_FREE_GB="${GBOT_MIN_FREE_GB:-40}"
 
@@ -54,7 +65,7 @@ done
 set -- "${args[@]+"${args[@]}"}"
 
 usage() {
-	sed -n '5,18p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '7,21p' "$0" | sed 's/^# \{0,1\}//'
 	exit 2
 }
 
@@ -84,6 +95,17 @@ $(cat)"
 	ssh -o BatchMode=yes "$HOST" bash -s <<<"$script"
 }
 
+# Copy training/setup.sh and training/python to <home>/src on the GPU machine, unless GBOT_TRAIN_SCRIPTS points at
+# scripts already there.
+sync_trainer() {
+	[ -z "${GBOT_TRAIN_SCRIPTS:-}" ] || [ "${1:-}" = setup ] || return 0
+	if [ "$DRY" = 1 ]; then
+		echo "--- copy training/setup.sh and training/python to $HOST:$SRC"
+		return 0
+	fi
+	tar -C "$HERE" --exclude __pycache__ -cf - setup.sh python | ssh -o BatchMode=yes "$HOST" "mkdir -p $SRC && tar -C $SRC -xf -"
+}
+
 # Refuse when something else holds the GPU or the disk is short, before a step that needs them.
 preflight() {
 	remote <<EOF
@@ -106,12 +128,12 @@ command="${1:-}"
 [ -n "$command" ] || usage
 shift
 
-# `serve-variant local/qwen3.5-9b-r1` is `serve r1`, `serve-variant local/qwen3.5-9b` is `serve baseline`.
+# `serve-variant local/<alias>-r1` is `serve r1`, `serve-variant local/<alias>` is `serve baseline`.
 if [ "$command" = serve-variant ]; then
 	[ $# -eq 1 ] || usage
 	case "$1" in
-	local/qwen3.5-9b) command=serve; set -- baseline ;;
-	local/qwen3.5-9b-*) command=serve; set -- "${1#local/qwen3.5-9b-}" ;;
+	"local/$ALIAS") command=serve; set -- baseline ;;
+	"local/$ALIAS"-*) command=serve; set -- "${1#"local/$ALIAS"-}" ;;
 	*)
 		echo "round: $1 is not served here; nothing to do"
 		exit 0
@@ -120,6 +142,13 @@ if [ "$command" = serve-variant ]; then
 fi
 
 case "$command" in
+setup)
+	need_yes "setup"
+	sync_trainer setup
+	remote <<EOF
+GBOT_TRAIN_HOME=$TRAIN_HOME bash $SRC/setup.sh all
+EOF
+	;;
 status)
 	remote <<EOF
 echo "GPU: \$(nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv,noheader)"
@@ -157,10 +186,10 @@ prep)
 	name_ok "$run"
 	server=""
 	[ "${2:-}" = "--check-template" ] && server="--server http://127.0.0.1:$PORT"
+	sync_trainer
 	remote <<EOF
 source $VENV/bin/activate
-cd $SCRIPTS
-./sft_train_prep.py --run $DATA/$run $server
+python $SCRIPTS/prep.py --profile $PROFILE --run $DATA/$run $server
 wc -l $DATA/$run/train/train.jsonl $DATA/$run/train/dev.jsonl
 EOF
 	;;
@@ -178,15 +207,15 @@ train)
 	done
 	need_yes "train"
 	preflight
+	sync_trainer
 	remote <<EOF
 source $VENV/bin/activate
-cd $SCRIPTS
 mkdir -p $OUT
 [ -e $OUT/$name ] && { echo "round: $OUT/$name exists; pick another name" >&2; exit 1; }
 # Picking the best checkpoint is its own step (pick): in the same process it loads a second model while the trained
 # one still holds the GPU, and runs out of memory on 16 GB.
-nohup ./sft_train.py --run$runs --out $OUT/$name --epochs 1 --lr 2e-4 --grad-accum 8 --lora-r 32 --lora-alpha 64 \\
-	>$OUT/$name.log 2>&1 </dev/null &
+nohup python $SCRIPTS/train.py train --profile $PROFILE --run$runs --out $OUT/$name --epochs 1 --lr 2e-4 --grad-accum 8 --lora-r 32 \\
+	--lora-alpha 64 >$OUT/$name.log 2>&1 </dev/null &
 echo "round: training $name in the background on $HOST (pid \$!); follow it with: ssh $HOST tail -f $OUT/$name.log"
 echo "round: when it has finished, run: training/round.sh pick $name$runnames --yes"
 EOF
@@ -203,11 +232,11 @@ pick)
 	done
 	need_yes "pick"
 	preflight
+	sync_trainer
 	remote <<EOF
 [ -d $OUT/$name/adapter ] || { echo "round: $OUT/$name/adapter is missing; has training finished?" >&2; exit 1; }
 source $VENV/bin/activate
-cd $SCRIPTS
-nohup ./sft_train.py --pick-best-only $OUT/$name --merge --run$runs >$OUT/$name-pick.log 2>&1 </dev/null &
+nohup python $SCRIPTS/train.py pick $OUT/$name --profile $PROFILE --merge --run$runs >$OUT/$name-pick.log 2>&1 </dev/null &
 echo "round: scoring $name's checkpoints and merging the best in the background on $HOST (pid \$!); follow it with: ssh $HOST tail -f $OUT/$name-pick.log"
 EOF
 	;;
@@ -218,9 +247,9 @@ convert)
 	remote <<EOF
 [ -d $OUT/$name/merged ] || { echo "round: $OUT/$name/merged is missing; has training finished?" >&2; exit 1; }
 source $CONVERT_VENV/bin/activate
-python $LLAMA_CPP/convert_hf_to_gguf.py $OUT/$name/merged --outtype q8_0 --no-nextn \\
-	--outfile $OUT/$name/qwen3.5-9b-$name-Q8_0.gguf
-ls -la $OUT/$name/qwen3.5-9b-$name-Q8_0.gguf
+python $LLAMA_CPP/convert_hf_to_gguf.py $OUT/$name/merged --outtype q8_0 $CONVERT_FLAGS \\
+	--outfile $OUT/$name/$ALIAS-$name-Q8_0.gguf
+ls -la $OUT/$name/$ALIAS-$name-Q8_0.gguf
 EOF
 	;;
 serve)
@@ -228,12 +257,13 @@ serve)
 	name="$1"
 	need_yes "serve"
 	if [ "$name" = baseline ]; then
+		[ -n "$BASE_GGUF" ] || die "the $PROFILE profile names no baseline GGUF; set GBOT_BASE_GGUF"
 		gguf="$BASE_GGUF"
-		alias="qwen3.5-9b"
+		alias="$ALIAS"
 	else
 		name_ok "$name"
-		gguf="$OUT/$name/qwen3.5-9b-$name-Q8_0.gguf"
-		alias="qwen3.5-9b-$name"
+		gguf="$OUT/$name/$ALIAS-$name-Q8_0.gguf"
+		alias="$ALIAS-$name"
 	fi
 	remote <<EOF
 mkdir -p $OUT
@@ -252,7 +282,7 @@ if curl -sf http://127.0.0.1:$PORT/health >/dev/null; then
 fi
 [ -f $gguf ] || { echo "round: no model at $gguf" >&2; exit 1; }
 nohup $LLAMA_CPP/build/bin/llama-server -m $gguf --alias $alias -ngl 99 -c 32768 -np 4 --kv-unified --jinja --reasoning off \\
-	--temp 0.7 --top-p 0.8 --top-k 20 --min-p 0 --presence-penalty 1.5 --port $PORT --host 0.0.0.0 \\
+	$SAMPLING --port $PORT --host 0.0.0.0 \\
 	>$OUT/llama-$PORT.log 2>&1 </dev/null &
 echo \$! >\$pidfile
 for _ in \$(seq 120); do curl -sf http://127.0.0.1:$PORT/health >/dev/null && break; sleep 1; done
@@ -277,7 +307,7 @@ clean)
 	name_ok "$name"
 	[ "$YES" = 1 ] || [ "$DRY" = 1 ] || die "clean deletes $OUT/$name/merged and its checkpoints; run it again with --yes"
 	remote <<EOF
-[ -f $OUT/$name/qwen3.5-9b-$name-Q8_0.gguf ] || { echo "round: $name has no GGUF yet; convert it before cleaning" >&2; exit 1; }
+[ -f $OUT/$name/$ALIAS-$name-Q8_0.gguf ] || { echo "round: $name has no GGUF yet; convert it before cleaning" >&2; exit 1; }
 du -sh $OUT/$name/merged $OUT/$name/checkpoints 2>/dev/null || true
 rm -rf $OUT/$name/merged $OUT/$name/checkpoints
 echo "round: kept $OUT/$name/adapter and the GGUF"

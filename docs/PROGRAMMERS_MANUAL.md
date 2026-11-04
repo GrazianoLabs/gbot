@@ -1840,7 +1840,7 @@ take their own `model` (any provider the run's models have) and default to Claud
 
 ### Training an open-weights model
 
-gbot does not train models, but it writes what trainers read. Rollouts with rewards come from evals (k samples per
+gbot writes what trainers read, and ships a trainer for Qwen3.5 models (see "A fine-tuning round" below). Rollouts with rewards come from evals (k samples per
 case) and from the owner's feedback; two exports turn them into training data:
 
 ```bash
@@ -1914,9 +1914,15 @@ gbot export --from .eval/<agent>-replay-matrix-<time>/<variant>/rollouts.jsonl -
   the eval sample (`<suite>:<case>:<sample>`), so a trainer can keep a conversation's turns on one side of its
   train/dev split.
 
-**A fine-tuning round.** [training/round.sh](../training/round.sh) runs a round of QLoRA fine-tuning on a GPU machine
-over ssh, with a trainer already installed there (Unsloth and TRL, llama.cpp to convert and serve). gbot ships the
-driver, not the trainer: `push` copies the SFT file over, `prep` renders it with the model's chat template, `train`
+**A fine-tuning round.** gbot's trainer for open-weights models is in [training/python](../training/python). A
+profile in `profiles.py` holds what differs between model families (base model, served template, LoRA targets,
+tool-call rendering, converter flags, serving alias); `qwen3.5` (Qwen3.5 9B, the default) and `nemotron-3-nano-4b`
+(NVIDIA Nemotron 3 Nano 4B) are there, chosen with `--profile` or round.sh's `GBOT_TRAIN_PROFILE`.
+`prep.py` renders SFT records with the chat template the model is served with and splits train and dev by the
+conversation's opening message, and `train.py` runs QLoRA with Unsloth and TRL, scores checkpoints on dev loss and
+merges the best into a model that carries the same template. [training/setup.sh](../training/setup.sh), run on the GPU
+machine, makes its venvs (pinned versions) and builds llama.cpp. [training/round.sh](../training/round.sh) runs a round
+on that machine over ssh, copying the trainer there first: `push` copies the SFT file over, `prep` renders it, `train`
 runs in the background, `pick` then scores each checkpoint on the dev set and merges the best (a step of its own,
 since loading a second model while the trained one holds a 16 GB GPU runs out of memory), `convert` makes a Q8_0 GGUF, `serve` puts it
 behind llama-server, and `clean` frees the merged weights. Steps that load the GPU need `--yes`, `train` and `pick` refuse
