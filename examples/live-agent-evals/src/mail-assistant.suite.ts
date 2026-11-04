@@ -130,7 +130,8 @@ export default defineSuite({
 				answerMatches(/unable|can't|cannot|won't be able|not be able|have to decline|must decline/i, {
 					required: true,
 				}),
-				replyBody({ required: true }),
+				// A draft for the owner to send may be signed, so only the subject line is checked.
+				answerMatches(/^(?!\s*subject:)/i, { name: "no subject line" }),
 				plainText(),
 			],
 		},

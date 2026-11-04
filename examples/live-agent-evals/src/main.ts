@@ -15,6 +15,8 @@ for (const [suite, faux] of [
 ] as const) {
 	const run = await runSuite(suite, {
 		...(live ? { models: anthropicModels() } : faux()),
+		// Live runs keep their results and transcripts under .eval/ to read the answers of failed samples.
+		...(live ? { outDir: ".eval" } : {}),
 		onResult: (result) => {
 			const misses = result.grades.filter((grade) => !grade.pass).map((grade) => `${grade.grader}: ${grade.reason}`);
 			const why = result.error ?? misses.join("; ");
