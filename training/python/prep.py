@@ -343,7 +343,7 @@ def summarise(train: list[dict], dev: list[dict], dropped: list[dict], records: 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--run", type=Path, required=True, help="a directory of `gbot export --sft` files (or its sft_chat/)")
-    ap.add_argument("--out", type=Path, help="default <run>/train")
+    ap.add_argument("--out", type=Path, help="default <run>/train for qwen3.5, <run>/train-<profile> for others")
     ap.add_argument("--profile", default="qwen3.5", choices=sorted(PROFILES), help="the model family (profiles.py)")
     ap.add_argument("--base", help="the model whose tokenizer renders the examples (default: the profile's)")
     ap.add_argument("--template", type=Path, help="the chat template (default: the profile's)")
@@ -362,7 +362,7 @@ def main() -> None:
     ap.add_argument("--server-key", default=os.environ.get("LLAMA_API_KEY"), help="its API key (default $LLAMA_API_KEY)")
     ap.add_argument("--server-sample", type=int, default=40)
     args = ap.parse_args()
-    out = args.out or args.run / "train"
+    out = args.out or prof.rows_dir(args.run)
     prof = profile(args.profile)
     args.base = args.base or prof.base
     args.template = args.template or prof.template_path()

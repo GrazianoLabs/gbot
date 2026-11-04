@@ -39,6 +39,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import math
 import os
 import random
 import shutil
@@ -74,12 +75,13 @@ def load_examples(path: Path, max_tokens: int, end: str) -> tuple[list[dict], di
     return rows, stats
 
 
-def load_runs(runs: list[Path], max_tokens: int, end: str) -> tuple[list[dict], list[dict], dict, dict]:
+def load_runs(runs: list[Path], max_tokens: int, prof: Profile) -> tuple[list[dict], list[dict], dict, dict]:
+    """The rows prep.py rendered for this profile, from each run."""
     train_rows, dev_rows = [], []
     train_stats, dev_stats = Counter(), Counter()
     for run in runs:
-        tr, ts = load_examples(run / "train" / "train.jsonl", max_tokens, end)
-        dv, ds = load_examples(run / "train" / "dev.jsonl", max_tokens, end)
+        tr, ts = load_examples(prof.rows_dir(run) / "train.jsonl", max_tokens, prof.end)
+        dv, ds = load_examples(prof.rows_dir(run) / "dev.jsonl", max_tokens, prof.end)
         train_rows += tr
         dev_rows += dv
         train_stats.update(ts)
@@ -233,7 +235,16 @@ RENAMES = {
 }
 
 
-def training_kwargs(args, out: Path, dry: bool) -> dict:
+def save_steps(args, n_train: int) -> int:
+    """--save-steps, or with 0 (the default) about eight checkpoints over the run, at least 5 steps apart, so `pick`
+    has something to choose from in a short run too."""
+    if args.save_steps:
+        return args.save_steps
+    steps = math.ceil(n_train / args.grad_accum * args.epochs)
+    return max(5, math.ceil(steps / 8))
+
+
+def training_kwargs(args, out: Path, dry: bool, n_train: int = 0) -> dict:
     """What SFTConfig is asked for; sft_config() maps the names."""
     return dict(
         output_dir=str(out / "checkpoints"),
@@ -255,7 +266,7 @@ def training_kwargs(args, out: Path, dry: bool) -> dict:
         logging_steps=1 if dry else 10,
         eval_strategy="no",  # see the module docstring; `pick` scores the checkpoints afterwards
         save_strategy="no" if dry else "steps",
-        save_steps=args.save_steps,
+        save_steps=save_steps(args, n_train),
         save_total_limit=args.keep,
         load_best_model_at_end=False,
         max_length=args.max_tokens,
@@ -385,7 +396,7 @@ def score_checkpoints(args, out: Path) -> Path | None:
     if not ckpts:
         print(f"no checkpoints under {out / 'checkpoints'} and no {out / 'adapter'}", file=sys.stderr)
         return None
-    _, dev_rows, _, _ = load_runs(args.run, args.max_tokens, args.prof.end)
+    _, dev_rows, _, _ = load_runs(args.run, args.max_tokens, args.prof)
     if not dev_rows:
         print("no dev examples; taking the final adapter", file=sys.stderr)
         return ckpts[-1]
@@ -423,9 +434,11 @@ def score_checkpoints(args, out: Path) -> Path | None:
 def cmd_check(args) -> None:
     from transformers import AutoTokenizer
 
-    train_rows, dev_rows, train_stats, dev_stats = load_runs(args.run, args.max_tokens, args.prof.end)
+    train_rows, dev_rows, train_stats, dev_stats = load_runs(args.run, args.max_tokens, args.prof)
     if not train_rows:
-        raise SystemExit(f"no training examples in {[str(r / 'train') for r in args.run]}; run prep.py first")
+        raise SystemExit(
+            f"no training examples in {[str(args.prof.rows_dir(r)) for r in args.run]}; run prep.py --profile {args.prof.name} first"
+        )
     tok = _tokenizer_of(AutoTokenizer.from_pretrained(args.base))
     report = check_tokenizer(tok, train_rows + dev_rows, 200, args.seed, args.prof.end)
     steps = int(len(train_rows) / args.grad_accum * args.epochs)
@@ -445,9 +458,11 @@ def cmd_check(args) -> None:
 
 
 def cmd_train(args, dry: bool) -> None:
-    train_rows, dev_rows, train_stats, dev_stats = load_runs(args.run, args.max_tokens, args.prof.end)
+    train_rows, dev_rows, train_stats, dev_stats = load_runs(args.run, args.max_tokens, args.prof)
     if not train_rows:
-        raise SystemExit(f"no training examples in {[str(r / 'train') for r in args.run]}; run prep.py first")
+        raise SystemExit(
+            f"no training examples in {[str(args.prof.rows_dir(r)) for r in args.run]}; run prep.py --profile {args.prof.name} first"
+        )
     out = args.out
     if not dry and (out / "adapter").exists() and not args.resume:
         raise SystemExit(f"{out}/adapter exists; pick another --out, or --resume a checkpoint")
@@ -475,7 +490,7 @@ def cmd_train(args, dry: bool) -> None:
     from trl import SFTConfig, SFTTrainer
 
     train_ds = Dataset.from_list([{"prompt": r["prompt"], "completion": r["completion"]} for r in train_rows])
-    cfg = sft_config(SFTConfig, **training_kwargs(args, out, dry))
+    cfg = sft_config(SFTConfig, **training_kwargs(args, out, dry, len(train_rows)))
     timer = StepTimer()
     callback = type(
         "StepTimerCallback",
@@ -551,7 +566,7 @@ def parser() -> argparse.ArgumentParser:
     hyper.add_argument("--grad-accum", type=int, default=8, help="the effective batch (the micro-batch is 1)")
     hyper.add_argument("--lora-r", type=int, default=32)
     hyper.add_argument("--lora-alpha", type=int, help="default 2 × r")
-    hyper.add_argument("--save-steps", type=int, default=200, help="save a checkpoint every N steps")
+    hyper.add_argument("--save-steps", type=int, default=0, help="save a checkpoint every N steps (0: about 8 per run)")
     hyper.add_argument("--keep", type=int, default=8, help="how many recent checkpoints to keep for `pick`")
     hyper.add_argument("--bf16-lora", action="store_true", help="LoRA on the bf16 base instead of QLoRA (24 GB+)")
     hyper.add_argument("--no-unsloth", action="store_true", help="transformers + peft (+ bitsandbytes) instead")

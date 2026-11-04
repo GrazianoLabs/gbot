@@ -19,7 +19,10 @@ converter's flags and llama-server's alias and sampling. There are two:
   turn to several teachers stay on one side. With `--server` it checks the rendering against llama-server.
 - `train.py` runs QLoRA with Unsloth and TRL (`check`, `dry-run`, `train`), then, each in a process of its own,
   scores the checkpoints on dev loss and merges the best (`pick --merge`) or merges one adapter (`merge`). The
-  merged model carries the same chat template, so what is trained, converted and served agree.
+  merged model carries the same chat template, so what is trained, converted and served agree. Each family renders
+  the same records differently, so `prep.py` writes a profile's rows to a folder of its own (`<run>/train` for
+  `qwen3.5`, `<run>/train-<profile>` for the others), and `train.py` reads that folder. Checkpoints are saved about
+  eight times per run (`--save-steps 0`, the default), so `pick` has something to choose from in a short run too.
 - llama.cpp's `convert_hf_to_gguf.py` converts the merged model (with the profile's flags), and `llama-server` serves it.
 
 `setup.sh`, run on the GPU machine, makes what they need under `~/gbot-train`: a training venv (torch for CUDA 12.6,
@@ -33,16 +36,21 @@ training/setup.sh check          # GPU, driver, nvcc, uv, what is installed
 training/setup.sh all            # about 15 GB; the base model (19 GB) downloads on first use
 ```
 
-`round.sh` drives a round from another machine over ssh. Before each step that uses the trainer it copies
-`training/setup.sh` and `training/python` to `~/gbot-train/src` there, and it prints every command it runs, so the
-same commands also work typed on the GPU machine. A machine set up by hand can keep its own venvs and llama.cpp:
-set `GBOT_TRAIN_VENV`, `GBOT_CONVERT_VENV` and `GBOT_LLAMA_CPP` (genai, which ran round 1, has them in
-`~/sft/.venv`, `~/sft/.convert` and `~/Development/voice-agent/llama.cpp`). The `GBOT_TRAIN_*` variables
-are listed at the top of `round.sh`.
+`round.sh` runs a round step by step. On the GPU machine, from a gbot checkout, set `GBOT_TRAIN_HOST=local` and it
+runs each step there with this checkout's trainer. From another machine it reaches the GPU machine over ssh
+(`GBOT_TRAIN_HOST`, default `marco@192.168.1.50`) and copies `training/setup.sh` and `training/python` to
+`~/gbot-train/src` there before each step that uses them. Either way it prints every command it runs. A machine set
+up by hand can keep its own venvs and llama.cpp: set `GBOT_TRAIN_VENV`, `GBOT_CONVERT_VENV` and `GBOT_LLAMA_CPP`
+(genai has a converter venv in `~/sft/.convert` and llama.cpp in `~/Development/voice-agent/llama.cpp`). The
+`GBOT_TRAIN_*` variables are listed at the top of `round.sh`.
+
+The sweeps (`gbot eval sweep`) need Node 22 and pnpm where they run. genai's system Node is older, so it has Node 22
+in `~/.local/node22` (the linux-x64 tarball from nodejs.org): put `~/.local/node22/bin` first on `PATH` for them.
 
 ## A round
 
-Run it from a machine with ssh access to the GPU machine, such as the one `gbot serve` runs on:
+Export on the machine `gbot serve` runs on (it has the agent's storage), then run the rest on the GPU machine with
+`GBOT_TRAIN_HOST=local`, or from the serve machine over ssh:
 
 ```bash
 gbot export --until 2026-11-25 --sft --include-model 'claude-*' --unrated judge --max-tokens 12000 --out live.jsonl
@@ -59,6 +67,7 @@ training/round.sh pick r1 gbot-r1 --yes         # once it has finished: dev loss
 training/round.sh convert r1                    # merged weights to qwen3.5-9b-r1-Q8_0.gguf (CPU)
 training/round.sh serve r1 --yes                # serves local/qwen3.5-9b-r1 on port 8002
 gbot eval sweep evals/*.ts --replay --since 2026-11-25 --variants local/qwen3.5-9b-r1,claude-haiku-5-5
+training/round.sh convert baseline             # the profile's base model to <out>/base/<alias>-Q8_0.gguf (CPU)
 training/round.sh serve baseline --yes          # the base model, for its column of the sweep
 training/round.sh clean r1 --yes                # frees the merged weights and checkpoints, keeps the adapter and GGUF
 ```
@@ -73,7 +82,9 @@ training/round.sh clean r1 --yes                # frees the merged weights and c
 - `train`, `serve` and `stop` load the GPU, so they need `--yes`. `train` also refuses while anything else uses the
   GPU, or when less than `GBOT_MIN_FREE_GB` (default 40) is free on the disk. A round needs about 28 GB: 18 GB for
   the merged weights and 9.5 GB for the GGUF.
-- `--dry-run` prints the commands each step would run on the GPU machine, without ssh.
+- `--dry-run` prints the commands each step would run on the GPU machine, without running them.
+- `serve` needs `LLAMA_API_KEY` for llama-server. When the shell lacks it (a tmux or ssh shell often does), it takes
+  that one line from `~/.env` on the GPU machine, and it refuses to start a server without a key.
 - `prep.py` trains the last turn of each record, which is how `gbot export --sft` writes them: one record per turn,
   with the conversation before it as the prompt. Records with the same agent and opening user message share a side
   of the train/dev split: a conversation's turns, and the samples of a replayed turn (`--split-by session` splits by
@@ -81,9 +92,9 @@ training/round.sh clean r1 --yes                # frees the merged weights and c
 - `prep gbot-r1 --check-template` also compares a sample of the rendered prompts with what the model on the port
   renders (with `LLAMA_API_KEY` from the GPU machine's environment, if the server wants a key).
 
-## On the GPU machine
+## By hand on the GPU machine
 
-The same round, typed on the GPU machine itself from a gbot checkout, with the venvs `setup.sh` made:
+What `round.sh` runs, typed on the GPU machine from a gbot checkout, with the venvs `setup.sh` made:
 
 ```bash
 source ~/gbot-train/.venv/bin/activate
@@ -102,5 +113,28 @@ python training/python/train.py pick ~/gbot-sft/models/r1 --run ~/gbot-sft/data/
   researcher turn overflows.
 - `--no-nextn` is required: Qwen3.5 has an MTP head that the merged model carries no weights for, and without the flag
   the GGUF expects them and llama-server refuses it.
+
+## Another model family
+
+`GBOT_TRAIN_PROFILE=nemotron-3-nano-4b` runs the same round on NVIDIA Nemotron 3 Nano 4B; the rows go to
+`<run>/train-nemotron-3-nano-4b`, the model is served as `local/nemotron-3-nano-4b-<name>`, and its baseline is
+converted with `round.sh convert baseline`. What the first Nemotron round needed:
+
+- **mamba-ssm**, for the fused Mamba-2 kernels (without it the Mamba layers train on slow PyTorch code). Releases up
+  to 2.3.2.post1 compile with `-std=c++17`, and torch 2.14's headers need C++20, so build it from the sdist with
+  that flag changed, for your GPU's architecture only (about 10 minutes for sm_89 with nvcc 12.2):
+
+  ```bash
+  cd ~/gbot-train/src && ~/gbot-train/.venv/bin/pip download --no-deps --no-binary :all: mamba-ssm==2.3.2.post1
+  tar xzf mamba_ssm-2.3.2.post1.tar.gz && cd mamba_ssm-2.3.2.post1
+  sed -i 's/-std=c++17/-std=c++20/g' setup.py
+  CUDA_HOME=/usr/local/cuda-12.2 PATH=/usr/local/cuda-12.2/bin:$PATH MAMBA_FORCE_BUILD=TRUE TORCH_CUDA_ARCH_LIST=8.9 \
+    uv pip install --python ~/gbot-train/.venv/bin/python --no-build-isolation .
+  ```
+- **16-bit LoRA.** Unsloth does not load the BF16 checkpoint in 4 bits, so it trains as LoRA on the 16-bit weights:
+  about 12.4 GB on a 16 GB GPU and 33 s per step at round 1's sizes.
+- **The merged model as the converter wants it.** transformers 5 saves a `config.json` the converter misreads (every
+  layer as Mamba) and tokenizer files it cannot read, so `merge` copies the base's `config.json`,
+  `tokenizer_config.json` and `special_tokens_map.json` over them (the profile's `base_files`).
 
 See "Training an open-weights model" in [docs/PROGRAMMERS_MANUAL.md](../docs/PROGRAMMERS_MANUAL.md).

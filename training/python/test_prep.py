@@ -142,5 +142,24 @@ class ProfileTest(unittest.TestCase):
             self.assertFalse(pattern.fullmatch(name), name)
 
 
+class LayoutTest(unittest.TestCase):
+    def test_each_profile_renders_into_its_own_folder(self):
+        from profiles import NEMOTRON3_NANO_4B, QWEN35
+
+        run = Path("/data/r1")
+        self.assertEqual(QWEN35.rows_dir(run), run / "train")
+        self.assertEqual(NEMOTRON3_NANO_4B.rows_dir(run), run / "train-nemotron-3-nano-4b")
+
+    def test_checkpoints_scale_with_the_run(self):
+        import argparse
+
+        import train
+
+        args = argparse.Namespace(save_steps=0, grad_accum=8, epochs=1.0)
+        self.assertEqual(train.save_steps(args, 396), 7)  # 50 steps: about 8 checkpoints
+        self.assertEqual(train.save_steps(args, 80), 5)  # never closer than 5 steps
+        self.assertEqual(train.save_steps(argparse.Namespace(save_steps=200, grad_accum=8, epochs=1.0), 396), 200)
+
+
 if __name__ == "__main__":
     unittest.main()

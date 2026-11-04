@@ -71,12 +71,30 @@ describe("training/round.sh", () => {
 		const serve = await step("serve-variant", "local/nemotron-3-nano-4b-n1");
 		expect(serve).toContain("--alias nemotron-3-nano-4b-n1 ");
 		expect(serve).toContain("--temp 0.6 --top-p 0.95 --port 8009");
-		await expect(run("bash", [script, "--dry-run", "serve", "baseline"], { env: nemotron })).rejects.toMatchObject({
-			stderr: expect.stringContaining("set GBOT_BASE_GGUF"),
-		});
+		expect(await step("prep", "live")).toContain("wc -l ~/gbot-sft/data/live/train-nemotron-3-nano-4b/train.jsonl");
+		// The baseline is the profile's base, converted by `convert baseline` to <out>/base/.
+		const convertBase = await step("convert", "baseline");
+		expect(convertBase).toContain('snapshot_download("nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16")');
+		expect(convertBase).toContain("--outfile ~/out/base/nemotron-3-nano-4b-Q8_0.gguf");
+		const baseline = await step("serve", "baseline");
+		expect(baseline).toContain("-m ~/out/base/nemotron-3-nano-4b-Q8_0.gguf --alias nemotron-3-nano-4b ");
+		expect(baseline).toContain('[ -n "${LLAMA_API_KEY:-}" ] || {');
 		await expect(
 			run("bash", [script, "status"], { env: { ...env, GBOT_TRAIN_PROFILE: "llama" } }),
 		).rejects.toMatchObject({ stderr: expect.stringContaining("no profile 'llama'") });
+	});
+
+	it("runs on the GPU machine itself with GBOT_TRAIN_HOST=local", async () => {
+		const local = { ...env, GBOT_TRAIN_HOST: "local" };
+		const step = async (...args: string[]) =>
+			(await run("bash", [script, "--dry-run", ...args], { env: local })).stdout;
+		const prep = await step("prep", "live");
+		expect(prep).toContain("--- on local:");
+		expect(prep).toContain(
+			`python ${join(import.meta.dirname, "..", "training", "python")}/prep.py --profile qwen3.5`,
+		);
+		expect(prep).not.toContain("copy training");
+		expect(await step("setup")).toContain(`bash ${join(import.meta.dirname, "..", "training", "setup.sh")} all`);
 	});
 
 	it("uses scripts already on the GPU machine with GBOT_TRAIN_SCRIPTS", async () => {

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# One fine-tuning round of an open-weights model (Qwen3.5 9B by default) on gbot's training data, on a GPU machine reached over ssh.
-# It copies gbot's trainer (training/python) there before each step that uses it, and keeps every step separate, so
-# each one that loads the GPU runs only when you say so with --yes. Each step prints what it runs; the same commands
-# work typed on the GPU machine itself (see training/README.md).
+# One fine-tuning round of an open-weights model (Qwen3.5 9B by default) on gbot's training data, on the GPU machine:
+# run it there (GBOT_TRAIN_HOST=local, from a gbot checkout), or from another machine over ssh, when it copies gbot's
+# trainer (training/python) there before each step that uses it. Every step is separate, and each one that loads the
+# GPU runs only when you say so with --yes. Each step prints what it runs (see training/README.md).
 #
 #   training/round.sh [--dry-run] setup --yes                     copy the trainer and run training/setup.sh all there
 #   training/round.sh [--dry-run] status
@@ -10,7 +10,7 @@
 #   training/round.sh [--dry-run] prep <run> [--check-template]   render it to prompt/completion rows (CPU only)
 #   training/round.sh [--dry-run] train <name> <run>... --yes     LoRA fine-tune (GPU, about an hour per 400 examples)
 #   training/round.sh [--dry-run] pick <name> <run>... --yes      dev loss of each checkpoint, merge the best (GPU, CPU)
-#   training/round.sh [--dry-run] convert <name>                  merged weights to a Q8_0 GGUF (CPU only)
+#   training/round.sh [--dry-run] convert <name>|baseline         merged weights (or the profile's base) to a Q8_0 GGUF
 #   training/round.sh [--dry-run] serve <name>|baseline --yes     serve it on the port as local/<alias> (GPU)
 #   training/round.sh [--dry-run] serve-variant <variant> --yes    for gbot eval sweep --before-variant: serve
 #                                                                 local/<alias>-<name> (or local/<alias>, the
@@ -21,15 +21,18 @@
 #
 # Settings, from the environment (defaults fit the machine this was written for; see training/README.md):
 #   GBOT_TRAIN_PROFILE  the model family (training/python/profiles.py)  qwen3.5; also nemotron-3-nano-4b
-#   GBOT_TRAIN_HOST     ssh target                          marco@192.168.1.50
+#   GBOT_TRAIN_HOST     ssh target, or local on the GPU machine   marco@192.168.1.50
 #   GBOT_TRAIN_HOME     setup.sh's directory there           ~/gbot-train
 #   GBOT_TRAIN_SCRIPTS  run prep.py and train.py from this directory there instead of copying training/python
+#                       (local: this checkout's training/python)
 #   GBOT_TRAIN_VENV     the trainer's virtualenv             <home>/.venv
 #   GBOT_CONVERT_VENV   the converter's virtualenv (CPU)     <home>/.convert
 #   GBOT_LLAMA_CPP      llama.cpp checkout with build/bin    <home>/llama.cpp
 #   GBOT_TRAIN_DATA     where runs' data go                  ~/gbot-sft/data
 #   GBOT_TRAIN_OUT      where trained models go              ~/gbot-sft/models
-#   GBOT_BASE_GGUF      the baseline model, served by `serve baseline`  the profile's, if it names one
+#   GBOT_BASE_GGUF      the baseline model, served by `serve baseline`  the profile's, else <out>/base/<alias>-Q8_0.gguf
+#   LLAMA_API_KEY       the key llama-server requires; `serve` reads it from ~/.env there when it is not set, and
+#                       refuses to start a server without one
 #   GBOT_SERVE_PORT     llama-server's port                  8002
 #   GBOT_MIN_FREE_GB    disk a training run needs free       40
 set -euo pipefail
@@ -37,18 +40,24 @@ set -euo pipefail
 HOST="${GBOT_TRAIN_HOST:-marco@192.168.1.50}"
 TRAIN_HOME="${GBOT_TRAIN_HOME:-~/gbot-train}"
 SRC="$TRAIN_HOME/src"
-SCRIPTS="${GBOT_TRAIN_SCRIPTS:-$SRC/python}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+LOCAL=0
+[ "$HOST" = local ] && LOCAL=1
+if [ "$LOCAL" = 1 ]; then
+	SCRIPTS="${GBOT_TRAIN_SCRIPTS:-$HERE/python}"
+else
+	SCRIPTS="${GBOT_TRAIN_SCRIPTS:-$SRC/python}"
+fi
 VENV="${GBOT_TRAIN_VENV:-$TRAIN_HOME/.venv}"
 CONVERT_VENV="${GBOT_CONVERT_VENV:-$TRAIN_HOME/.convert}"
 LLAMA_CPP="${GBOT_LLAMA_CPP:-$TRAIN_HOME/llama.cpp}"
-HERE="$(cd "$(dirname "$0")" && pwd)"
 DATA="${GBOT_TRAIN_DATA:-~/gbot-sft/data}"
 OUT="${GBOT_TRAIN_OUT:-~/gbot-sft/models}"
 PROFILE="${GBOT_TRAIN_PROFILE:-qwen3.5}"
-# ALIAS, CONVERT_FLAGS, SAMPLING and PROFILE_BASE_GGUF, from the profile.
+# ALIAS, CONVERT_FLAGS, SAMPLING, PROFILE_BASE_GGUF and ROWS (the run's folder of rendered rows), from the profile.
 facts="$(python3 "$HERE/python/profiles.py" "$PROFILE")" || exit 1
 eval "$facts"
-BASE_GGUF="${GBOT_BASE_GGUF:-$PROFILE_BASE_GGUF}"
+BASE_GGUF="${GBOT_BASE_GGUF:-${PROFILE_BASE_GGUF:-$OUT/base/$ALIAS-Q8_0.gguf}}"
 PORT="${GBOT_SERVE_PORT:-8002}"
 MIN_FREE_GB="${GBOT_MIN_FREE_GB:-40}"
 
@@ -92,12 +101,17 @@ $(cat)"
 		echo "$script"
 		return 0
 	fi
-	ssh -o BatchMode=yes "$HOST" bash -s <<<"$script"
+	if [ "$LOCAL" = 1 ]; then
+		bash -s <<<"$script"
+	else
+		ssh -o BatchMode=yes "$HOST" bash -s <<<"$script"
+	fi
 }
 
 # Copy training/setup.sh and training/python to <home>/src on the GPU machine, unless GBOT_TRAIN_SCRIPTS points at
 # scripts already there.
 sync_trainer() {
+	[ "$LOCAL" = 0 ] || return 0
 	[ -z "${GBOT_TRAIN_SCRIPTS:-}" ] || [ "${1:-}" = setup ] || return 0
 	if [ "$DRY" = 1 ]; then
 		echo "--- copy training/setup.sh and training/python to $HOST:$SRC"
@@ -145,8 +159,10 @@ case "$command" in
 setup)
 	need_yes "setup"
 	sync_trainer setup
+	setup_sh="$SRC/setup.sh"
+	[ "$LOCAL" = 0 ] || setup_sh="$HERE/setup.sh"
 	remote <<EOF
-GBOT_TRAIN_HOME=$TRAIN_HOME bash $SRC/setup.sh all
+GBOT_TRAIN_HOME=$TRAIN_HOME bash $setup_sh all
 EOF
 	;;
 status)
@@ -175,8 +191,14 @@ push)
 	if [ "$DRY" = 1 ]; then
 		echo "--- copy $file ($lines examples) to $HOST:$DATA/$run/sft_chat/shard-0.jsonl"
 	else
-		ssh -o BatchMode=yes "$HOST" "mkdir -p $DATA/$run/sft_chat"
-		scp -q -o BatchMode=yes "$file" "$HOST:$DATA/$run/sft_chat/shard-0.jsonl"
+		if [ "$LOCAL" = 1 ]; then
+			dest="${DATA/#\~/$HOME}/$run/sft_chat"
+			mkdir -p "$dest"
+			cp "$file" "$dest/shard-0.jsonl"
+		else
+			ssh -o BatchMode=yes "$HOST" "mkdir -p $DATA/$run/sft_chat"
+			scp -q -o BatchMode=yes "$file" "$HOST:$DATA/$run/sft_chat/shard-0.jsonl"
+		fi
 		echo "round: $lines examples copied to $DATA/$run/sft_chat/shard-0.jsonl"
 	fi
 	;;
@@ -190,7 +212,7 @@ prep)
 	remote <<EOF
 source $VENV/bin/activate
 python $SCRIPTS/prep.py --profile $PROFILE --run $DATA/$run $server
-wc -l $DATA/$run/train/train.jsonl $DATA/$run/train/dev.jsonl
+wc -l $DATA/$run/$ROWS/train.jsonl $DATA/$run/$ROWS/dev.jsonl
 EOF
 	;;
 train)
@@ -243,6 +265,17 @@ EOF
 convert)
 	[ $# -eq 1 ] || usage
 	name="$1"
+	if [ "$name" = baseline ]; then
+		# The base model as the profile trains from it, from the Hugging Face cache (downloaded on first use).
+		remote <<EOF
+base=\$($VENV/bin/python -c 'from huggingface_hub import snapshot_download; print(snapshot_download("$PROFILE_HF_BASE"))')
+mkdir -p \$(dirname $BASE_GGUF)
+source $CONVERT_VENV/bin/activate
+python $LLAMA_CPP/convert_hf_to_gguf.py \$base --outtype q8_0 $CONVERT_FLAGS --outfile $BASE_GGUF
+ls -la $BASE_GGUF
+EOF
+		exit 0
+	fi
 	name_ok "$name"
 	remote <<EOF
 [ -d $OUT/$name/merged ] || { echo "round: $OUT/$name/merged is missing; has training finished?" >&2; exit 1; }
@@ -267,6 +300,13 @@ serve)
 	fi
 	remote <<EOF
 mkdir -p $OUT
+# The key llama-server requires (it reads LLAMA_API_KEY): from the environment, or else that one line of ~/.env. A
+# shell inside tmux or ssh often lacks it, and a server started without one answers every request.
+if [ -z "\${LLAMA_API_KEY:-}" ] && [ -f ~/.env ]; then
+	LLAMA_API_KEY=\$(sed -n 's/^\(export \)\{0,1\}LLAMA_API_KEY=//p' ~/.env | tail -1 | tr -d "\\"'")
+	export LLAMA_API_KEY
+fi
+[ -n "\${LLAMA_API_KEY:-}" ] || { echo "round: LLAMA_API_KEY is not set (nor in ~/.env); llama-server would serve without a key" >&2; exit 1; }
 pidfile=$OUT/llama-$PORT.pid
 if curl -sf http://127.0.0.1:$PORT/v1/models 2>/dev/null | grep -q '"$alias"'; then
 	echo "round: $alias already serves port $PORT"

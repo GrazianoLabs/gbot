@@ -1840,7 +1840,7 @@ take their own `model` (any provider the run's models have) and default to Claud
 
 ### Training an open-weights model
 
-gbot writes what trainers read, and ships a trainer for Qwen3.5 models (see "A fine-tuning round" below). Rollouts with rewards come from evals (k samples per
+gbot writes what trainers read, and ships a trainer for open-weights models (see "A fine-tuning round" below). Rollouts with rewards come from evals (k samples per
 case) and from the owner's feedback; two exports turn them into training data:
 
 ```bash
@@ -1916,18 +1916,22 @@ gbot export --from .eval/<agent>-replay-matrix-<time>/<variant>/rollouts.jsonl -
 
 **A fine-tuning round.** gbot's trainer for open-weights models is in [training/python](../training/python). A
 profile in `profiles.py` holds what differs between model families (base model, served template, LoRA targets,
-tool-call rendering, converter flags, serving alias); `qwen3.5` (Qwen3.5 9B, the default) and `nemotron-3-nano-4b`
-(NVIDIA Nemotron 3 Nano 4B) are there, chosen with `--profile` or round.sh's `GBOT_TRAIN_PROFILE`.
-`prep.py` renders SFT records with the chat template the model is served with and splits train and dev by the
-conversation's opening message, and `train.py` runs QLoRA with Unsloth and TRL, scores checkpoints on dev loss and
-merges the best into a model that carries the same template. [training/setup.sh](../training/setup.sh), run on the GPU
-machine, makes its venvs (pinned versions) and builds llama.cpp. [training/round.sh](../training/round.sh) runs a round
-on that machine over ssh, copying the trainer there first: `push` copies the SFT file over, `prep` renders it, `train`
-runs in the background, `pick` then scores each checkpoint on the dev set and merges the best (a step of its own,
-since loading a second model while the trained one holds a 16 GB GPU runs out of memory), `convert` makes a Q8_0 GGUF, `serve` puts it
-behind llama-server, and `clean` frees the merged weights. Steps that load the GPU need `--yes`, `train` and `pick` refuse
-while the GPU is busy or the disk is short, and `--dry-run` prints what each step would run.
-[training/README.md](../training/README.md) walks through a round and lists the `GBOT_TRAIN_*` settings.
+tool-call rendering, the files a merged model needs from its base, converter flags, serving alias and sampling);
+`qwen3.5` (Qwen3.5 9B, the default) and `nemotron-3-nano-4b` (NVIDIA Nemotron 3 Nano 4B, a Mamba-2 hybrid) are there,
+chosen with `--profile` or round.sh's `GBOT_TRAIN_PROFILE`. `prep.py` renders SFT records with the chat template the
+model is served with, into a folder per profile, and splits train and dev by the conversation's opening message;
+`train.py` runs LoRA (QLoRA where the base loads in 4 bits) with Unsloth and TRL, saves about eight checkpoints per
+run, scores them on dev loss and merges the best into a model that carries the same template.
+[training/setup.sh](../training/setup.sh), run on the GPU machine, makes its venvs (pinned versions) and builds
+llama.cpp. [training/round.sh](../training/round.sh) runs a round on the GPU machine itself (`GBOT_TRAIN_HOST=local`,
+from a checkout) or from another machine over ssh, copying the trainer there first: `push` copies the SFT file over,
+`prep` renders it, `train` runs in the background, `pick` then scores each checkpoint on the dev set and merges the
+best (a step of its own, since loading a second model while the trained one holds a 16 GB GPU runs out of memory),
+`convert` makes a Q8_0 GGUF (`convert baseline` makes one of the profile's base model), `serve` puts it behind
+llama-server with the key from `LLAMA_API_KEY` (or `~/.env`), and `clean` frees the merged weights. Steps that load
+the GPU need `--yes`, `train` and `pick` refuse while the GPU is busy or the disk is short, and `--dry-run` prints what
+each step would run. [training/README.md](../training/README.md) walks through a round, lists the `GBOT_TRAIN_*`
+settings and what a new model family needed.
 
 In code, `trainingRollouts(rollouts, { includeModels })`, `sftExamples(kept, { minReward, unrated, maxTokens })` (or
 `sftExamples(kept, 0.8)`), `judgeUnrated(rollouts, rubric, models)`, `trainingStats(examples)`, `replaySuite(rollouts, { agent })` and
