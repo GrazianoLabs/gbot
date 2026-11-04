@@ -112,6 +112,32 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(prep.clean_params(ToolCallTest.COMPLETION, two, plain), ToolCallTest.COMPLETION)
         self.assertEqual(prep.check_calls("<tool_call>…", two, plain), "tool_call_render: no end token")
 
+    def test_nemotron_checks_and_cleans_its_tool_calls(self):
+        from profiles import NEMOTRON3_NANO_4B, profile
+
+        prof = profile("nemotron-3-nano-4b")
+        self.assertIs(prof, NEMOTRON3_NANO_4B)
+        self.assertIsNone(prof.template_path())
+        self.assertEqual(prof.model_class, "causal")
+        # Thinking off, the completion follows "<think></think>": a newline, the calls, a newline, the end token.
+        completion = "\n" + ToolCallTest.COMPLETION.replace("</tool_call><|im_end|>", "</tool_call>\n<|im_end|>")
+        self.assertIsNone(prep.check_calls(completion, ToolCallTest.MESSAGE, prof))
+        out = prep.clean_params(completion, ToolCallTest.MESSAGE, prof)
+        self.assertIn("<parameter=archived>\nfalse\n</parameter>\n", out)
+        self.assertNotIn("limit", out)
+        self.assertTrue(out.endswith("</tool_call>\n<|im_end|>"))
+
+    def test_nemotron_targets_every_mixer_projection(self):
+        import re
+
+        from profiles import NEMOTRON3_NANO_4B
+
+        pattern = re.compile(NEMOTRON3_NANO_4B.target_modules)
+        for name in ("in_proj", "out_proj", "q_proj", "o_proj", "up_proj", "down_proj"):
+            self.assertTrue(pattern.fullmatch(f"backbone.layers.12.mixer.{name}"), name)
+        for name in ("backbone.layers.0.mixer.conv1d", "backbone.embeddings", "lm_head"):
+            self.assertFalse(pattern.fullmatch(name), name)
+
 
 if __name__ == "__main__":
     unittest.main()

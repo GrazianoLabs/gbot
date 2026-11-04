@@ -32,14 +32,14 @@ describe("training/round.sh", () => {
 			expect(train.code).toBe(0);
 			expect(train.stdout).toContain("nvidia-smi --query-compute-apps=pid");
 			expect(train.stdout).toContain(
-				"python ~/gbot-train/src/python/train.py train --run ~/gbot-sft/data/live ~/gbot-sft/data/replay --out ~/out/r1 --epochs 1",
+				"python ~/gbot-train/src/python/train.py train --profile qwen3.5 --run ~/gbot-sft/data/live ~/gbot-sft/data/replay --out ~/out/r1 --epochs 1",
 			);
 			expect(train.stdout).toContain(
 				"--- copy training/setup.sh and training/python to nobody@gpu.invalid:~/gbot-train/src",
 			);
 			expect(train.stdout).toContain("training/round.sh pick r1 live replay --yes");
 			expect((await round("--dry-run", "pick", "r1", "live")).stdout).toContain(
-				"python ~/gbot-train/src/python/train.py pick ~/out/r1 --merge --run ~/gbot-sft/data/live >~/out/r1-pick.log",
+				"python ~/gbot-train/src/python/train.py pick ~/out/r1 --profile qwen3.5 --merge --run ~/gbot-sft/data/live >~/out/r1-pick.log",
 			);
 			expect((await round("--dry-run", "convert", "r1")).stdout).toContain(
 				"~/out/r1/merged --outtype q8_0 --no-nextn",
@@ -59,11 +59,31 @@ describe("training/round.sh", () => {
 		}
 	});
 
+	it("trains another model family with GBOT_TRAIN_PROFILE", async () => {
+		const nemotron = { ...env, GBOT_TRAIN_PROFILE: "nemotron-3-nano-4b" };
+		const step = async (...args: string[]) =>
+			(await run("bash", [script, "--dry-run", ...args], { env: nemotron })).stdout;
+		expect(await step("prep", "live")).toContain("prep.py --profile nemotron-3-nano-4b --run ~/gbot-sft/data/live");
+		expect(await step("train", "n1", "live")).toContain("train.py train --profile nemotron-3-nano-4b --run");
+		const convert = await step("convert", "n1");
+		expect(convert).toContain("~/out/n1/merged --outtype q8_0  \\");
+		expect(convert).toContain("--outfile ~/out/n1/nemotron-3-nano-4b-n1-Q8_0.gguf");
+		const serve = await step("serve-variant", "local/nemotron-3-nano-4b-n1");
+		expect(serve).toContain("--alias nemotron-3-nano-4b-n1 ");
+		expect(serve).toContain("--temp 0.6 --top-p 0.95 --port 8009");
+		await expect(run("bash", [script, "--dry-run", "serve", "baseline"], { env: nemotron })).rejects.toMatchObject({
+			stderr: expect.stringContaining("set GBOT_BASE_GGUF"),
+		});
+		await expect(
+			run("bash", [script, "status"], { env: { ...env, GBOT_TRAIN_PROFILE: "llama" } }),
+		).rejects.toMatchObject({ stderr: expect.stringContaining("no profile 'llama'") });
+	});
+
 	it("uses scripts already on the GPU machine with GBOT_TRAIN_SCRIPTS", async () => {
 		const prep = await run("bash", [script, "--dry-run", "prep", "live"], {
 			env: { ...env, GBOT_TRAIN_SCRIPTS: "~/mine" },
 		});
-		expect(prep.stdout).toContain("python ~/mine/prep.py --run ~/gbot-sft/data/live");
+		expect(prep.stdout).toContain("python ~/mine/prep.py --profile qwen3.5 --run ~/gbot-sft/data/live");
 		expect(prep.stdout).not.toContain("copy training");
 	});
 

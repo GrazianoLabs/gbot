@@ -1,15 +1,26 @@
 # Fine-tuning rounds
 
-gbot ships a trainer for open-weights Qwen3.5 models, in `training/python`:
+gbot ships a trainer for open-weights models, in `training/python`. What it needs to know about a model family is a
+profile in `profiles.py`: the base model, the served chat template, the LoRA target modules, how tool calls render, the
+converter's flags and llama-server's alias and sampling. There are two:
+
+| Profile | Base | Notes |
+|---|---|---|
+| `qwen3.5` (default) | `Qwen/Qwen3.5-9B` | Loads as image-text; LoRA on the gated-delta and attention layers and the MLPs; served with Unsloth's template (`chat_template.qwen3.5.jinja`); converts with `--no-nextn` |
+| `nemotron-3-nano-4b` | `nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16` | A Mamba-2 hybrid (`nemotron_h`): LoRA on the Mamba `in_proj`/`out_proj`, the four attention layers and the MLPs; the repo's own template; NVIDIA Nemotron Open Model License. Without `mamba-ssm` in the venv the Mamba layers train on slower PyTorch code |
+
+`prep.py` and `train.py` take `--profile`; `round.sh` reads `GBOT_TRAIN_PROFILE`. Adding a family is adding a
+`Profile` (and its template file, if the repo's own is not the served one).
+
 
 - `prep.py` renders `gbot export --sft` records (`messages`, `tools`, `metadata`) into prompt and completion text
-  with the chat template the model is served with (`chat_template.qwen3.5.jinja`), one example per assistant step of
+  with the chat template the model is served with, one example per assistant step of
   each record's last turn. It splits train and dev by the conversation's opening message, so the replays of one live
   turn to several teachers stay on one side. With `--server` it checks the rendering against llama-server.
 - `train.py` runs QLoRA with Unsloth and TRL (`check`, `dry-run`, `train`), then, each in a process of its own,
   scores the checkpoints on dev loss and merges the best (`pick --merge`) or merges one adapter (`merge`). The
   merged model carries the same chat template, so what is trained, converted and served agree.
-- llama.cpp's `convert_hf_to_gguf.py` converts the merged model (with `--no-nextn`), and `llama-server` serves it.
+- llama.cpp's `convert_hf_to_gguf.py` converts the merged model (with the profile's flags), and `llama-server` serves it.
 
 `setup.sh`, run on the GPU machine, makes what they need under `~/gbot-train`: a training venv (torch for CUDA 12.6,
 Unsloth, TRL, peft and the linear-attention kernels, versions pinned in `python/requirements-train.txt`), a CPU venv
