@@ -659,3 +659,146 @@ src/main.ts` restores the example.
   '{id, kind, startedAt, endedAt}'`. Task 12 started in server 1 and ended in server 2: one task, two processes.
 - Run `node src/main.ts` a few times and read the history with the command from lesson 2. Each run starts from an
   empty file, so the history is always the same five entries.
+
+## Lesson 4: `durable-reminder`, a task that sleeps in storage
+
+### Run it
+
+In the `examples/durable-reminder` directory:
+
+```bash
+node src/main.ts
+```
+
+```text
+scheduled for 2:59:30 PM; server 1 stopped
+reminder: stand up and stretch
+server 2 finished the task: completed
+```
+
+Server 1 schedules a reminder 1.5 s ahead and stops. Server 2 opens the same storage, and the reminder fires on time
+in a process that never scheduled it. No model is involved: this lesson is about pi-durable's tasks on their own.
+
+### The code
+
+[`examples/durable-reminder/src/main.ts`](../examples/durable-reminder/src/main.ts) defines its own task. Lessons 2
+and 3 used the built-in `pi.generation` and `pi.tool`; this is the same machinery for your own work.
+
+```ts
+const Reminder = defineTask<{ text: string; at: number }, Checkpoint, string>({
+	name: REMINDER, // "examples.reminder"
+	version: 1,
+	initial: () => ({ phase: "wait" }),
+	phases: {
+		wait: (task, runtime, context) => runtime.sleepUntil(task.input.at, { phase: "deliver" }, context),
+		deliver: async (task, runtime, context) => {
+			console.log(`reminder: ${task.input.text}`);
+			await runtime.commit(
+				() => ({ status: "terminal", outcome: { status: "completed", result: task.input.text } }),
+				context,
+			);
+		},
+	},
+	abort: (_task, runtime, context) =>
+		runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
+});
+```
+
+- **A task is a state machine.** Its type parameters are the input (`{ text, at }`), the checkpoint (which phase it is
+  in, plus anything a later phase needs) and the result (`string`).
+- **Each phase is a function** that ends by committing the next state: another checkpoint, a sleep, or `terminal`.
+- **`sleepUntil(at, { phase: "deliver" })`** commits "sleeping until `at`, then resume at `deliver`" and ends the
+  phase. No process holds the task while it sleeps; it is a row in the database.
+- **`name` and `version`** are stored with the task, so a later process (or later code) finds its definition. Raise
+  `version` and add `migrate` when the input or checkpoint shape changes.
+- **`abort`** says how to end the task if it is cancelled.
+
+The agent lists the task in `tasks: [Reminder]`, which installs it with the agent. Then:
+
+```ts
+const id = await first.startTask(Reminder, { text: "stand up and stretch", at });
+// ...a different process, later:
+const settled = await second.waitForTask(id);
+```
+
+`startTask` creates the task in one commit, owned by the root conversation. `waitForTask` works on a task any earlier
+process created.
+
+### Stop in between
+
+`--schedule <seconds>` runs server 1 alone: it schedules the reminder that many seconds ahead, waits until the sleep
+is committed, and exits. `--wake` runs server 2 alone on that storage.
+
+```bash
+node src/main.ts --schedule 60
+```
+
+```text
+scheduled for 3:01:59 PM; server 1 stopped
+no process holds the reminder now; --wake opens .data/reminders.sqlite again
+```
+
+Nothing is running now. The reminder is one row:
+
+```bash
+sqlite3 -readonly .data/reminders.sqlite "select record from tasks" | jq -c '{id, kind, input, state}'
+```
+
+```json
+{"id":7,"kind":"examples.reminder","input":{"text":"stand up and stretch","at":1794092519747},"state":{"status":"sleeping","checkpoint":{"phase":"deliver"},"until":1794092519747}}
+```
+
+`status: "sleeping"`, `until` (epoch milliseconds) and the checkpoint to resume at are all a new process needs. There
+are no entries: no conversation happened (`select count(*) from entries` is 0).
+
+**Wake it before it is due:** run `node src/main.ts --wake` within the 60 seconds. Server 2 finds the sleeping task,
+waits, and delivers on time:
+
+```text
+server 2 found a reminder due at 3:00:09 PM: waiting
+reminder: stand up and stretch
+server 2 finished the task: completed
+```
+
+**Wake it late:** schedule again, wait past the due time with no process running, then `--wake`:
+
+```bash
+node src/main.ts --schedule 3; sleep 10; node src/main.ts --wake
+```
+
+```text
+scheduled for 2:59:36 PM; server 1 stopped
+no process holds the reminder now; --wake opens .data/reminders.sqlite again
+server 2 found a reminder due at 2:59:36 PM: 6 s overdue
+reminder: stand up and stretch
+server 2 finished the task: completed
+```
+
+The reminder was not lost, but it fired late: nothing fires while no process has the storage open. As soon as one
+opens it, the overdue sleep wakes (its state goes from `sleeping` to `pending` at `deliver`), and the task runs. A
+third `--wake` finds nothing: the task is `terminal`.
+
+### Why this needs a server
+
+Durable means the reminder survives any number of restarts and is never lost. It does not mean it fires on time: that
+needs a process with the storage open when the time comes. That process is `gbot serve`, lesson 6. Routines (cron
+prompts, lesson 7) and the agent's own `schedule` tool are built on exactly this kind of sleeping task, and the server
+catches up on the ones it missed while it was down.
+
+### Rules for your own tasks
+
+- **Sleep between phases, never inside one.** A `setTimeout` inside a phase dies with the process; `sleepUntil` is
+  stored.
+- **A phase reruns from its top after a crash.** `deliver` would print twice if the process died between the
+  `console.log` and the commit. Put each side effect in its own phase and make it idempotent, for example with an
+  idempotency key on the API you call.
+- **Everything a later phase needs goes in the input or the checkpoint.** Local variables do not survive.
+
+### Try it
+
+- See why one process must own a storage. Schedule a reminder 60 s ahead and run `--wake` in two terminals at once.
+  Both print `reminder: stand up and stretch`: the side effect runs twice. Whichever commits second fails with
+  `SessionFailed: Session failed after a storage error`, caused by `Task 7 is already terminal`. Nothing stops a
+  second process from opening the file; gbot relies on you running one process per storage (one `gbot serve`).
+- Look at the tasks of lesson 1's `hello.sqlite` again: `pi.generation` tasks are the same kind of record as this
+  reminder.

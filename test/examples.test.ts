@@ -807,4 +807,23 @@ describe("examples", () => {
 		expect(out.indexOf("scheduled; server 1 stopped")).toBeLessThan(out.indexOf("reminder: stand up and stretch"));
 		expect(out).toContain("server 2 finished the task: completed");
 	});
+
+	it("durable-reminder fires an overdue reminder as soon as --wake opens the storage", async () => {
+		const step = async (...args: string[]) =>
+			(
+				await run(process.execPath, ["src/main.ts", ...args], {
+					cwd: join(root, "durable-reminder"),
+					env: offlineEnv(),
+					timeout: 90_000,
+				})
+			).stdout;
+		const scheduled = await step("--schedule", "1");
+		expect(scheduled).toContain("no process holds the reminder now");
+		expect(scheduled).not.toContain("reminder: stand up and stretch");
+		await new Promise((resolve) => setTimeout(resolve, 1_500));
+		const woken = await step("--wake");
+		expect(woken).toMatch(/found a reminder due at .*: \d+ s overdue/);
+		expect(woken).toContain("reminder: stand up and stretch");
+		expect(await step("--wake")).toContain("server 2 found no reminder waiting");
+	});
 });

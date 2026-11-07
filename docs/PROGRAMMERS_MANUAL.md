@@ -1730,7 +1730,8 @@ const settled = await host.waitForTask(id); // works from a later process too
 Rules:
 
 - **Sleep between phases, never inside one.** `runtime.sleepUntil(at, nextCheckpoint)` stores the sleep and ends the
-  phase. No process holds the task while it sleeps, and the sleep survives restarts.
+  phase. No process holds the task while it sleeps, and the sleep survives restarts. Nothing fires while no process
+  has the storage open: an overdue sleep wakes as soon as one does, so run a server for anything that must be on time.
 - **A phase reruns from its top after a crash.** Put each side effect in its own phase and make it idempotent, for
   example by passing a stable idempotency key to the API you call.
 - **Everything a later phase needs goes in the checkpoint.** Local variables do not survive.
@@ -1740,7 +1741,8 @@ Rules:
   5). `host.harness.retryTask(id)` runs it again.
 
 Example: [durable-reminder](../examples/durable-reminder/src/main.ts) schedules a reminder, stops the server, and a
-second server delivers it on time.
+second server delivers it on time. `--schedule <seconds>` stops after scheduling and `--wake` runs the second server
+alone; a reminder that came due while no process was running fires as soon as one opens the storage.
 
 ## 9. Models
 
