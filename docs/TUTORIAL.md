@@ -467,3 +467,159 @@ What this shows:
 - Ask a question that needs more than one call: change it to "What is 2 + 3 + 4?" and count the `pi.tool` tasks.
 - Make `execute()` throw for negative numbers (`throw new Error("add takes non-negative numbers; ...")`), ask
   "What is -2 + 3?", and read the `pi.tool-result` with `isError: true`.
+
+## Lesson 3: `crash-recovery`, surviving `kill -9`
+
+### Run it
+
+In the `examples/crash-recovery` directory:
+
+```bash
+node src/main.ts
+```
+
+```text
+server 1 killed with SIGKILL in the middle of the deploy tool call
+server 2 found 1 unanswered input(s): deploy-1
+answer: Done: deployed build 42.
+```
+
+This example always uses the scripted model, even with a key: the point is the crash, and a scripted model makes its
+timing exact. It deletes `.data/crash-demo.sqlite` at the start of each run, so every run starts clean.
+
+### The code
+
+[`examples/crash-recovery/src/main.ts`](../examples/crash-recovery/src/main.ts) is one file playing two processes.
+
+**Server 1** is the same file started as a child process with `--server`. It asks the agent to deploy, the model calls
+the `deploy` tool, and the tool hangs:
+
+```ts
+execute: async () => {
+	if (isServer) {
+		console.log("TOOL_STARTED");
+		return new Promise<never>(() => {}); // hang until killed
+	}
+	return { output: [{ type: "text", text: "deployed build 42" }] };
+},
+```
+
+**The parent** waits for `TOOL_STARTED` and kills server 1 with `SIGKILL`: no shutdown handler, no `finally`, no
+chance to save anything. Exactly what a power cut or the OOM killer does.
+
+**Server 2** opens the same storage with a new `AgentHost`. Opening recovers the unfinished run on its own; the program
+only looks at what is in flight and waits for it:
+
+```ts
+const pending = await host.pending(); // inputs accepted but not answered yet
+for (const input of pending) {
+	const result = await host.waitForSubmission(input.submissionId);
+	console.log(`answer: ${result.status === "done" ? result.text : result.reason}`);
+}
+```
+
+The model is not asked again for the tool call: server 2's scripted model has only one response, the final answer. The
+run continues at the tool call, which `replay: "safe"` lets run again, and this time it returns "deployed build 42".
+
+The agent definition must be the same in both processes. The storage records the agent's extensions and tools by name,
+and the new process resolves them against what it installed. Only what a tool does may differ (here, hang or not).
+
+### Look at the storage at the moment of the crash
+
+To see what server 2 finds, stop the program right after the kill. Add `process.exit(0);` after the
+`console.log("server 1 killed ...")` line, run it, and look:
+
+```bash
+sqlite3 -readonly .data/crash-demo.sqlite "select id, kind, status from tasks"
+```
+
+```text
+9|"pi.generation"|waiting
+12|"pi.tool"|running
+```
+
+```bash
+sqlite3 -readonly .data/crash-demo.sqlite "select record from tasks" | jq -c '{id, kind, state}'
+```
+
+```json
+{"id":9,"kind":"pi.generation","state":{"status":"waiting","checkpoint":{"phase":"tools","assistant":11,"tools":[12],"pending":[]},"on":[12],"policy":"allSettled"}}
+{"id":12,"kind":"pi.tool","state":{"status":"running","checkpoint":{"phase":"execute","arguments":{},"replay":"safe"}}}
+```
+
+This is the whole recovery story:
+
+- **Tool task 12** is `running` with the checkpoint `{ phase: "execute", arguments, replay: "safe" }`: its intent was
+  committed before `execute()` started. On reopen, the Harness finds it in that phase and applies the replay policy.
+- **Generation 9** is `waiting` on task 12 (`on: [12]`, `policy: "allSettled"`), at the checkpoint after it wrote the
+  tool call (entry 11). When task 12 settles, it hands the run to a new generation, which writes the answer.
+- **The submission** is still `placed`, not `done`, so `host.pending()` lists it:
+
+```bash
+sqlite3 -readonly .data/crash-demo.sqlite "select record from submissions" | jq -c '{requestId, status}'
+```
+
+```json
+{"requestId":"deploy-1","status":"placed"}
+```
+
+- **`pi.live`**, the document a UI watches, shows the run and its tool as `running`:
+
+```bash
+sqlite3 -readonly .data/crash-demo.sqlite "select r.seq, r.content from document_revisions r join documents d on d.id = r.document_id where d.kind = '\"pi.live\"' order by r.seq"
+```
+
+```text
+6|{"run":{"taskId":9,"inputs":[8]},"tools":[{"callId":"tool:1794090264106:swjo0tjv66i","name":"deploy","taskId":12,"status":"pending"}]}
+8|[["s",["tools",0,"status"],"running"]]
+```
+
+Documents are stored as a base and then deltas: revision 8 sets `tools[0].status` to `running`.
+
+Remove the `process.exit(0);` and run again to see server 2 finish.
+
+### The same crash without `replay: "safe"`
+
+Delete the line `replay: "safe",` from the `deploy` tool and run again:
+
+```text
+server 1 killed with SIGKILL in the middle of the deploy tool call
+server 2 found 1 unanswered input(s): deploy-1
+answer: Done: <harness>
+[error] Tool deploy was interrupted and may have partially run
+</harness>.
+```
+
+Server 2 did not run `deploy` again. The tool result is an error the Harness wrote itself:
+
+```bash
+sqlite3 -readonly .data/crash-demo.sqlite "select record from entries where json_extract(record,'$.kind')='pi.tool-result'" \
+  | jq -c '{result: .model[0] | {content, isError}, data}'
+```
+
+```json
+{"result":{"content":[{"type":"text","text":"<harness>\n[error] Tool deploy was interrupted and may have partially run\n</harness>"}],"isError":true},"data":{"diagnostics":[{"severity":"error","code":"interrupted","message":"Tool deploy was interrupted and may have partially run"}]}}
+```
+
+The scripted model just echoes it. A real model reads "may have partially run" and decides: check whether the
+deploy happened, ask, or try again. That is the right default for anything with side effects. `git checkout
+src/main.ts` restores the example.
+
+### What recovers, and what doesn't
+
+- **Recovered:** every input that was accepted (its submission is stored before `ask` returns anything), every model
+  response that was stored, every finished tool call, and the position of the run. Nothing finished is redone, and
+  the model is not asked again for what it already answered.
+- **Redone:** a model request in flight when the process died (its response was never stored, so it is requested
+  again), and a replay-safe tool that was running.
+- **Not redone:** an unsafe tool that was running. The model gets the `interrupted` result.
+- **Your own code outside tools** (here, the parent's loop) is not durable: server 2 had to ask `pending()` what to
+  wait for. In a gbot server, the server does that for you on start, and replies to channels are durable deliveries
+  that retry across restarts (lesson 6 onward).
+
+### Try it
+
+- Compare the tool task's times: `sqlite3 -readonly .data/crash-demo.sqlite "select record from tasks" | jq -c
+  '{id, kind, startedAt, endedAt}'`. Task 12 started in server 1 and ended in server 2: one task, two processes.
+- Run `node src/main.ts` a few times and read the history with the command from lesson 2. Each run starts from an
+  empty file, so the history is always the same five entries.
