@@ -7,9 +7,13 @@
 // adds the jailer. `gbot view` in another terminal shows Chrome as the agent works. The browser may open only
 // github.com and its subdomains. Otherwise a scripted faux model reads a fake GitHub page on fakeBrowser() and writes
 // the report on testVm(), so the example runs offline and in CI.
-import { mkdtemp, rm } from "node:fs/promises";
+//
+// GBOT_DATA=<dir> keeps the run in that directory: the agent's SQLite storage, and the VM's disk and the snapshot it
+// is saved to at the end. Another run on the same directory continues the conversation on the same machine. Without
+// it, the run is in a temporary directory that is deleted at the end.
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Context } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -35,7 +39,9 @@ const live = process.env.GBOT_FC === "1" && Boolean(process.env.ANTHROPIC_API_KE
 // Claude Haiku 5.5 by default, which passes this example live; GBOT_MODEL picks another, such as claude-sonnet-5-5
 // or claude-opus-5-5.
 const MODEL = process.env.GBOT_MODEL ?? "claude-haiku-5-5";
-const data = await mkdtemp(join(tmpdir(), "gbot-research-agent-"));
+const kept = process.env.GBOT_DATA || undefined;
+const data = kept === undefined ? await mkdtemp(join(tmpdir(), "gbot-research-agent-")) : resolve(kept);
+if (kept !== undefined) await mkdir(data, { recursive: true });
 const log = (text: string) => process.stdout.write(`[computer] ${text}`);
 const RELEASES = "https://github.com/firecracker-microvm/firecracker/releases";
 
@@ -128,8 +134,13 @@ try {
 	if (!ok) process.exitCode = 1;
 } finally {
 	await host.close();
-	await computer.stop();
-	await rm(data, { recursive: true, force: true });
+	if (kept === undefined) {
+		await computer.stop(); // discards the machine, since the directory is deleted
+		await rm(data, { recursive: true, force: true });
+	} else {
+		await computer.close(); // saves the machine for the next run
+		console.log(`kept: ${data} (GBOT_DATA)`);
+	}
 }
 
 /** The latest release's tag, from GitHub's API, as the check's ground truth. */

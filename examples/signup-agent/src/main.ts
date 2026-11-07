@@ -7,9 +7,13 @@
 // adds the jailer. The program prints a view link (GBOT_VIEW_LISTEN, default 127.0.0.1:6080) to watch the agent work;
 // GBOT_VIEW_HOLD=1 keeps it up at the end. Otherwise a scripted faux model clicks and types on fakeDesktop(), so the
 // example runs offline and in CI; the check then only counts the actions, since there is no site to submit to.
-import { mkdtemp, rm } from "node:fs/promises";
+//
+// GBOT_DATA=<dir> keeps the run in that directory: the agent's SQLite storage, and the VM's disk and the snapshot it
+// is saved to at the end. Another run on the same directory continues the conversation on the same machine. Without
+// it, the run is in a temporary directory that is deleted at the end.
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
@@ -33,9 +37,14 @@ const live = process.env.GBOT_FC === "1" && Boolean(process.env.ANTHROPIC_API_KE
 // Claude Haiku 5.5 by default, which passes this example live; GBOT_MODEL picks another, such as claude-sonnet-5-5
 // or claude-opus-5-5.
 const MODEL = process.env.GBOT_MODEL ?? "claude-haiku-5-5";
-const data = await mkdtemp(join(tmpdir(), "gbot-signup-agent-"));
+const kept = process.env.GBOT_DATA || undefined;
+const data = kept === undefined ? await mkdtemp(join(tmpdir(), "gbot-signup-agent-")) : resolve(kept);
+if (kept !== undefined) await mkdir(data, { recursive: true });
 const log = (text: string) => process.stdout.write(`[computer] ${text}`);
-const cleanup: (() => Promise<void>)[] = [() => rm(data, { recursive: true, force: true })];
+const cleanup: (() => Promise<void>)[] = [
+	async () =>
+		kept === undefined ? rm(data, { recursive: true, force: true }) : console.log(`kept: ${data} (GBOT_DATA)`),
+];
 
 // The site: a form whose submission is a GET request, so the web server's log records every field.
 const SITE = "/srv/gbot-site";
@@ -136,7 +145,8 @@ try {
 			"machine: testVm and fakeDesktop; model: faux, scripted (set GBOT_FC=1 and ANTHROPIC_API_KEY for the real agent)",
 		);
 	}
-	cleanup.push(() => computer.stop());
+	// close() saves the machine for the next run; stop() discards it, since the directory is deleted.
+	cleanup.push(() => (kept === undefined ? computer.stop() : computer.close()));
 
 	const agent = defineAgent({
 		name: "signup",

@@ -177,6 +177,20 @@ describe("examples", () => {
 		expect(out).toContain("result: fixed");
 	});
 
+	it("bugfix-agent with GBOT_DATA keeps its run, and the next run finds the fixed project", async () => {
+		const data = await mkdtemp(join(tmpdir(), "gbot-kept-"));
+		try {
+			const first = await example("bugfix-agent", { GBOT_DATA: data });
+			expect(first).toContain("project: committed, npm test exits 1");
+			expect(first).toContain(`kept: ${data} (GBOT_DATA)`);
+			const second = await example("bugfix-agent", { GBOT_DATA: data });
+			expect(second).toContain("project: kept from the last run, npm test exits 0");
+			expect(second).toContain("result: fixed");
+		} finally {
+			await rm(data, { recursive: true, force: true });
+		}
+	});
+
 	it("research-agent browses for a release and writes a report the program checks", async () => {
 		const out = await example("research-agent");
 		expect(out).toContain("report.md:\n# Firecracker v1.17.0\n");

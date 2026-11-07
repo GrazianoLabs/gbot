@@ -2499,6 +2499,12 @@ Patterns they show:
   only the screen, as a person would, which costs more tokens per step.
 - **Keep the browser on a leash.** `allowHosts` limits where `navigate` goes, and the sign-up site listens only inside
   the guest.
+- **Keep a run to study it.** By default each run is in a temporary directory, deleted at the end, with the VM
+  discarded. `GBOT_DATA=<dir>` keeps it there instead: `<agent>.sqlite`, with every entry, task and token count, and
+  `vm/`, with the VM's disk and the snapshot `close()` saves it to. Another run on the same directory opens the same
+  conversation and restores the same machine, so the agent sees its earlier turns and its earlier files. The same
+  holds for desktop-agent. Read a kept transcript with
+  `sqlite3 -readonly <dir>/<agent>.sqlite "select record from entries order by id" | jq -c '{kind}'`.
 
 ### Setting up the Firecracker host
 

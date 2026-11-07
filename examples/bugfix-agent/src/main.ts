@@ -5,9 +5,13 @@
 // Live: GBOT_FC=1 and ANTHROPIC_API_KEY on a host prepared by `infra/firecracker/setup.sh` (the tools image has git and
 // Node.js). GBOT_FC_JAILER=1 adds the jailer. The agent's state is in SQLite, so a killed run resumes where it stopped.
 // Otherwise a scripted faux model does the same work on testVm(), so the example runs offline and in CI.
-import { mkdtemp, rm } from "node:fs/promises";
+//
+// GBOT_DATA=<dir> keeps the run in that directory: the agent's SQLite storage, and the VM's disk and the snapshot it
+// is saved to at the end. Another run on the same directory continues the conversation on the same machine, where the
+// project is left as the last run left it. Without it, the run is in a temporary directory that is deleted at the end.
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
@@ -29,7 +33,9 @@ const live = process.env.GBOT_FC === "1" && Boolean(process.env.ANTHROPIC_API_KE
 // Claude Haiku 5.5 by default, which passes this example live; GBOT_MODEL picks another, such as claude-sonnet-5-5
 // or claude-opus-5-5.
 const MODEL = process.env.GBOT_MODEL ?? "claude-haiku-5-5";
-const data = await mkdtemp(join(tmpdir(), "gbot-bugfix-agent-"));
+const kept = process.env.GBOT_DATA || undefined;
+const data = kept === undefined ? await mkdtemp(join(tmpdir(), "gbot-bugfix-agent-")) : resolve(kept);
+if (kept !== undefined) await mkdir(data, { recursive: true });
 const log = (text: string) => process.stdout.write(`[computer] ${text}`);
 
 // The project: a duration parser with one bug, committed with its failing tests.
@@ -127,19 +133,24 @@ const agent = defineAgent({
 const storage = await openNodeSqliteStorage(join(data, "bugfix.sqlite"));
 const host = await AgentHost.open({ agent, storage, models, env: computer });
 try {
-	// Put the project in the agent's working directory, as a git repository with one commit.
+	// Put the project in the agent's working directory, as a git repository with one commit, unless a kept run left it.
 	const env = await computer({ conversationId: host.root.id } as never);
-	for (const [name, content] of Object.entries(PROJECT)) {
-		const written = await env.writeFile(`project/${name}`, content, BACKGROUND_CONTEXT);
-		if (!written.ok) throw written.error;
+	if ((await sh(env, "test -d project/.git")).code === 0) {
+		const tests = await sh(env, "cd project && npm test >/dev/null 2>&1; echo $?");
+		console.log(`project: kept from the last run, npm test exits ${tests.output.split("\n").at(-1)}`);
+	} else {
+		for (const [name, content] of Object.entries(PROJECT)) {
+			const written = await env.writeFile(`project/${name}`, content, BACKGROUND_CONTEXT);
+			if (!written.ok) throw written.error;
+		}
+		const init = await sh(
+			env,
+			"cd project && git init -q -b main && git config user.name 'gbot agent' && " +
+				"git config user.email agent@example.invalid && git add -A && git commit -qm 'Parse durations' && " +
+				"npm test >/dev/null 2>&1; echo $?",
+		);
+		console.log(`project: committed, npm test exits ${init.output.split("\n").at(-1)}`);
 	}
-	const init = await sh(
-		env,
-		"cd project && git init -q -b main && git config user.name 'gbot agent' && " +
-			"git config user.email agent@example.invalid && git add -A && git commit -qm 'Parse durations' && " +
-			"npm test >/dev/null 2>&1; echo $?",
-	);
-	console.log(`project: committed, npm test exits ${init.output.split("\n").at(-1)}`);
 
 	const started = Date.now();
 	const result = await host.ask("The tests in ./project fail. Find out why, fix it, and commit the fix.");
@@ -169,6 +180,11 @@ try {
 	if (!ok) process.exitCode = 1;
 } finally {
 	await host.close();
-	await computer.stop();
-	await rm(data, { recursive: true, force: true });
+	if (kept === undefined) {
+		await computer.stop(); // discards the machine, since the directory is deleted
+		await rm(data, { recursive: true, force: true });
+	} else {
+		await computer.close(); // saves the machine for the next run
+		console.log(`kept: ${data} (GBOT_DATA)`);
+	}
 }

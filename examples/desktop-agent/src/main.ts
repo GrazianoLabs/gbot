@@ -8,14 +8,18 @@
 // the shell runs on testVm(), the screen is fakeDesktop() shown by fakeVncServer(), and the browser is fakeBrowser(),
 // so the example runs anywhere. Uses Claude when ANTHROPIC_API_KEY is set, otherwise a scripted faux model.
 // GBOT_VIEW_HOLD=1 keeps the view up at the end until Ctrl-C, so you can open its link.
-import { mkdtemp, rm } from "node:fs/promises";
+//
+// GBOT_DATA=<dir> keeps the run in that directory: the agent's SQLite storage, and the VM's disk and the snapshot it
+// is saved to at the end. Another run on the same directory continues the conversation on the same machine. Without
+// it, the run is in a temporary directory that is deleted at the end.
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { Context } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { MemoryStorage } from "@earendil-works/pi-durable";
+import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import {
 	type BrowserUseOptions,
@@ -36,9 +40,14 @@ import { AgentHost, type HostPort, startViewServer } from "@gbot/server";
 
 const vm = process.env.GBOT_FC === "1";
 const live = Boolean(process.env.ANTHROPIC_API_KEY);
-const data = await mkdtemp(join(tmpdir(), "gbot-desktop-agent-"));
+const kept = process.env.GBOT_DATA || undefined;
+const data = kept === undefined ? await mkdtemp(join(tmpdir(), "gbot-desktop-agent-")) : resolve(kept);
+if (kept !== undefined) await mkdir(data, { recursive: true });
 const log = (text: string) => process.stdout.write(`[computer] ${text}`);
-const cleanup: (() => Promise<void>)[] = [() => rm(data, { recursive: true, force: true })];
+const cleanup: (() => Promise<void>)[] = [
+	async () =>
+		kept === undefined ? rm(data, { recursive: true, force: true }) : console.log(`kept: ${data} (GBOT_DATA)`),
+];
 
 try {
 	let computer: MicrovmComputer;
@@ -74,7 +83,8 @@ try {
 		vnc = server;
 		console.log("machine: testVm, fakeDesktop and fakeBrowser (set GBOT_FC=1 on a prepared host for the VM)");
 	}
-	cleanup.push(() => computer.stop()); // stop() discards the save, since this example deletes the machine
+	// close() saves the machine for the next run; stop() discards it, since the directory is deleted.
+	cleanup.push(() => (kept === undefined ? computer.stop() : computer.close()));
 
 	const listen = (process.env.GBOT_VIEW_LISTEN ?? (vm ? "127.0.0.1:6080" : "127.0.0.1:0")).split(":");
 	const view = await startViewServer({ vnc, listen: { host: listen[0], port: Number(listen[1]) } });
@@ -132,7 +142,8 @@ try {
 			"file tools for files, and the computer tools only for what neither can do. Be brief.",
 		extensions: [CodingTools, browserUse({ browser }), computerUse(screen)],
 	});
-	const host = await AgentHost.open({ agent, storage: new MemoryStorage(), models, env: computer });
+	const storage = await openNodeSqliteStorage(join(data, "desktop.sqlite"));
+	const host = await AgentHost.open({ agent, storage, models, env: computer });
 	cleanup.push(() => host.close());
 	const say = (result: Awaited<ReturnType<typeof host.ask>>) =>
 		result.status === "done" ? result.text : `[unanswered: ${result.reason}]`;

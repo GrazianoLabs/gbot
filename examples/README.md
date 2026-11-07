@@ -17,6 +17,10 @@ GBOT_FC=1 pnpm --filter @gbot/example-research-agent start
 GBOT_FC=1 GBOT_FC_JAILER=1 pnpm --filter @gbot/example-signup-agent start   # prints a link to watch it
 ```
 
+Each run is deleted at the end unless `GBOT_DATA=<dir>` names a directory to keep it in: the SQLite storage and the
+VM, saved. Run again with the same directory and the agent continues the conversation on the same machine (these three
+and desktop-agent).
+
 | Example | Shows | Run |
 | --- | --- | --- |
 | [hello-agent](hello-agent/src/main.ts) | Define an agent, persist it in SQLite, ask idempotently by request ID | `pnpm --filter @gbot/example-hello-agent start` |
