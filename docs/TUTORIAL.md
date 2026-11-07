@@ -404,10 +404,65 @@ sqlite3 -readonly .data/calculator.sqlite "select record from tasks where kind='
 {"status":"terminal","outcome":{"status":"completed","result":{"kind":"model","entryId":13}}}
 ```
 
+### Read the whole history
+
+The history is the conversation's entries. This prints one line per entry, with tool calls and the model that wrote
+each answer, and works on every example's storage:
+
+```bash
+sqlite3 -readonly .data/calculator.sqlite "select record from entries order by id" | jq -r '.model[0] as $m | "\(.id)\t\(.kind | sub("pi\\.";""))\t" + (if ($m.content|type)=="string" then $m.content else ([$m.content[]? | if .type=="text" then .text elif .type=="toolCall" then "→ \(.name)(\(.arguments|tostring))" else empty end] | join(" ")) end) + (if $m.model then "   [\($m.model)]" else "" end)'
+```
+
+`system` lines are empty: they hold prompt sections and tools, not text. The model is sent the entries from the
+newest `pi.reset` onward; with none, that is all of them, which matters below.
+
+### The model decides when to call a tool
+
+Run it once offline, then once with your key, on the same storage. The second run prints no `tool add` line:
+
+```text
+24  user         What is 2 + 3?
+27  assistant    → add({"a":2,"b":3})   [faux-1]
+29  tool-result  5
+31  assistant    2 + 3 = 5   [faux-1]
+32  user         What is 2 + 3?
+35  assistant    2 + 3 = 5   [claude-haiku-5-5]
+```
+
+The question was already answered in the history it was sent, so Claude answered without the tool, although the
+instructions say "Use the add tool for arithmetic". Now change the question in `src/main.ts` to one the history
+doesn't answer:
+
+```ts
+const result = await host.ask("What is 27777.8e2 + 3?");
+```
+
+```text
+tool add(2777780, 3)
+27777.8e2 + 3 = 2777780 + 3 = 2777783
+```
+
+```text
+36  user         What is 27777.8e2 + 3?
+39  assistant    → add({"a":2777780,"b":3})   [claude-haiku-5-5]
+41  tool-result  2777783
+43  assistant    27777.8e2 + 3 = 2777780 + 3 = 2777783   [claude-haiku-5-5]
+```
+
+What this shows:
+
+- **A tool call is the model's choice.** Instructions make it likely, not certain. Something that must happen every
+  time, such as a check or an approval, belongs in code: hooks and wrappers, later in the tour.
+- **History changes behaviour.** A long-lived conversation remembers; `rm -rf .data` starts with none.
+- **The model prepares the arguments.** It turned `27777.8e2` into `2777780` itself, because the schema asks for a
+  JSON number; the tool only guarantees the addition. To have the tool parse the notation, take `Type.String()` and
+  parse it in `execute()`.
+- **Call IDs come from the provider:** Anthropic's `toolu_...` here, the faux provider's `tool:...` offline.
+
+`git checkout src/main.ts` puts the question back.
+
 ### Try it
 
-- Run it again. The new question is appended to the same conversation, and offline the scripted model calls the tool
-  again. With a key, see whether Claude calls the tool or answers from the history.
 - Ask a question that needs more than one call: change it to "What is 2 + 3 + 4?" and count the `pi.tool` tasks.
 - Make `execute()` throw for negative numbers (`throw new Error("add takes non-negative numbers; ...")`), ask
   "What is -2 + 3?", and read the `pi.tool-result` with `isError: true`.
