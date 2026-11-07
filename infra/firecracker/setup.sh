@@ -523,7 +523,7 @@ cmd_jailer_down() {
 }
 
 ssh_vm() {
-	ssh -i "$KEY" -o BatchMode=yes -o ConnectTimeout=2 -o LogLevel=ERROR -o HostKeyAlias=gbot-vm \
+	ssh -F /dev/null -i "$KEY" -o BatchMode=yes -o ConnectTimeout=2 -o LogLevel=ERROR -o HostKeyAlias=gbot-vm \
 		-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KNOWN_HOSTS" "root@$GUEST_IP" "$@"
 }
 
