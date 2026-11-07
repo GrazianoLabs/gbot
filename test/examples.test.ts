@@ -136,6 +136,24 @@ describe("examples", () => {
 		expect(out).toContain("answer: Done: deployed build 42.");
 	});
 
+	it("crash-recovery stops after the kill with --crash, and --recover finishes the run", async () => {
+		const step = async (flag: string) =>
+			(
+				await run(process.execPath, ["src/main.ts", flag], {
+					cwd: join(root, "crash-recovery"),
+					env: offlineEnv(),
+					timeout: 90_000,
+				})
+			).stdout;
+		const crashed = await step("--crash");
+		expect(crashed).toContain("stopped before server 2");
+		expect(crashed).not.toContain("server 2 found");
+		const recovered = await step("--recover");
+		expect(recovered).not.toContain("server 1 killed");
+		expect(recovered).toContain("server 2 found 1 unanswered input(s): deploy-1");
+		expect(recovered).toContain("answer: Done: deployed build 42.");
+	});
+
 	it("vm-computer runs the agent's tools on its machine, and saves and restores it", async () => {
 		const out = await example("vm-computer");
 		expect(out).toContain("machine: testVm");

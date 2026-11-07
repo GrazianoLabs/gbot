@@ -1,6 +1,9 @@
 // Kill a gbot server with SIGKILL in the middle of a turn, start a new one on the same storage, and watch it finish
 // the run. The server process is this same file, started with `--server`.
 //
+// To look at the storage in between: `node src/main.ts --crash` stops after the kill, and `node src/main.ts --recover`
+// is server 2 alone, on the storage the crash left.
+//
 // Always uses the faux model: the point is the crash, and a scripted model makes its timing exact.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -20,6 +23,8 @@ import { Type } from "typebox";
 
 const path = ".data/crash-demo.sqlite";
 const isServer = process.argv.includes("--server");
+const crashOnly = process.argv.includes("--crash");
+const recoverOnly = process.argv.includes("--recover");
 
 // The agent must be the same in both processes; only what its tool does differs.
 const deploy = defineTool({
@@ -56,14 +61,22 @@ if (isServer) {
 	});
 	await host.ask("Deploy the current build.", { requestId: "deploy-1" });
 } else {
-	await mkdir(".data", { recursive: true });
-	await rm(path, { force: true });
+	if (!recoverOnly) {
+		await mkdir(".data", { recursive: true });
+		await rm(path, { force: true });
 
-	const server = spawn(process.execPath, [import.meta.filename, "--server"], { stdio: ["ignore", "pipe", "inherit"] });
-	for await (const chunk of server.stdout) if (String(chunk).includes("TOOL_STARTED")) break;
-	server.kill("SIGKILL");
-	await once(server, "exit");
-	console.log("server 1 killed with SIGKILL in the middle of the deploy tool call");
+		const server = spawn(process.execPath, [import.meta.filename, "--server"], {
+			stdio: ["ignore", "pipe", "inherit"],
+		});
+		for await (const chunk of server.stdout) if (String(chunk).includes("TOOL_STARTED")) break;
+		server.kill("SIGKILL");
+		await once(server, "exit");
+		console.log("server 1 killed with SIGKILL in the middle of the deploy tool call");
+		if (crashOnly) {
+			console.log(`stopped before server 2: ${path} is as the crash left it; --recover finishes the run`);
+			process.exit(0);
+		}
+	}
 
 	// Server 2: open the same storage. The run picks up at the tool call; the model is not asked again.
 	const host = await AgentHost.open({

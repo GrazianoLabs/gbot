@@ -203,7 +203,8 @@ for (const input of await host.pending()) {
 `requestId`. `waitForSubmission(id)` waits for one of them.
 
 Example: [crash-recovery](../examples/crash-recovery/src/main.ts) kills a server with SIGKILL in the middle of a tool
-call and starts a second one that finishes the run. The tests in
+call and starts a second one that finishes the run; `--crash` stops after the kill and `--recover` runs the second
+server alone, so you can read the storage in between. The tests in
 [packages/server/test/crash-recovery.test.ts](../packages/server/test/crash-recovery.test.ts) do the same for a kill
 during the model call.
 

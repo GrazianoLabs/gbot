@@ -538,21 +538,19 @@ sqlite3 -readonly .data/crash-demo.sqlite "select record from tasks" | jq -c '{i
 {"id":14,"kind":"pi.generation","state":{"status":"terminal","outcome":{"status":"completed","result":{"entryId":15}}}}
 ```
 
-To see what server 2 found, stop the program right after the kill, before server 2 starts. In `src/main.ts`, change
-the line
+To see what server 2 found, run the two halves separately. `--crash` stops right after the kill, before server 2
+starts:
 
-```ts
-	console.log("server 1 killed with SIGKILL in the middle of the deploy tool call");
+```bash
+node src/main.ts --crash
 ```
 
-to
-
-```ts
-	console.log("server 1 killed with SIGKILL in the middle of the deploy tool call");
-	process.exit(0);
+```text
+server 1 killed with SIGKILL in the middle of the deploy tool call
+stopped before server 2: .data/crash-demo.sqlite is as the crash left it; --recover finishes the run
 ```
 
-run `node src/main.ts` again, and look:
+Now look:
 
 ```bash
 sqlite3 -readonly .data/crash-demo.sqlite "select id, kind, status from tasks"
@@ -601,7 +599,20 @@ sqlite3 -readonly .data/crash-demo.sqlite "select r.seq, r.content from document
 
 Documents are stored as a base and then deltas: revision 8 sets `tools[0].status` to `running`.
 
-Remove the `process.exit(0);` and run again to see server 2 finish.
+Then run server 2 alone on that storage. It doesn't start or kill anything; it only opens the file:
+
+```bash
+node src/main.ts --recover
+```
+
+```text
+server 2 found 1 unanswered input(s): deploy-1
+answer: Done: deployed build 42.
+```
+
+Query the tasks again: all three are `terminal`, and task 14, the generation that wrote the answer, is new. A second
+`--recover` finds 0 unanswered inputs: there is nothing left to do. A plain `node src/main.ts` deletes the storage
+first and does both halves in one go.
 
 ### The same crash without `replay: "safe"`
 
