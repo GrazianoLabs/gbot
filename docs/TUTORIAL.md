@@ -418,7 +418,8 @@ newest `pi.reset` onward; with none, that is all of them, which matters below.
 
 ### The model decides when to call a tool
 
-Run it once offline, then once with your key, on the same storage. The second run prints no `tool add` line:
+Run it once offline (`ANTHROPIC_API_KEY= node src/main.ts`), then once with your key, on the same storage. The second
+run prints no `tool add` line:
 
 ```text
 24  user         What is 2 + 3?
