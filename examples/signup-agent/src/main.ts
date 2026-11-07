@@ -67,6 +67,12 @@ async function sh(env: ExecutionEnv, command: string): Promise<{ code: number; o
 	return { code: result.value.exitCode, output: output.trim() };
 }
 
+/** The address of a started VM, on whichever tap device it took. */
+function guestAddress(computer: MicrovmComputer): string {
+	if (computer.vm.address === undefined) throw new Error(`${computer.vm.name} has no address`);
+	return computer.vm.address;
+}
+
 try {
 	let computer: MicrovmComputer;
 	let screen: Parameters<typeof computerUse>[0];
@@ -85,7 +91,8 @@ try {
 			onLog: log,
 		});
 		screen = {}; // the VM's screen, through xdotool
-		vnc = { host: "172.16.0.2", port: 5900 };
+		await computer.start(); // so its address is known: another running VM may hold the first tap device
+		vnc = { host: guestAddress(computer), port: 5900 }; // x11vnc in the desktop image
 		models.setProvider(anthropicProvider());
 		console.log(`machine: Firecracker microVM, desktop image${jailer ? ", jailed" : ""}; model: ${MODEL}`);
 	} else {

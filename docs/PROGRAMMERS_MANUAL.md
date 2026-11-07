@@ -2421,8 +2421,9 @@ await view.close();
 ```
 
 `vnc` chooses the VNC server (default `{ host: "172.16.0.2", port: 5900 }`, the desktop VM on the first tap device),
-or is a function that names it for each new viewer. `gbot serve` without `view.vnc` shows the first agent's microVM on
-whichever tap device it took,
+or is a function that names it for each new viewer. For your own VM, pass its address once it has started,
+`{ host: computer.vm.address, port: 5900 }`, since another running VM may hold the first tap device. `gbot serve`
+without `view.vnc` shows the first agent's microVM on whichever tap device it took,
 `control: true` lets viewers act, `token` sets the token and `onLog` gets a line for each viewer that connects or
 leaves. `fakeVncServer(fakeDesktop())` serves a fake desktop over VNC, for tests and offline examples.
 

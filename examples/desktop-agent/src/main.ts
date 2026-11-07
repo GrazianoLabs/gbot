@@ -58,8 +58,10 @@ try {
 		});
 		browser = desktopBrowser(); // the desktop's Chrome, over DevTools; opens it when it isn't running
 		screen = {}; // the VM's screen, through xdotool
-		vnc = { host: "172.16.0.2", port: 5900 }; // x11vnc in the desktop image, on the default network
 		await computer.start(); // so the view has a screen to show from the start
+		// x11vnc in the desktop image, at the VM's address: another running VM may hold the first tap device
+		if (computer.vm.address === undefined) throw new Error(`${computer.vm.name} has no address`);
+		vnc = { host: computer.vm.address, port: 5900 };
 		console.log(`machine: Firecracker microVM, desktop image${jailer ? ", jailed" : ""}`);
 	} else {
 		computer = microvmComputer(testVm({ root: join(data, "machine") }), { onLog: log });
