@@ -30,10 +30,6 @@ when the process is killed or the machine reboots. gbot is built on a few rules 
 - **Everything runs offline.** Every example has a scripted model, so all of them run in CI without keys or a VM. Set
   `ANTHROPIC_API_KEY` (and `GBOT_FC=1` for a real computer) and the same code runs for real.
 
-The model of how always-on agents work comes from Lee Robinson's lecture
-[How always-on agents work](https://www.youtube.com/watch?v=L1OBRtfPS34); [ARCHITECTURE.md](ARCHITECTURE.md) maps
-it onto gbot.
-
 ### The three parts
 
 | Part | Package | What it is |
@@ -89,7 +85,10 @@ Outside pi:
 
 ### How to follow along
 
-Run commands from the repository root with Node 22.22 or newer on `PATH`. Without `ANTHROPIC_API_KEY`, examples use
+Use Node 22.22 or newer, and run `pnpm install` once at the repository root. Each lesson runs its example from the
+example's own directory with `node src/main.ts`: Node runs the TypeScript directly, with no build step. (From the root,
+`pnpm --filter @gbot/example-<name> start` does the same; pass arguments without a `--`, which pnpm would hand to the
+program.) Without `ANTHROPIC_API_KEY`, examples use
 a scripted model; with it, they use Claude (`GBOT_MODEL` picks the model, such as `claude-sonnet-5-5`). Lessons on the
 computer also need a Firecracker host and `GBOT_FC=1` (see
 [On a new machine](PROGRAMMERS_MANUAL.md#on-a-new-machine)).
@@ -116,16 +115,16 @@ You'll need `sqlite3` and `jq` to read storage. A record is JSON, so the pattern
 
 ### Run it
 
+In the `examples/hello-agent` directory:
+
 ```bash
-pnpm --filter @gbot/example-hello-agent start                        # ask the default question
-pnpm --filter @gbot/example-hello-agent start                        # same question: no model call this time
-pnpm --filter @gbot/example-hello-agent start "What is a microVM?"   # a new question
+node src/main.ts                          # ask the default question
+node src/main.ts                          # same question: no model call this time
+node src/main.ts "What is a microVM?"     # a new question
 ```
 
-Pass the question without a `--` before it: pnpm forwards a `--` to the program as an argument, and the agent would be
-asked "--".
-
-The example works in `examples/hello-agent/.data/` (git-ignored); `rm -rf examples/hello-agent/.data` starts over.
+The example keeps its storage in `.data/` in the directory it runs from (git-ignored, never deleted for you);
+`rm -rf .data` starts over.
 
 ### The code
 
@@ -193,7 +192,6 @@ Run three times (two distinct questions), the storage holds two submissions and 
 never reached the model.
 
 ```bash
-cd examples/hello-agent
 sqlite3 -readonly .data/hello.sqlite "select id, json_extract(record,'$.kind') from entries order by id"
 ```
 
