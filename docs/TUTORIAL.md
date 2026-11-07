@@ -261,3 +261,153 @@ prints it as `agent (resumed)`.
 
 - Ask a new question with your key, then again with `GBOT_MODEL=claude-sonnet-5-5`, and compare the usage lines.
 - Change `instructions`, ask a new question, and look for a second `pi.system` entry.
+
+## Lesson 2: `custom-tool`, giving the agent a tool
+
+### Run it
+
+In the `examples/custom-tool` directory:
+
+```bash
+node src/main.ts
+```
+
+```text
+tool add(2, 3)
+2 + 3 = 5
+```
+
+The first line is printed by the tool itself, the second is the model's answer. Offline, the scripted model asks for
+`add(2, 3)` and then answers from the result; with a key, Claude decides to call the tool on its own. The storage is
+`.data/calculator.sqlite`, kept between runs.
+
+### The code
+
+[`examples/custom-tool/src/main.ts`](../examples/custom-tool/src/main.ts) adds one thing to lesson 1: a tool.
+
+```ts
+const add = defineTool({
+	name: "add",
+	description: "Add two numbers and return the sum.",
+	parameters: Type.Object({ a: Type.Number(), b: Type.Number() }),
+	replay: "safe",
+	execute: async ({ a, b }) => {
+		console.log(`tool add(${a}, ${b})`);
+		return { output: [{ type: "text", text: String(a + b) }] };
+	},
+});
+```
+
+- **`defineTool`** comes from pi-durable. `name` and `description` are what the model reads to decide when to call
+  it, so write them for the model.
+- **`parameters`** is a JSON Schema built with typebox. The Harness validates the model's arguments against it before
+  `execute()` runs, and types `{ a, b }` from it. Invalid arguments never reach your code: the model gets an error
+  result and tries again.
+- **`execute`** returns `output`, a list of content blocks (text or images) that becomes the tool result the model
+  sees. Throwing gives the model an error result, so write error messages that say what to do next.
+- **`replay: "safe"`** is the durability decision, below.
+
+The agent gets the tool with `tools: [add]`. gbot installs an agent's own tools as an extension named
+`gbot.agent.<name>`, here `gbot.agent.calculator`. Lesson 1's `CodingTools` and later `browserUse(...)` are
+extensions too, passed in `extensions: [...]`.
+
+The faux model shows how a turn with a tool works. It is scripted with two responses: the first asks for the tool
+(`stopReason: "toolUse"`), and the second is a function that reads the tool result from the context it is sent, just as
+a real model does.
+
+### A tool call is a durable task
+
+One answer with a tool call is two model calls and one tool call, each its own task:
+
+```text
+pi.user                                   "What is 2 + 3?"
+pi.generation  → pi.assistant             tool call add({ a: 2, b: 3 }), stopReason toolUse
+  pi.tool      → pi.tool-result           "5"   (the tool task is owned by the generation, which waits for it)
+pi.generation  → pi.assistant             "2 + 3 = 5"
+```
+
+Before `execute()` runs, the tool task stores its **intent**: the final arguments and the replay policy (its
+checkpoint is `{ phase: "execute", arguments, replay }`). If the process dies after that, the next `AgentHost.open`
+finds the task in that phase and applies the policy:
+
+- **`replay: "safe"`:** `execute()` runs again. Right for pure functions, reads and idempotent writes.
+- **No `replay` (the default, unsafe):** `execute()` does not run again. The model gets an `interrupted` error result,
+  with any output committed so far, and decides what to do: check whether the email went out, ask the user, try
+  again.
+
+The default protects you: a tool that sends an email or charges a card is never run twice behind your back. Mark a tool
+safe only when running it twice does no harm. Lesson 3 kills a process mid-turn to show recovery.
+
+### Look inside the storage
+
+```bash
+sqlite3 -readonly .data/calculator.sqlite "select id, json_extract(record,'$.kind') from entries order by id"
+```
+
+```text
+7|pi.user
+10|pi.system
+11|pi.assistant
+13|pi.tool-result
+15|pi.assistant
+```
+
+**The tool's schema** is part of the system prompt, in `toolsAdded` of the `pi.system` entry:
+
+```bash
+sqlite3 -readonly .data/calculator.sqlite "select record from entries where json_extract(record,'$.kind')='pi.system'" \
+  | jq -c '.model[0].toolsAdded'
+```
+
+```json
+[{"name":"add","description":"Add two numbers and return the sum.","parameters":{"type":"object","required":["a","b"],"properties":{"a":{"type":"number"},"b":{"type":"number"}}}}]
+```
+
+Like the sections, tools are recorded as changes: a new `pi.system` entry appears only when a tool is added or
+removed. Keep the tool list stable, since changing it invalidates the prompt cache.
+
+**The call and its result**, linked by the call ID:
+
+```bash
+sqlite3 -readonly .data/calculator.sqlite "select record from entries where json_extract(record,'$.kind')='pi.assistant'" \
+  | jq -c '.model[0] | {stopReason, content}'
+sqlite3 -readonly .data/calculator.sqlite "select record from entries where json_extract(record,'$.kind')='pi.tool-result'" \
+  | jq -c '.model[0] | {toolCallId, toolName, content, isError, durationMs}'
+```
+
+```json
+{"stopReason":"toolUse","content":[{"type":"toolCall","id":"tool:1794073683772:ke56okoo8ts","name":"add","arguments":{"a":2,"b":3}}]}
+{"stopReason":"stop","content":[{"type":"text","text":"2 + 3 = 5"}]}
+{"toolCallId":"tool:1794073683772:ke56okoo8ts","toolName":"add","content":[{"type":"text","text":"5"}],"isError":false,"durationMs":2}
+```
+
+**The tasks**, and who owns whom:
+
+```bash
+sqlite3 -readonly .data/calculator.sqlite "select record from tasks" | jq -c '{id, kind, owner, input}'
+```
+
+```json
+{"id":9,"kind":"pi.generation","owner":null,"input":{}}
+{"id":12,"kind":"pi.tool","owner":9,"input":{"kind":"model","assistant":11,"callId":"tool:1794073683772:ke56okoo8ts"}}
+{"id":14,"kind":"pi.generation","owner":null,"input":{}}
+```
+
+Generation 9 wrote the tool call (entry 11) and owns tool task 12, which wrote the result (entry 13). Generation 14
+answered. Once a task finishes, its state holds only the outcome:
+
+```bash
+sqlite3 -readonly .data/calculator.sqlite "select record from tasks where kind='\"pi.tool\"'" | jq -c '.state'
+```
+
+```json
+{"status":"terminal","outcome":{"status":"completed","result":{"kind":"model","entryId":13}}}
+```
+
+### Try it
+
+- Run it again. The new question is appended to the same conversation, and offline the scripted model calls the tool
+  again. With a key, see whether Claude calls the tool or answers from the history.
+- Ask a question that needs more than one call: change it to "What is 2 + 3 + 4?" and count the `pi.tool` tasks.
+- Make `execute()` throw for negative numbers (`throw new Error("add takes non-negative numbers; ...")`), ask
+  "What is -2 + 3?", and read the `pi.tool-result` with `isError: true`.
