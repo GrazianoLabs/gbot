@@ -526,8 +526,33 @@ and the new process resolves them against what it installed. Only what a tool do
 
 ### Look at the storage at the moment of the crash
 
-To see what server 2 finds, stop the program right after the kill. Add `process.exit(0);` after the
-`console.log("server 1 killed ...")` line, run it, and look:
+After a full run, every task is finished, and each one holds only its outcome:
+
+```bash
+sqlite3 -readonly .data/crash-demo.sqlite "select record from tasks" | jq -c '{id, kind, state}'
+```
+
+```json
+{"id":9,"kind":"pi.generation","state":{"status":"terminal","outcome":{"status":"completed","result":{"entryId":11}}}}
+{"id":12,"kind":"pi.tool","state":{"status":"terminal","outcome":{"status":"completed","result":{"kind":"model","entryId":13}}}}
+{"id":14,"kind":"pi.generation","state":{"status":"terminal","outcome":{"status":"completed","result":{"entryId":15}}}}
+```
+
+To see what server 2 found, stop the program right after the kill, before server 2 starts. In `src/main.ts`, change
+the line
+
+```ts
+	console.log("server 1 killed with SIGKILL in the middle of the deploy tool call");
+```
+
+to
+
+```ts
+	console.log("server 1 killed with SIGKILL in the middle of the deploy tool call");
+	process.exit(0);
+```
+
+run `node src/main.ts` again, and look:
 
 ```bash
 sqlite3 -readonly .data/crash-demo.sqlite "select id, kind, status from tasks"
