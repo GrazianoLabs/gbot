@@ -116,6 +116,10 @@ GBOT_FC=1 ANTHROPIC_API_KEY=sk-... pnpm --filter @gbot/example-bugfix-agent star
 GBOT_FC=1 ANTHROPIC_API_KEY=sk-... pnpm --filter @gbot/example-signup-agent start   # Claude uses the desktop
 ```
 
+After a reboot the tap devices are gone and VMs won't boot. To recreate them at boot, install the `gbot-network`
+service from [On a new machine](docs/PROGRAMMERS_MANUAL.md#on-a-new-machine) (step 9). Until then, rerun
+`infra/firecracker/setup.sh network` after each reboot.
+
 | Runs on | What |
 | --- | --- |
 | Linux or macOS | `pnpm check`, every example without `GBOT_FC`, `gbot chat`, `gbot serve` with `computer: "local"`, `gbot view` (pointed at a VNC server it can reach), the tunnel and the channels |
