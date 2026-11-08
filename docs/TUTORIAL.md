@@ -93,6 +93,20 @@ a scripted model; with it, they use Claude (`GBOT_MODEL` picks the model, such a
 computer also need a Firecracker host and `GBOT_FC=1` (see
 [On a new machine](PROGRAMMERS_MANUAL.md#on-a-new-machine)).
 
+Node 22 prints `ExperimentalWarning: SQLite is an experimental feature` the first time a program opens storage. It is
+harmless (gbot's SQLite storage uses Node's built-in `node:sqlite`); to hide it, add this to `~/.bashrc`:
+
+```bash
+export NODE_OPTIONS=--disable-warning=ExperimentalWarning
+```
+
+The `gbot` command is `packages/server/src/cli.ts`. `pnpm gbot ...` runs it from the repository root; from anywhere
+else, an alias is shorter:
+
+```bash
+alias gbot="node ~/Development/gbot/packages/server/src/cli.ts"   # add it to ~/.bashrc too
+```
+
 You'll need `sqlite3` and `jq` to read storage. A record is JSON, so the pattern is always
 `sqlite3 -readonly <file> "<query>" | jq '<filter>'`.
 
@@ -802,3 +816,138 @@ catches up on the ones it missed while it was down.
   second process from opening the file; gbot relies on you running one process per storage (one `gbot serve`).
 - Look at the tasks of lesson 1's `hello.sqlite` again: `pi.generation` tasks are the same kind of record as this
   reminder.
+
+## Lesson 5: `cli-chat`, talking to an agent with `gbot chat`
+
+### Run it
+
+In the `examples/cli-chat` directory, with the `gbot` alias from [How to follow along](#how-to-follow-along):
+
+```bash
+gbot chat src/agent.ts          # Claude Haiku (needs ANTHROPIC_API_KEY); GBOT_MODEL picks another
+gbot chat src/agent.ts --faux   # offline: an echo model that repeats what you type
+```
+
+```text
+gbot: chat ready, storage /home/marco/Development/gbot/examples/cli-chat/.data/chat.sqlite. Type a message; Ctrl-D to quit.
+you> hello
+agent> echo: hello
+you> what can you do?
+agent> echo: what can you do?
+```
+
+Type a line, get the answer; Ctrl-D quits. Without the alias: `node ../../packages/server/src/cli.ts chat src/agent.ts`.
+
+### The code
+
+The example is only an agent module, [`examples/cli-chat/src/agent.ts`](../examples/cli-chat/src/agent.ts):
+
+```ts
+export default defineAgent({
+	name: "chat",
+	model: { provider: "anthropic", modelId: process.env.GBOT_MODEL ?? "claude-haiku-5-5" },
+	instructions: "You are a concise assistant running inside gbot. Answer in one or two sentences.",
+});
+```
+
+No models, no storage, no host: `gbot chat` supplies them. This is the split gbot is built around. The agent module
+says *what* the agent is; the CLI (and later `gbot serve` and its config file) decides *where and how* it runs:
+
+| | Lessons 1 to 4 | `gbot chat` |
+| --- | --- | --- |
+| Models | `createModels()` and a provider, in your code | Anthropic from `ANTHROPIC_API_KEY`, or `--faux` |
+| Storage | `openNodeSqliteStorage(...)` | `<--data, default .data>/<agent name>.sqlite`, relative to where you run it |
+| Computer | `localComputer(...)` or none | a local directory, `.data/computer/<conversation>/` |
+| Request IDs | yours (`hello:<question>`) | `cli:<random UUID>` per line, so typing the same line twice asks twice |
+| Extensions | only the agent's own | the server's: messaging, schedules, helpers, memory, output offloading, feedback |
+
+### What the server's extensions add
+
+`gbot chat` hosts the agent with the same extensions `gbot serve` uses, so the agent has more than you gave it. The
+system prompt shows them:
+
+```bash
+sqlite3 -readonly .data/chat.sqlite "select record from entries where json_extract(record,'$.kind')='pi.system'" \
+  | jq -c '{sections: (.model[0].sections | keys), tools: [.model[0].toolsAdded[]?.name]}'
+```
+
+```json
+{"sections":["instructions","memory"],"tools":["send_to_user","schedule","helper","memory_profile","memory_log","scratchpad_set","note_save","note_delete","memory_search","note_read","skill_load","skill_save","output_read"]}
+```
+
+- `send_to_user`: the agent's way to message you through a channel (lesson 6 onward).
+- `schedule`: reminders and routines, durable sleeping tasks as in lesson 4.
+- `helper`: sub-agents in child conversations (lesson 15).
+- `memory_*`, `note_*`, `scratchpad_set`, `skill_*` and the `memory` section: layered memory (lesson 13).
+- `output_read`: tool output over 8 KB is stored in a file and read back in pieces (lesson 14).
+
+Each comes back in its own lesson. With Claude, ask "what tools do you have?" and it will list them.
+
+### Rate an answer
+
+`/good` and `/bad`, with an optional note, rate the last answer:
+
+```text
+you> rate this
+agent> echo: rate this
+you> /good short and right
+feedback> thumbs up on the last answer
+```
+
+The rating is stored in the `gbot.feedback` document, keyed by the answer's entry:
+
+```bash
+sqlite3 -readonly .data/chat.sqlite "select r.content from document_revisions r join documents d on d.id = r.document_id where d.kind = '\"gbot.feedback\"' order by r.seq"
+```
+
+```json
+{"turns":{"entry:19":{"ref":{"entry":19},"signals":[{"score":1,"kind":"explicit","source":"chat","weight":1,"at":"2026-11-08T00:42:24.017Z","note":"short and right"}]}},"judged":[]}
+```
+
+Ratings become rewards for evaluation and training data (stages 6 and 7). Corrections count too: a reply that looks
+like one ("no, that's wrong ...") is recorded as implicit feedback with score 0 on the answer before it.
+
+Type `/good` only after the answer has arrived. Lines are read while the agent works, so with input piped in (`printf
+'hello\n/good\n' | gbot chat ...`), `/good` arrives before the first answer and gets `feedback> no answer to rate yet`.
+
+### Kill it mid-answer
+
+`gbot chat` is a durable host like lessons 1 to 4, and it shows it. With Claude, ask something with a long answer
+("Explain how Firecracker snapshots work, in detail"), and while it is thinking kill the process from another terminal:
+
+```bash
+pkill -9 -f "cli.ts chat"
+```
+
+The input was stored when you pressed Enter (the submission is `placed`, a `pi.generation` task `pending`). Start
+`gbot chat src/agent.ts` again: before the prompt, it finishes that run and prints the answer with the request ID of
+the line you typed:
+
+```text
+gbot: chat ready, storage .../chat.sqlite. Type a message; Ctrl-D to quit.
+agent (resumed cli:9b3f0034-012b-44b5-ac43-f1bbca8c0bee)> echo: kill me
+```
+
+(That output is from the echo model, killed 20 ms after the line was sent; with Claude you have seconds.) This is
+`host.pending()` and `waitForSubmission()` from lesson 3, done for you.
+
+### The rest of `gbot chat`
+
+- **One conversation, kept.** Each start continues the same conversation in the same storage. Read it with the history
+  command from lesson 2; `rm -rf .data` starts over.
+- **`--data <dir>`** keeps the storage elsewhere, for example one directory per experiment.
+- **With a config file** (`gbot chat --config gbot.config.ts`, from lesson 6), chat talks to the config's agent, with
+  its model, computer, memory, MCP servers and approvals, and `--agent <name>` picks one of several. While a server
+  is stopped, chat can open its storage; never run both on one storage at once (lesson 4).
+- **Approvals:** when a tool needs approval, chat prints `approval> ...` and you answer `approve <code>` or `deny
+  <code>` (lesson 11).
+- **`/compact`** summarizes the conversation so far, with optional instructions (`/compact keep the numbers`); it
+  takes effect at the next turn (lesson 14).
+- `gbot --help` lists every command: `serve`, `chat`, `view`, `export` and `eval`.
+
+### Try it
+
+- With Claude, tell it a fact about yourself ("I'm Marco and I work on gbot"), quit, start again, and ask what it
+  knows about you. Then read the history: did it answer from the conversation, or did it call a `memory_*` tool?
+- Run `gbot chat src/agent.ts --faux` twice in a row on the same storage and look at the entries: the second session
+  continues the first's conversation.
