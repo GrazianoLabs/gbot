@@ -1099,7 +1099,7 @@ curl -s -w ' %{http_code}\n' $B/v1/transcript
 **Ask and wait.** With `wait: true` the request returns once the agent has answered:
 
 ```bash
-curl -s $B/v1/messages -H "$A" -H "$J" -d '{"id":"q-1","text":"What is a durable workflow?","wait":true}'
+curl -s -w '\n' $B/v1/messages -H "$A" -H "$J" -d '{"id":"q-1","text":"What is a durable workflow?","wait":true}'
 ```
 
 ```text
@@ -1120,6 +1120,10 @@ curl -s -w ' %{http_code}\n' $B/v1/messages -H "$A" -H "$J" -d '{"id":"q-1","tex
 ```
 
 The router knows `http:q-1`, so it hands back the stored answer and the agent is not asked twice.
+
+The ID is the message, whatever the text: send `{"id":"q-1","text":"What is in my todo?"}` and you get the answer about
+durable workflows again, because the server can't tell a retry from a recycled ID. A new question needs a new ID.
+(`-w '\n'` only adds the newline the JSON lacks.)
 
 **Don't wait.** Without `wait`, the server answers `202` at once. Poll the message, or wait on it later:
 
@@ -1143,7 +1147,7 @@ within `batchMs` (800 ms) of each other become one input, up to `maxBatch` (4):
 
 ```bash
 for m in "1:Name a planet." "2:And a moon of it." "3:One word each."; do
-  curl -s $B/v1/messages -H "$A" -H "$J" -d "{\"id\":\"b-${m%%:*}\",\"text\":\"${m#*:}\"}"; echo
+  curl -s -w '\n' $B/v1/messages -H "$A" -H "$J" -d "{\"id\":\"b-${m%%:*}\",\"text\":\"${m#*:}\"}"
 done
 for i in 1 2 3; do curl -s "$B/v1/messages/http:b-$i?wait=true" -H "$A"; echo; done
 ```
@@ -1242,7 +1246,7 @@ Stop the server with Ctrl-C and start it again. The router's memory of message I
 **A retry after a restart is still dropped.** Send `q-1` again, with `wait`:
 
 ```bash
-curl -s $B/v1/messages -H "$A" -H "$J" -d '{"id":"q-1","text":"What is a durable workflow?","wait":true}'
+curl -s -w '\n' $B/v1/messages -H "$A" -H "$J" -d '{"id":"q-1","text":"What is a durable workflow?","wait":true}'
 curl -s $B/v1/transcript -H "$A" | jq '.items | length'
 ```
 
@@ -1254,7 +1258,7 @@ inputs).
 `kill -9` inside those 800 ms and the message is gone:
 
 ```bash
-curl -s $B/v1/messages -H "$A" -H "$J" -d '{"id":"lost-1","text":"Do not lose me."}'; pkill -9 -f "cli.ts serve"
+curl -s -w '\n' $B/v1/messages -H "$A" -H "$J" -d '{"id":"lost-1","text":"Do not lose me."}' && pkill -9 -f "cli.ts serve"
 ```
 
 After a restart, `curl -s $B/v1/messages/http:lost-1 -H "$A"` answers `404 {"error":"no message http:lost-1"}`, and it
@@ -1265,7 +1269,7 @@ server submits it on the way out.
 **A batched message retried alone is asked again.** After a restart, retry `b-2` on its own:
 
 ```bash
-curl -s $B/v1/messages -H "$A" -H "$J" -d '{"id":"b-2","text":"And a moon of it.","wait":true}'
+curl -s -w '\n' $B/v1/messages -H "$A" -H "$J" -d '{"id":"b-2","text":"And a moon of it.","wait":true}'
 ```
 
 ```text
@@ -1291,5 +1295,7 @@ batched messages too.
   whether Claude answers them together.
 - Keep the WebSocket one-liner open, then tell the agent over curl to remind you in 1 minute. The reminder arrives as a
   `message` event, from a routine, with no client request behind it.
+- Ask it about something you told the lesson 5 agent, such as your todo note. It doesn't know: this is a different
+  agent (`assistant`), and each agent has its own storage, so its own memory.
 - With the server stopped, run `gbot chat --config gbot.config.ts --faux` in the same directory. Chat opens the same
   storage, so the curl conversation is there to continue.
