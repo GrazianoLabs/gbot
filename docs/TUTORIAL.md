@@ -1222,6 +1222,30 @@ curl -s -w ' %{http_code}\n' $B/v1/messages -H "$A" -H "$J" -d '{"id":"q-1","tex
 
 A new question needs a new ID. (`-w '\n'` only adds the newline the JSON lacks.)
 
+**How to retry, then.** Send exactly the same request again, the same `id` and the same `text`. The client picks the
+ID once, when the message is created, and keeps it with the text until it has an answer:
+
+```bash
+ID=$(uuidgen)                                  # once per message, never per attempt
+MSG='{"id":"'$ID'","text":"What is a durable workflow?","wait":true}'
+
+curl -s -w '\n' $B/v1/messages -H "$A" -H "$J" -d "$MSG"    # times out, connection drops...
+curl -s -w '\n' $B/v1/messages -H "$A" -H "$J" -d "$MSG"    # ...so send exactly the same thing again
+```
+
+Whatever happened to the first attempt, the retry is safe:
+
+| First attempt | What the retry gets |
+| --- | --- |
+| Never reached the server | The message is taken in now and answered: this is the first real attempt |
+| Reached it, still being answered | The same message, still in progress. With `wait`, the answer once it's ready |
+| Answered, but the response was lost | The stored answer at once, and the agent isn't asked again |
+| Reached it, then the server was killed | After the restart, the stored answer, or the message is answered now. Either way, only once |
+
+Two tips. After a `202` the message is stored, so you can wait for it with `GET /v1/messages/http:<id>?wait=true`
+instead of posting again; both work. And never make the ID from the attempt, such as the time of the send or a count of
+tries: then every retry is a new message, answered again. Make it from the message, or generate it once and store it.
+
 **Don't wait.** Without `wait`, the server answers `202` at once. Poll the message, or wait on it later:
 
 ```bash
