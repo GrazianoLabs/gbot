@@ -1026,3 +1026,267 @@ sqlite3 -readonly .data/chat.sqlite "select record from entries order by id" | j
 
 Also: run `gbot chat src/agent.ts --faux` twice on the same storage and look at the entries: the second session
 continues the first's conversation.
+
+## Lesson 6: `http-api`, a long-running server with `gbot serve`
+
+Lessons 1 to 5 ran an agent while a program or a terminal was open. An always-on agent needs a process that stays up
+with the storage open, so routines fire on time (lesson 4) and clients can reach it whenever they want. That process
+is `gbot serve`. It reads a config file, hosts the agent, and serves an HTTP and WebSocket API. Every channel in the
+lessons that follow goes through this API's router: email, Telegram, and the routines themselves.
+
+### The config file
+
+[`examples/http-api/gbot.config.ts`](../examples/http-api/gbot.config.ts):
+
+```ts
+export default defineConfig({
+	agent,
+	model: { provider: "anthropic", modelId: process.env.GBOT_MODEL ?? "claude-haiku-5-5" },
+	storage: ".data",
+	computer: "local",
+	// Keep the token out of this file: GBOT_TOKEN, or a new one printed at each start.
+	http: { listen: process.env.GBOT_LISTEN ?? "127.0.0.1:8080", token: process.env.GBOT_TOKEN },
+	router: { batchMs: 800, maxBatch: 4 },
+});
+```
+
+`agent` is an agent module, as in lesson 5 ([`src/agent.ts`](../examples/http-api/src/agent.ts), named
+`assistant`). The config adds everything about where and how the agent runs: the model, the storage directory (relative
+to the config file), the computer, the API's address and token, and the router's batching. Being TypeScript, it reads
+secrets from the environment instead of holding them. The manual's [config table](PROGRAMMERS_MANUAL.md#the-config-file)
+lists every field. Most of them are later lessons.
+
+### Run it
+
+Start the server in the `examples/http-api` directory, with a token of your own so it stays the same across restarts:
+
+```bash
+export GBOT_TOKEN=tutorial-token-0123456789
+gbot serve --faux     # offline echo model; without --faux, Claude Haiku (needs ANTHROPIC_API_KEY)
+```
+
+```text
+gbot: assistant serving on http://127.0.0.1:8080, storage /home/marco/Development/gbot/examples/http-api/.data
+gbot: Ctrl-C to stop.
+```
+
+Without `GBOT_TOKEN` it makes up a token and prints it (`gbot: token l2ElXyHVPCq2MlRwdTJVug (set GBOT_TOKEN to keep
+one)`); a token you set is never printed. The server runs until Ctrl-C or SIGTERM. Then it submits what the router
+still holds and closes the storage.
+
+In a second terminal, set up a few shell variables. Everything below is plain `curl`:
+
+```bash
+export GBOT_TOKEN=tutorial-token-0123456789
+B=http://127.0.0.1:8080; A="Authorization: Bearer $GBOT_TOKEN"; J='content-type: application/json'
+```
+
+**Health, and the token.** `/v1/health` is the only route without a token:
+
+```bash
+curl -s $B/v1/health
+curl -s -w ' %{http_code}\n' $B/v1/transcript
+```
+
+```text
+{"ok":true,"agent":"assistant","agents":["assistant"]}
+{"error":"missing or wrong bearer token"} 401
+```
+
+**Ask and wait.** With `wait: true` the request returns once the agent has answered:
+
+```bash
+curl -s $B/v1/messages -H "$A" -H "$J" -d '{"id":"q-1","text":"What is a durable workflow?","wait":true}'
+```
+
+```text
+{"id":"http:q-1","status":"done","text":"echo: What is a durable workflow?"}
+```
+
+The message's ID is `<channel>:<your id>`, here `http:q-1`. It becomes the input's request ID in storage, as
+`hello:<question>` did in lesson 1.
+
+**Retry it.** A client that never saw the answer, say because the network dropped, sends the same message again:
+
+```bash
+curl -s -w ' %{http_code}\n' $B/v1/messages -H "$A" -H "$J" -d '{"id":"q-1","text":"What is a durable workflow?"}'
+```
+
+```text
+{"id":"http:q-1","status":"done","text":"echo: What is a durable workflow?"} 202
+```
+
+The router knows `http:q-1`, so it hands back the stored answer and the agent is not asked twice.
+
+**Don't wait.** Without `wait`, the server answers `202` at once. Poll the message, or wait on it later:
+
+```bash
+curl -s -w ' %{http_code}\n' $B/v1/messages -H "$A" -H "$J" -d '{"id":"q-2","text":"And a durable task?"}'
+curl -s $B/v1/messages/http:q-2 -H "$A"; echo
+curl -s "$B/v1/messages/http:q-2?wait=true" -H "$A"; echo
+```
+
+```text
+{"id":"http:q-2","status":"waiting"} 202
+{"id":"http:q-2","status":"waiting"}
+{"id":"http:q-2","status":"done","text":"echo: And a durable task?"}
+```
+
+`waiting` means the router is holding the message to see whether more arrive; `submitted` means it is stored and the
+agent is on it.
+
+**Three quick messages, one input.** People send "Name a planet." and then two afterthoughts. Messages that arrive
+within `batchMs` (800 ms) of each other become one input, up to `maxBatch` (4):
+
+```bash
+for m in "1:Name a planet." "2:And a moon of it." "3:One word each."; do
+  curl -s $B/v1/messages -H "$A" -H "$J" -d "{\"id\":\"b-${m%%:*}\",\"text\":\"${m#*:}\"}"; echo
+done
+for i in 1 2 3; do curl -s "$B/v1/messages/http:b-$i?wait=true" -H "$A"; echo; done
+```
+
+```text
+{"id":"http:b-1","status":"waiting"}
+{"id":"http:b-2","status":"waiting"}
+{"id":"http:b-3","status":"waiting"}
+{"id":"http:b-1","status":"done","text":"echo: Name a planet.\n\nAnd a moon of it.\n\nOne word each."}
+{"id":"http:b-2","status":"done","text":"echo: Name a planet.\n\nAnd a moon of it.\n\nOne word each."}
+{"id":"http:b-3","status":"done","text":"echo: Name a planet.\n\nAnd a moon of it.\n\nOne word each."}
+```
+
+One model call, one answer, shared by all three messages. Their texts are joined by blank lines, and the agent's
+instructions say "When several messages arrive together, answer them together."
+
+**The transcript** is the conversation as a client sees it, read from storage:
+
+```bash
+curl -s $B/v1/transcript -H "$A" | jq -c '.items[] | [.entryId, .role, .text]'
+```
+
+```text
+[7,"user","What is a durable workflow?"]
+[11,"assistant","echo: What is a durable workflow?"]
+[12,"user","And a durable task?"]
+[15,"assistant","echo: And a durable task?"]
+[17,"user","Name a planet.\n\nAnd a moon of it.\n\nOne word each."]
+[20,"assistant","echo: Name a planet.\n\nAnd a moon of it.\n\nOne word each."]
+```
+
+Five messages, three inputs: the retry is not there, and the three quick ones are one.
+
+**Events over the WebSocket.** A client that wants answers pushed, like a chat UI, keeps `/v1/events` open. Browsers
+can't set headers on a WebSocket, so it takes the token as `?token=`. Node 22 has `WebSocket` built in, so a
+one-liner can watch it:
+
+```bash
+node -e 'const ws = new WebSocket(`ws://127.0.0.1:8080/v1/events?token=${process.env.GBOT_TOKEN}`); ws.onmessage = (e) => console.log(e.data);'
+```
+
+Post a message from a third terminal (or Ctrl-Z, `bg`, then curl) and watch it go through:
+
+```text
+{"type":"ready","agent":"assistant"}
+{"type":"accepted","id":"http:ws-demo"}
+{"type":"answer","ids":["http:ws-demo"],"status":"done","text":"echo: Hello over HTTP, heard on the socket.","answerId":32}
+```
+
+A message the agent sends with `send_to_user`, such as a reminder (lesson 5), arrives here as
+`{"type":"message","text":...}`. A WebSocket client can also send messages itself, as
+`{"type":"message","id":"...","text":"..."}`.
+
+### The same, from a program
+
+[`src/main.ts`](../examples/http-api/src/main.ts) does all of the above in one process. `startGbot()` starts the
+server from the same config (on a free port, with a temporary storage it deletes at the end), then talks to it with
+`fetch` and `WebSocket`:
+
+```bash
+node src/main.ts
+```
+
+```text
+serving assistant on http://127.0.0.1:45603
+POST /v1/messages -> 200 {"id":"http:q-1","status":"done","text":"echo: What is a durable workflow?"}
+retry -> 202 {"id":"http:q-1","status":"done","text":"echo: What is a durable workflow?"}
+ws answer for ws:w-1, ws:w-2, ws:w-3: "echo: Name a planet.\n\nAnd a moon of it.\n\nOne word each."
+transcript: user, assistant, user, assistant
+```
+
+On the WebSocket, the IDs are `ws:...`. `startGbot` is how tests and your own programs embed the server. `gbot serve`
+is a thin CLI around it.
+
+### Look at the storage
+
+The server keeps the agent in `.data/assistant.sqlite`, the same tables as lesson 1. Stop the server first or open it
+read-only, as here. Each input is a submission, with the message's ID as its request ID:
+
+```bash
+sqlite3 -readonly .data/assistant.sqlite "select record from submissions order by id" | jq -c '{id, requestId}'
+```
+
+```text
+{"id":8,"requestId":"http:q-1"}
+{"id":13,"requestId":"http:q-2"}
+{"id":18,"requestId":"batch:http:b-1,http:b-2,http:b-3"}
+```
+
+A batch is stored under the IDs of all its messages.
+
+### Restart it
+
+Stop the server with Ctrl-C and start it again. The router's memory of message IDs is gone, but storage remembers.
+
+**A retry after a restart is still dropped.** Send `q-1` again, with `wait`:
+
+```bash
+curl -s $B/v1/messages -H "$A" -H "$J" -d '{"id":"q-1","text":"What is a durable workflow?","wait":true}'
+curl -s $B/v1/transcript -H "$A" | jq '.items | length'
+```
+
+The old answer comes back, and the transcript still has 6 items. The router submitted `http:q-1`, pi-durable found
+that request ID among the submissions, and returned the stored result instead of asking again (lesson 1's idempotent
+inputs).
+
+**`202 waiting` is not stored yet.** A message the router is still batching lives only in memory. Kill the server with
+`kill -9` inside those 800 ms and the message is gone:
+
+```bash
+curl -s $B/v1/messages -H "$A" -H "$J" -d '{"id":"lost-1","text":"Do not lose me."}'; pkill -9 -f "cli.ts serve"
+```
+
+After a restart, `curl -s $B/v1/messages/http:lost-1 -H "$A"` answers `404 {"error":"no message http:lost-1"}`, and it
+is not in the transcript. The client's retry, with the same ID, is what makes it safe. Retry until you see `submitted`
+or `done`; posting with `wait: true` does that in one request. Ctrl-C or SIGTERM never loses a held message: the
+server submits it on the way out.
+
+**A batched message retried alone is asked again.** After a restart, retry `b-2` on its own:
+
+```bash
+curl -s $B/v1/messages -H "$A" -H "$J" -d '{"id":"b-2","text":"And a moon of it.","wait":true}'
+```
+
+```text
+{"id":"http:b-2","status":"done","text":"echo: And a moon of it."}
+```
+
+That's a new answer: the batch was stored as `batch:http:b-1,http:b-2,http:b-3`, so storage has no submission under
+`http:b-2`. Only a message submitted on its own is dropped after a restart. Before one, the router's memory covers
+batched messages too.
+
+### Rules
+
+- **A message is `<channel>:<id>`.** Give each message an ID and send the same ID on a retry. Without one, the server
+  makes up a random ID and a retry is a new message.
+- **One process per storage.** While `gbot serve` runs, don't open `.data/assistant.sqlite` with `gbot chat` or a
+  lesson's program (lesson 4); read it with `sqlite3 -readonly`.
+- **Bind to localhost.** `127.0.0.1:8080` is the default. The token is the owner's, so anyone holding it is you.
+  Reaching the server from elsewhere is a later lesson (the Cloudflare Tunnel).
+
+### Try it
+
+- Run `gbot serve` without `--faux` and ask a real question. Then send three related questions within a second and see
+  whether Claude answers them together.
+- Keep the WebSocket one-liner open, then tell the agent over curl to remind you in 1 minute. The reminder arrives as a
+  `message` event, from a routine, with no client request behind it.
+- With the server stopped, run `gbot chat --config gbot.config.ts --faux` in the same directory. Chat opens the same
+  storage, so the curl conversation is there to continue.
