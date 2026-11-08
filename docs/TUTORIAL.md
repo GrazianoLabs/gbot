@@ -950,9 +950,79 @@ agent (resumed cli:9b3f0034-012b-44b5-ac43-f1bbca8c0bee)> echo: kill me
   takes effect at the next turn (lesson 14).
 - `gbot --help` lists every command: `serve`, `chat`, `view`, `export` and `eval`.
 
-### Try it
+### Try it: eight things to ask it
 
-- With Claude, tell it a fact about yourself ("I'm Marco and I work on gbot"), quit, start again, and ask what it
-  knows about you. Then read the history: did it answer from the conversation, or did it call a `memory_*` tool?
-- Run `gbot chat src/agent.ts --faux` twice in a row on the same storage and look at the entries: the second session
-  continues the first's conversation.
+These need Claude (no `--faux`): the echo model never calls a tool. Each one exercises a different part of gbot, and
+after each you can see in storage what the agent did. This lists every tool call it made:
+
+```bash
+sqlite3 -readonly .data/chat.sqlite "select record from entries order by id" | jq -r '.model[0].content | if type=="array" then .[] | select(.type=="toolCall") | "\(.name) \(.arguments|tostring)" else empty end'
+```
+
+1. **Memory that outlasts the process.**
+
+   ```text
+   Remember: I prefer answers under 3 sentences, and my LAN Firecracker host is nucbox.
+   ```
+
+   Quit, start again, and ask `What do you know about me and my setup?`. The agent saved it with `memory_profile`, so
+   the answer comes from memory, not only from the conversation. Then try `Forget that my host is nucbox.`, restart,
+   and ask again.
+
+2. **A reminder.**
+
+   ```text
+   In 2 minutes remind me to check the Firecracker logs.
+   ```
+
+   The agent calls `schedule` with `in: "2m"`; the server works out the time, since the model has no clock. Two minutes
+   later the routine runs, the agent calls `send_to_user`, and chat prints `agent (message)> Reminder: ...`. The
+   routine is lesson 4's sleeping task. Quit right after scheduling, wait three minutes and start again: an overdue
+   reminder fires as soon as chat opens the storage. Then a repeating one: `Every weekday at 8 brief me on the
+   weather.`, `What routines do I have?` (the list starts with the current time), and `Delete the briefing.`
+
+3. **Kill it mid-thought.**
+
+   ```text
+   Explain step by step how a microVM boots, in detail.
+   ```
+
+   While it answers, run `pkill -9 -f "cli.ts chat"` in another terminal, then start chat again: it prints
+   `agent (resumed cli:...)>` with the answer to the line it was killed on. If that terminal no longer shows what you
+   type, run `stty sane`.
+
+4. **Delegate to a helper.**
+
+   ```text
+   Use a helper to write a haiku about SQLite while you write one about KVM, then compare them.
+   ```
+
+   The agent calls `helper`; the helper's reports print indented as `  helper <name>> ...`, and its work is a task of
+   its own in the `tasks` table (lesson 15).
+
+5. **Teach it a skill.**
+
+   ```text
+   Save a skill called "commit-message": short imperative subject, no AI attribution, body explains why.
+   ```
+
+   Later, ask `Write a commit message for adding a gbot alias to the tutorial.` and see in the tool calls whether it
+   loaded the skill before writing.
+
+6. **Rate it, then correct it.** After an answer, `/good concise` or `/bad too long` (see Rate an answer). Then answer
+   one with `no, that's wrong, ...`: the correction is recorded as implicit feedback, score 0, in `gbot.feedback`.
+
+7. **Notes.**
+
+   ```text
+   Keep a note called "gbot-todo" with: systemd unit for gbot serve, test the jailer.
+   ```
+
+   Then `Add "write lesson 6" to my gbot-todo note.` and `What's on my todo?`. A note is a document the agent edits
+   with `note_*` tools; unlike the conversation, it stays whole when the conversation is compacted (lesson 13).
+
+8. **Compaction.** After a long session, `/compact keep only the Firecracker details`, then ask about something from
+   early on. The summary replaces the older turns from the next turn; the full history stays in storage (lesson 14).
+
+Also: run `gbot chat src/agent.ts --faux` twice on the same storage and look at the entries: the second session
+continues the first's conversation.
