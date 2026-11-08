@@ -498,36 +498,44 @@ describe("examples", () => {
 	const onPath = (tool: string) =>
 		(process.env.PATH ?? "").split(":").some((dir) => dir !== "" && existsSync(join(dir, tool)));
 	const hasTools = onPath("curl") && onPath("jq");
-	it.runIf(hasTools)("http-api's smoke.sh passes against gbot serve, twice on the same storage", async () => {
-		const data = await mkdtemp(join(tmpdir(), "gbot-smoke-"));
-		const token = "test-token-0123456789";
-		const listen = `127.0.0.1:${await freePort()}`;
-		const env = { ...offlineEnv(), GBOT_TOKEN: token, GBOT_LISTEN: listen };
-		const proc = spawn(process.execPath, [cliPath, "serve", "--faux", "--data", data], {
-			cwd: join(root, "http-api"),
-			env,
-			stdio: ["ignore", "ignore", "pipe"],
-		});
-		let err = "";
-		proc.stderr.on("data", (chunk: Buffer) => {
-			err += chunk.toString();
-		});
-		try {
-			while (!err.includes("Ctrl-C to stop") && proc.exitCode === null) {
-				await new Promise((resolve) => setTimeout(resolve, 50));
+	it.runIf(hasTools)(
+		"http-api's smoke.sh passes against gbot serve, twice on the same storage",
+		async () => {
+			const data = await mkdtemp(join(tmpdir(), "gbot-smoke-"));
+			const token = "test-token-0123456789";
+			const listen = `127.0.0.1:${await freePort()}`;
+			const env = { ...offlineEnv(), GBOT_TOKEN: token, GBOT_LISTEN: listen };
+			const proc = spawn(process.execPath, [cliPath, "serve", "--faux", "--data", data], {
+				cwd: join(root, "http-api"),
+				env,
+				stdio: ["ignore", "ignore", "pipe"],
+			});
+			let err = "";
+			proc.stderr.on("data", (chunk: Buffer) => {
+				err += chunk.toString();
+			});
+			try {
+				while (!err.includes("Ctrl-C to stop") && proc.exitCode === null) {
+					await new Promise((resolve) => setTimeout(resolve, 50));
+				}
+				for (let round = 0; round < 2; round++) {
+					const { stdout } = await run("bash", ["smoke.sh"], {
+						cwd: join(root, "http-api"),
+						env,
+						timeout: 60_000,
+					});
+					expect(stdout).not.toContain("FAIL");
+					expect(stdout).toContain("PASS a reused ID with other text is refused");
+					// IDs carry the second: a second round in the same second would reuse them.
+					await new Promise((resolve) => setTimeout(resolve, 1_100));
+				}
+			} finally {
+				proc.kill("SIGKILL");
+				await rm(data, { recursive: true, force: true });
 			}
-			for (let round = 0; round < 2; round++) {
-				const { stdout } = await run("bash", ["smoke.sh"], { cwd: join(root, "http-api"), env, timeout: 60_000 });
-				expect(stdout).not.toContain("FAIL");
-				expect(stdout).toContain("PASS a reused ID with other text is refused");
-				// IDs carry the second: a second round in the same second would reuse them.
-				await new Promise((resolve) => setTimeout(resolve, 1_100));
-			}
-		} finally {
-			proc.kill("SIGKILL");
-			await rm(data, { recursive: true, force: true });
-		}
-	});
+		},
+		60_000,
+	);
 
 	it("rollout-export writes NeMo Gym rollouts, with and without email bodies", async () => {
 		const out = await example("rollout-export");
