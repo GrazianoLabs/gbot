@@ -1210,6 +1210,32 @@ A message the agent sends with `send_to_user`, such as a reminder (lesson 5), ar
 `{"type":"message","text":...}`. A WebSocket client can also send messages itself, as
 `{"type":"message","id":"...","text":"..."}`.
 
+### Check it in one go
+
+[`smoke.sh`](../examples/http-api/smoke.sh) runs the checks above against a running server and prints `PASS` or `FAIL`
+for each: health, the token, ask and wait, the retry, the `409`, `202` then the answer, the batch, and the `404`.
+It makes up new message IDs each run, so it can run again and again on the same storage, after a restart too:
+
+```bash
+./smoke.sh                           # the server on GBOT_LISTEN, with GBOT_TOKEN
+./smoke.sh http://127.0.0.1:8787     # or name it
+```
+
+```text
+PASS health
+PASS a wrong token is refused
+PASS ask and wait
+PASS a retry gets the same answer
+PASS a reused ID with other text is refused
+PASS without wait: 202 at once
+PASS then answered
+PASS three quick messages share one answer
+PASS ... as one input
+PASS an unknown message is 404
+```
+
+It exits non-zero if any check fails, so it also works as a check after a deploy.
+
 ### The same, from a program
 
 [`src/main.ts`](../examples/http-api/src/main.ts) does all of the above in one process. `startGbot()` starts the
