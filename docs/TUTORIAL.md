@@ -1034,25 +1034,17 @@ with the storage open, so routines fire on time (lesson 4) and clients can reach
 is `gbot serve`. It reads a config file, hosts the agent, and serves an HTTP and WebSocket API. Every channel in the
 lessons that follow goes through this API's router: email, Telegram, and the routines themselves.
 
-### The three files
+### The files
 
 ```text
 examples/http-api/
 ├── gbot.config.ts   the server's config: which agent, and where and how it runs
 ├── src/agent.ts     the agent: its name, model and instructions
-└── src/main.ts      a demo program: runs the same server in-process and talks to it as a client
+└── smoke.sh         a guided check of a running server (Check it in one go)
 ```
 
-They are used two separate ways:
-
-| You run | It reads | Runs `main.ts`? |
-| --- | --- | --- |
-| `gbot serve` | `gbot.config.ts`, which imports `src/agent.ts` | No |
-| `node src/main.ts` | `gbot.config.ts` too, through `loadConfig()`, which imports `src/agent.ts` | It is `main.ts` |
-
-`agent.ts` never runs by itself. It's a module that something imports: the config file here, or `gbot chat` directly
-in lesson 5. `main.ts` is not part of the server. It shows what `gbot serve` does inside, and what a client does
-outside, in one program for a test to run. `gbot serve` never runs it.
+There is no program of yours to run. `gbot serve` reads `gbot.config.ts`, and the config imports `src/agent.ts`.
+`agent.ts` never runs by itself: like lesson 5's, it's a module that something imports, here the config file.
 
 ### The code: `src/agent.ts`
 
@@ -1150,7 +1142,8 @@ In order:
 6. **Stop.** `gbot.close()` submits what the router still holds, waits until it is stored, stops the API, and closes
    the storage.
 
-`gbot serve` is that and nothing more. The server is `startGbot()`, which `main.ts` calls too.
+`gbot serve` is that and nothing more: the server is `startGbot()`. Later lessons call `startGbot()` from their own
+programs, to run the server and play its clients in one process.
 
 ### Run it
 
@@ -1332,89 +1325,6 @@ PASS a reused ID with other text is refused
 
 The eight steps: health, the token, ask and wait, retry, reused ID, don't wait, batching, and an unknown message. It
 exits non-zero if any check fails, so `--quiet` also works as a check after a deploy.
-
-### The same, from a program: `src/main.ts`
-
-`main.ts` is a test of the whole example, so it does both sides in one process. First the server, as `gbot serve`
-does:
-
-```ts
-const live = Boolean(process.env.ANTHROPIC_API_KEY);
-const config = await loadConfig(join(import.meta.dirname, "..", "gbot.config.ts"));
-const echo = echoModels();
-const storage = await mkdtemp(join(tmpdir(), "gbot-http-api-"));
-const gbot = await startGbot(
-	{
-		...config,
-		...(live ? {} : { model: echo.model }),
-		storage, // a fresh directory, so each run starts a new conversation
-		http: { listen: "127.0.0.1:0" }, // any free port, and a new random token
-	},
-	live ? {} : { models: echo.models },
-);
-const { url, token } = gbot.api;
-```
-
-- **The same config file**, read with the same `loadConfig()`. The path is built from `import.meta.dirname` (the
-  directory of `main.ts`), so it works from any directory.
-- **Three changes before starting:**
-  - without `ANTHROPIC_API_KEY`, the echo model, as `--faux` would do;
-  - a temporary storage directory instead of `.data`, deleted at the end, so each run starts fresh and the same IDs
-    can be used every time;
-  - port `0`, so the system picks a free port, and no token, so the server makes one up. Two runs never collide, and
-    `gbot.api` says where the server listens and with what token.
-- **`startGbot()` returns once the server is listening.** `gbot.api.url` and `gbot.api.token` are all a client needs.
-
-Then the client, with plain `fetch` and Node's built-in `WebSocket`:
-
-```ts
-async function api(path: string, body?: unknown): Promise<{ status: number; body: unknown }> {
-	const response = await fetch(`${url}${path}`, {
-		method: body === undefined ? "GET" : "POST",
-		headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-		body: body === undefined ? undefined : JSON.stringify(body),
-	});
-	return { status: response.status, body: await response.json() };
-}
-
-try {
-	// 1. Post a message and wait for its answer.
-	const asked = await api("/v1/messages", { id: "q-1", text: "What is a durable workflow?", wait: true });
-	// 2. The client retries with the same ID: the router knows it, and nothing is asked twice.
-	const retried = await api("/v1/messages", { id: "q-1", text: "What is a durable workflow?" });
-	// 3. Three quick messages over the WebSocket become one input; the answer comes back as an event.
-	const socket = new WebSocket(`${url.replace("http", "ws")}/v1/events?token=${token}`);
-	...
-	for (const [id, text] of [["w-1", "Name a planet."], ["w-2", "And a moon of it."], ["w-3", "One word each."]]) {
-		socket.send(JSON.stringify({ type: "message", id, text }));
-	}
-	// 4. The transcript has each input and answer once.
-	const { body } = await api("/v1/transcript");
-} finally {
-	await gbot.close();
-	await rm(storage, { recursive: true, force: true });
-}
-```
-
-These are the steps you ran with `curl`: ask and wait, retry, three quick messages (over the WebSocket this time, so
-their IDs are `ws:...`), and the transcript. The `finally` stops the server and deletes its storage even if a step
-fails. Run it, in the `examples/http-api` directory or anywhere:
-
-```bash
-node src/main.ts
-```
-
-```text
-serving assistant on http://127.0.0.1:45603
-POST /v1/messages -> 200 {"id":"http:q-1","status":"done","text":"echo: What is a durable workflow?"}
-retry -> 202 {"id":"http:q-1","status":"done","text":"echo: What is a durable workflow?"}
-ws answer for ws:w-1, ws:w-2, ws:w-3: "echo: Name a planet.\n\nAnd a moon of it.\n\nOne word each."
-transcript: user, assistant, user, assistant
-```
-
-It doesn't touch `.data` or port 8787, so it can run while your `gbot serve` is up. `test/examples.test.ts` runs it
-on every `pnpm check`. Embedding the server in your own program, or in a test, is the same: `loadConfig()` or a config
-object, then `startGbot()`.
 
 ### Look at the storage
 

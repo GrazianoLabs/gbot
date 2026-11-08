@@ -566,8 +566,9 @@ curl -s localhost:8080/v1/messages -H "Authorization: Bearer $GBOT_TOKEN" \
   -H 'content-type: application/json' -d '{"text":"What is on my calendar?","wait":true}'
 ```
 
-Example: [http-api](../examples/http-api/src/main.ts) runs the server from its `gbot.config.ts` in-process, posts a
-message, retries it, and sends three quick messages over the WebSocket that come back as one answer.
+Example: [http-api](../examples/http-api/gbot.config.ts) is a config for `gbot serve`, and its
+[`smoke.sh`](../examples/http-api/smoke.sh) walks a running server through a message, a retry, a reused ID, a
+message it answers later, and three quick messages that come back as one answer.
 
 ### Routines
 

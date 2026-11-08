@@ -4,9 +4,10 @@
 	"private": true,
 	"type": "module",
 	"scripts": {
-		"start": "node src/main.ts",
+		"start": "node ../../packages/server/src/cli.ts serve --faux",
 		"serve": "node ../../packages/server/src/cli.ts serve",
-		"serve:faux": "node ../../packages/server/src/cli.ts serve --faux"
+		"serve:faux": "node ../../packages/server/src/cli.ts serve --faux",
+		"smoke": "bash smoke.sh"
 	},
 	"dependencies": {
 		"@gbot/sdk": "workspace:*",

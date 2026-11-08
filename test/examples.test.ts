@@ -318,18 +318,6 @@ describe("examples", () => {
 		expect(await exited).toBe(0);
 	});
 
-	it("http-api runs the server from its config and talks to it over HTTP and WebSocket", async () => {
-		const out = await example("http-api");
-		expect(out).toContain(
-			'POST /v1/messages -> 200 {"id":"http:q-1","status":"done","text":"echo: What is a durable workflow?"}',
-		);
-		expect(out).toContain('retry -> 202 {"id":"http:q-1"');
-		expect(out).toContain(
-			'ws answer for ws:w-1, ws:w-2, ws:w-3: "echo: Name a planet.\\n\\nAnd a moon of it.\\n\\nOne word each."',
-		);
-		expect(out).toContain("transcript: user, assistant, user, assistant");
-	});
-
 	it("routines runs a config routine, an agent's reminder, and only the latest missed run after downtime", async () => {
 		const out = await example("routines");
 		expect(out).toContain("stretch (agent) next 2026-03-02T10:30:00.000Z");
