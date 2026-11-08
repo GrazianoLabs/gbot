@@ -821,9 +821,11 @@ catches up on the ones it missed while it was down.
 
 ### Run it
 
-In the `examples/cli-chat` directory, with the `gbot` alias from [How to follow along](#how-to-follow-along):
+In the `examples/cli-chat` directory. `gbot` is an alias (see [How to follow along](#how-to-follow-along)); define it
+first if your shell says `gbot: command not found`:
 
 ```bash
+alias gbot="node ~/Development/gbot/packages/server/src/cli.ts"
 gbot chat src/agent.ts          # Claude Haiku (needs ANTHROPIC_API_KEY); GBOT_MODEL picks another
 gbot chat src/agent.ts --faux   # offline: an echo model that repeats what you type
 ```
