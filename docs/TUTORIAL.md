@@ -1454,3 +1454,324 @@ applied to the router.
   agent (`assistant`), and each agent has its own storage, so its own memory.
 - With the server stopped, run `gbot chat --config gbot.config.ts --faux` in the same directory. Chat opens the same
   storage, so the curl conversation is there to continue.
+
+## Lesson 7: `routines`, prompts on a schedule
+
+A routine is a prompt the agent is given on a schedule: every weekday at 8, or once at 10:30. It is lesson 4's sleeping
+task made general: a `gbot.routine` task that sleeps in storage until its next run, so no process holds it while it
+waits, and it survives restarts. When it is due, the server gives the agent its prompt, as a message from the routine.
+
+Routines come from three places, all the same underneath:
+
+- **The config**: a `routines` list in `gbot.config.ts`, kept in step at each start.
+- **The agent**: its `schedule` tool, so "remind me at 10:30" works (lesson 5's chat, item 2).
+- **The API**: `GET`, `POST` and `DELETE /v1/routines`, for you or a client.
+
+The lesson has two parts: routines on lesson 6's server, in real time, and then the example, which runs two days of
+routines in five seconds on a clock it moves itself.
+
+### Part 1: routines on your server
+
+Keep lesson 6's server running (`gbot serve --faux` in `examples/http-api`, on port 8787), and in the second terminal
+the same `B`, `A` and `J` variables.
+
+**Create a one-time routine**, a minute from now. `at` is an ISO 8601 time with its offset; `date -u` makes one:
+
+```bash
+AT=$(date -u -d '+1 min' +%FT%TZ)
+curl -s -w ' %{http_code}\n' $B/v1/routines -H "$A" -H "$J" \
+  -d "{\"name\":\"stretch\",\"at\":\"$AT\",\"prompt\":\"Remind the user to stand up and stretch.\"}"
+```
+
+```text
+{"name":"stretch","prompt":"Remind the user to stand up and stretch.","timezone":"UTC","catchUp":"latest","source":"agent","at":1794113300000,"id":7,"next":"2026-11-08T04:48:20.000Z"} 201
+```
+
+`source: "agent"`: a routine made over the API belongs to the agent, as if it had scheduled it itself. `id` is its
+task's ID in storage. `at` comes back as milliseconds since 1970; `next` is the same time, readable.
+
+**And a repeating one**, every minute, with a 5-field cron expression (minute, hour, day of month, month, day of
+week):
+
+```bash
+curl -s -w ' %{http_code}\n' $B/v1/routines -H "$A" -H "$J" -d '{"name":"tick","cron":"* * * * *","prompt":"Say the time."}'
+curl -s -w ' %{http_code}\n' $B/v1/routines -H "$A" -H "$J" -d '{"name":"Bad Name","cron":"* * * * *","prompt":"x"}'
+```
+
+```text
+{"name":"tick","prompt":"Say the time.","timezone":"America/Los_Angeles","catchUp":"latest","source":"agent","cron":"* * * * *","id":8,"next":"2026-11-08T04:49:00.000Z"} 201
+{"error":"routine name \"Bad Name\": use lowercase letters, digits and dashes, starting with a letter"} 400
+```
+
+A cron runs in a time zone, the server's unless you give `timezone` (an IANA name such as `Europe/Rome`): "0 8 * * *"
+means 8 o'clock somewhere. An `at` carries its own offset, so its zone only words the time in messages, UTC by default.
+
+**In storage, each is a sleeping task.** Its state holds the time it wakes, `until`, and nothing runs until then:
+
+```bash
+sqlite3 -readonly .data/assistant.sqlite "select record from tasks where kind = '\"gbot.routine\"'" | jq -c '{id, input: .input.name, state}'
+```
+
+```text
+{"id":7,"input":"stretch","state":{"status":"sleeping","checkpoint":{"phase":"fire","due":1794113300000},"until":1794113300000}}
+{"id":8,"input":"tick","state":{"status":"sleeping","checkpoint":{"phase":"fire","due":1794113340000},"until":1794113340000}}
+```
+
+This is lesson 4's `sleepUntil`, with the next run as its checkpoint.
+
+**Watch one fire.** After the minute, `stretch` is gone from `GET /v1/routines` (a one-time routine ends after its
+run), its task is `terminal`, and the transcript has the run:
+
+```bash
+curl -s $B/v1/routines -H "$A" | jq -c '.routines[] | {name, next}'
+curl -s $B/v1/transcript -H "$A" | jq -c '.items[-2:][] | [.role, .text]'
+```
+
+```text
+{"name":"tick","next":"2026-11-08T04:49:00.000Z"}
+["user","Routine \"stretch\" (scheduled for 2026-11-08 04:48 UTC). Nobody is waiting for your answer: if the user should hear about this, use send_to_user.\n\nRemind the user to stand up and stretch."]
+["assistant","echo: Routine \"stretch\" (scheduled for 2026-11-08 04:48 UTC). Nobody is waiting for your answer: if the user should hear about this, use send_to_user.\n\nRemind the user to stand up and stretch."]
+```
+
+The run is an input like a message, with a header the server adds: which routine, the time it was for, and that
+nobody is waiting. That last part matters. A routine's input is a *background* message (lesson 6's router): it queues
+behind whatever the agent is doing, and its answer goes to no one. The echo model's answer above reached nobody. To
+reach the user, the agent calls `send_to_user`. With Claude it does, and a client on the WebSocket (lesson 6's
+one-liner) gets it as `{"type":"message","text":"..."}`; `gbot chat` prints it as `agent (message)>`.
+
+**Each run has a request ID**, `routine:<task>:<time>`:
+
+```bash
+sqlite3 -readonly .data/assistant.sqlite "select record from submissions order by id" | jq -r '.requestId' | grep routine
+```
+
+```text
+routine:7:1794113300000
+```
+
+A routine task submits its run, then sleeps until the next one. If the server dies in between, the restarted task
+submits the same run again, under the same request ID, and pi-durable drops it: a run never happens twice.
+
+**Miss some runs.** `tick` runs every minute. Stop the server with Ctrl-C, wait two and a half minutes, and start it
+again. The transcript gets one run, not three:
+
+```bash
+curl -s $B/v1/transcript -H "$A" | jq -r '.items[] | select(.role == "user") | .text | split("\n")[0]' | tail -1
+```
+
+```text
+Routine "tick" (scheduled for 2026-11-07 20:51 America/Los_Angeles; 2 earlier missed runs were skipped). Nobody is waiting for your answer: if the user should hear about this, use send_to_user.
+```
+
+On start the sleeping task woke overdue (lesson 4), and its `catchUp` setting decided what to do with the runs it
+missed:
+
+| `catchUp` | Does |
+| --- | --- |
+| `latest` (default) | Runs the most recent missed run once and skips the older ones. The prompt says how late it is and how many were skipped |
+| `skip` | Runs none of them. A run less than a minute late still counts as on time |
+| `all` | Runs each missed run, oldest first, at most 50 |
+
+`latest` suits a briefing: after a weekend down you want one, saying it's late, not three. `all` suits work that has
+to happen for each period, such as a daily report.
+
+**Delete it**, or it says the time every minute from now on:
+
+```bash
+curl -s -w ' %{http_code}\n' -X DELETE $B/v1/routines/tick -H "$A"
+```
+
+```text
+{"deleted":"tick"} 200
+```
+
+### Part 2: the example, on a clock it moves
+
+Waiting minutes to see a routine fire is slow, and days impossible. [`examples/routines`](../examples/routines/src/main.ts)
+runs a weekday briefing, a reminder the agent schedules, and two days of downtime in five seconds, because the server
+runs on a clock the program moves. In the `examples/routines` directory:
+
+```bash
+node src/main.ts
+```
+
+```text
+routines: briefing (config) next 2026-03-02T08:00:00.000Z
+routines: briefing (config) next 2026-03-02T08:00:00.000Z, stretch (agent) next 2026-03-02T10:30:00.000Z
+-- clock 2026-03-02T08:00:05Z
+user hears: Morning briefing (scheduled for 2026-03-02 08:00 UTC).
+-- clock 2026-03-02T10:30:05Z
+user hears: Time to stand up and stretch.
+server stopped
+-- clock 2026-03-04T09:00:00Z
+server started
+user hears: Morning briefing (scheduled for 2026-03-04 08:00 UTC; running 60 min late because the server was down; 1 earlier missed run was skipped).
+routines: briefing (config) next 2026-03-05T08:00:00.000Z
+storage: /home/marco/Development/gbot/examples/routines/.data/assistant.sqlite
+```
+
+Monday 07:59: the config's briefing is due at 08:00, and the owner asks for a reminder at 10:30, which the agent
+schedules. At 08:00 the briefing runs and at 10:30 the reminder; both reach the user through `send_to_user`. Then
+the server is down from Monday noon to Wednesday 09:00: Tuesday's and Wednesday's briefings are missed, and on start
+only Wednesday's runs, an hour late, saying so.
+
+### The code
+
+Unlike lesson 6, there is no `gbot.config.ts` and no `gbot serve`: the program builds the config as an object and
+starts the server itself with `startGbot()`, which is what `gbot serve` calls. It has to, to hand the server its
+clock. The program is in four parts.
+
+**1. The model.** With `ANTHROPIC_API_KEY`, Claude. Without, a faux model scripted to do what Claude would, so the
+example runs offline:
+
+```ts
+const respond = (context) => {
+	const last = context.messages.at(-1);
+	if (last?.role === "toolResult") return fauxAssistantMessage("Done.");
+	const text = userText(context.messages);
+	if (text.startsWith("Remind me")) {
+		return fauxAssistantMessage(
+			fauxToolCall("schedule", { action: "create", name: "stretch", at: "2026-03-02T10:30:00Z", prompt: "Remind the user to stand up and stretch." }),
+			{ stopReason: "toolUse" },
+		);
+	}
+	const routine = /^Routine "([^"]+)" \(([^)]*)\)/.exec(text);
+	const message = routine?.[1] === "stretch" ? "Time to stand up and stretch." : `Morning briefing (${routine?.[2]}).`;
+	return fauxAssistantMessage(fauxToolCall("send_to_user", { text: message }), { stopReason: "toolUse" });
+};
+```
+
+A "Remind me" message gets a `schedule` call, a routine run gets a `send_to_user` call (with the run's header in it,
+so you can see how late it was), and a tool result ends the turn. The tools are real: the scripted `schedule` call
+creates a real routine.
+
+**2. The agent and the config**:
+
+```ts
+const agent = defineAgent({
+	name: "assistant",
+	model: live ? { provider: "anthropic", modelId: process.env.GBOT_MODEL ?? "claude-haiku-5-5" } : { provider: "faux", modelId: "faux-1" },
+	instructions:
+		"You are a personal assistant inside gbot. The user's time zone is UTC. For reminders, use the schedule tool " +
+		"with `at`. When a routine runs, do what it asks and tell the user with send_to_user, in one short sentence.",
+});
+
+const config: GbotConfig = {
+	agent,
+	storage,
+	http: { listen: "127.0.0.1:0" },
+	routines: [
+		{
+			name: "briefing",
+			cron: "0 8 * * 1-5", // 08:00 on weekdays
+			timezone: "UTC",
+			prompt: "Give the user a one-line morning briefing.",
+			catchUp: "latest",
+		},
+	],
+};
+```
+
+The instructions teach the agent the two things routines need from it: schedule with the tool, and answer a run with
+`send_to_user`, since its plain answer reaches no one. The config is what `gbot.config.ts` would export, with one
+routine. `storage` is `.data` next to the example, emptied at each start.
+
+**3. The clock**:
+
+```ts
+let time = Date.parse("2026-03-02T07:59:00Z");
+const clock = {
+	now: () => time,
+	setTimer: (callback: () => void, delayMs: number) => {
+		const timer = setTimeout(callback, Math.min(delayMs, 20));
+		return () => clearTimeout(timer);
+	},
+};
+```
+
+`startGbot(config, { models, ...clock })` gives the server, and pi-durable under it, this clock instead of the real
+one. `now()` is the time the program sets. `setTimer` is how a sleeping task waits: instead of waiting the real
+`delayMs`, which could be hours, it checks again in at most 20 ms whether `now()` has reached its time. So when the
+program moves `time` past 08:00, the briefing wakes within 20 ms. Tests of routines and evals (a later lesson) use
+the same trick.
+
+**4. The story**:
+
+```ts
+let server = await serve(); // startGbot, and print every send_to_user as "user hears: ..."
+const id = server.router.accept({ channel: "demo", text: "Remind me to stretch at 10:30 UTC today." });
+await server.router.wait(id);
+
+at("2026-03-02T08:00:05Z"); // the briefing is due
+await heard(1);
+at("2026-03-02T10:30:05Z"); // the reminder is due
+await heard(2);
+
+await server.close(); // down from Monday noon...
+at("2026-03-04T09:00:00Z"); // ...to Wednesday 09:00
+server = await serve();
+await heard(3);
+```
+
+`router.accept()` is what the HTTP API calls for a POST; here the program is the client, on a channel it calls
+`demo`. `serve()` subscribes to the router's events, as a WebSocket client would, and prints each `message` event:
+that's how "user hears" lines appear. `heard(n)` waits until n messages have arrived. The restart is a real one:
+`close()`, then `startGbot()` again on the same storage.
+
+### Look at the storage
+
+```bash
+sqlite3 -readonly .data/assistant.sqlite "select id, kind, status from tasks where kind = '\"gbot.routine\"'"
+sqlite3 -readonly .data/assistant.sqlite "select record from submissions order by id" | jq -r '.requestId'
+```
+
+```text
+7|"gbot.routine"|sleeping
+15|"gbot.routine"|terminal
+demo:79ad21e3-109d-4767-8a36-c849f27ed13c
+routine:7:1772438400000
+routine:15:1772447400000
+routine:7:1772611200000
+```
+
+Task 7 is the briefing, asleep until Thursday 08:00; task 15 the reminder, done after its one run. The submissions are
+the owner's message (`demo:` and a random ID, since the program gave none) and the three runs, Monday's and
+Wednesday's briefings under task 7 and the reminder under task 15. Tuesday's briefing has no submission: it was
+skipped, not run. The runs in the conversation are `gbot.routine` entries:
+
+```bash
+sqlite3 -readonly .data/assistant.sqlite "select record from entries order by id" | jq -r 'select(.kind == "gbot.routine") | "\(.id)\t" + (.model[0].content | split("\n")[0])'
+```
+
+```text
+19	Routine "briefing" (scheduled for 2026-03-02 08:00 UTC). Nobody is waiting for your answer: if the user should hear about this, use send_to_user.
+29	Routine "stretch" (scheduled for 2026-03-02 10:30 UTC). Nobody is waiting for your answer: if the user should hear about this, use send_to_user.
+37	Routine "briefing" (scheduled for 2026-03-04 08:00 UTC; running 60 min late because the server was down; 1 earlier missed run was skipped). Nobody is waiting for your answer: if the user should hear about this, use send_to_user.
+```
+
+### Rules
+
+- **A routine needs a running server.** It sleeps in storage, but it fires only in a process that has the storage
+  open. While nothing runs, its runs are missed, and `catchUp` decides what happens on start (lesson 4).
+- **Config routines and the agent's are kept apart.** At each start the server makes the config's routines match the
+  config: new ones are created, changed ones replaced, removed ones deleted. It never touches the agent's (from the
+  `schedule` tool or the API), and the agent can't delete the config's.
+- **Give a cron its time zone.** Without `timezone`, it's the server's, which may not be yours. The example sets
+  `"UTC"`; genai's is `America/Los_Angeles`.
+- **The model has no clock.** "In 2 minutes" works because `schedule` takes `in: "2m"`, counted on the server's
+  clock. For "at 5pm", the agent can call `schedule` with `action: "list"` first: its answer starts with the current
+  time.
+- **Tell the user with `send_to_user`.** A run's answer reaches no one. The instructions say so, and so does the
+  run's header.
+
+### Try it
+
+- With Claude (`gbot serve` without `--faux`, and the WebSocket one-liner from lesson 6 open), post
+  `"In 2 minutes remind me to check the Firecracker logs."` and watch the reminder arrive as a `message` event. Then
+  `GET /v1/routines` while it waits: the agent's routine is listed with `source: "agent"`.
+- Post `"Every weekday at 8 brief me on the weather."`, then read the routine's `cron` and `timezone` from
+  `GET /v1/routines`. Did the agent pick yours?
+- In the example, change `catchUp` to `"all"` and run it. The first run after the start is Tuesday's, "running 1500
+  min late"; the program stops at that third message, but the `gbot.routine` entries in storage show Wednesday's ran
+  too. With `"skip"`, neither runs, and the program waits a minute for a message that never comes.
+- Run the example with `ANTHROPIC_API_KEY` set: Claude writes the briefings, on the same fake clock.
