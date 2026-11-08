@@ -921,6 +921,9 @@ Type `/good` only after the answer has arrived. Lines are read while the agent w
 pkill -9 -f "cli.ts chat"
 ```
 
+Chat's line editor puts the terminal in raw mode, with its own echo, and a SIGKILL gives it no chance to switch back:
+what you type in that terminal is invisible until you run `stty sane` (type it blind and press Enter) or `reset`.
+
 The input was stored when you pressed Enter (the submission is `placed`, a `pi.generation` task `pending`). Start
 `gbot chat src/agent.ts` again: before the prompt, it finishes that run and prints the answer with the request ID of
 the line you typed:
