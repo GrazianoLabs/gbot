@@ -1212,29 +1212,30 @@ A message the agent sends with `send_to_user`, such as a reminder (lesson 5), ar
 
 ### Check it in one go
 
-[`smoke.sh`](../examples/http-api/smoke.sh) runs the checks above against a running server and prints `PASS` or `FAIL`
-for each: health, the token, ask and wait, the retry, the `409`, `202` then the answer, the batch, and the `404`.
-It makes up new message IDs each run, so it can run again and again on the same storage, after a restart too:
+[`smoke.sh`](../examples/http-api/smoke.sh) walks through the steps above against a running server. For each one it
+says what is tested and why, shows the exact `curl` command (copy it to run it yourself), the server's response, and
+`PASS` or `FAIL`. It makes up new message IDs each run, so it can run again and again on the same storage, after a
+restart too:
 
 ```bash
 ./smoke.sh                           # the server on GBOT_LISTEN, with GBOT_TOKEN
 ./smoke.sh http://127.0.0.1:8787     # or name it
+./smoke.sh --quiet                   # only the PASS and FAIL lines
 ```
+
+One step of its output:
 
 ```text
-PASS health
-PASS a wrong token is refused
-PASS ask and wait
-PASS a retry gets the same answer
+== 5. Reused ID
+   The same id with another text is not a retry but a client bug: the old answer would be the wrong one.
+$ curl -s -X POST 'http://127.0.0.1:8787/v1/messages' -H "Authorization: Bearer $GBOT_TOKEN" -H 'content-type: application/json' -d '{"id":"s-1794111384-1","text":"something else"}'
+   -> 409 {"id":"http:s-1794111384-1","error":"message http:s-1794111384-1 was sent before with different text; a new message needs a new ID"}
 PASS a reused ID with other text is refused
-PASS without wait: 202 at once
-PASS then answered
-PASS three quick messages share one answer
-PASS ... as one input
-PASS an unknown message is 404
+   Refused, so the mistake shows. A new message needs a new id.
 ```
 
-It exits non-zero if any check fails, so it also works as a check after a deploy.
+The eight steps: health, the token, ask and wait, retry, reused ID, don't wait, batching, and an unknown message. It
+exits non-zero if any check fails, so `--quiet` also works as a check after a deploy.
 
 ### The same, from a program
 
