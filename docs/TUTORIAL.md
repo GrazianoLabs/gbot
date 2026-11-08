@@ -1034,13 +1034,55 @@ with the storage open, so routines fire on time (lesson 4) and clients can reach
 is `gbot serve`. It reads a config file, hosts the agent, and serves an HTTP and WebSocket API. Every channel in the
 lessons that follow goes through this API's router: email, Telegram, and the routines themselves.
 
-### The config file
+### The three files
 
-[`examples/http-api/gbot.config.ts`](../examples/http-api/gbot.config.ts):
+```text
+examples/http-api/
+├── gbot.config.ts   the server's config: which agent, and where and how it runs
+├── src/agent.ts     the agent: its name, model and instructions
+└── src/main.ts      a demo program: runs the same server in-process and talks to it as a client
+```
+
+They are used two separate ways:
+
+| You run | It reads | Runs `main.ts`? |
+| --- | --- | --- |
+| `gbot serve` | `gbot.config.ts`, which imports `src/agent.ts` | No |
+| `node src/main.ts` | `gbot.config.ts` too, through `loadConfig()`, which imports `src/agent.ts` | It is `main.ts` |
+
+`agent.ts` never runs by itself. It's a module that something imports: the config file here, or `gbot chat` directly
+in lesson 5. `main.ts` is not part of the server. It shows what `gbot serve` does inside, and what a client does
+outside, in one program for a test to run. `gbot serve` never runs it.
+
+### The code: `src/agent.ts`
 
 ```ts
+export default defineAgent({
+	name: "assistant",
+	model: { provider: "anthropic", modelId: "claude-haiku-5-5" },
+	instructions:
+		"You are a concise assistant running inside gbot. Answer in one or two sentences. When several messages arrive " +
+		"together, answer them together.",
+});
+```
+
+The same kind of module as lesson 5's, with a default export made with `defineAgent()`:
+
+- `name` names the storage file: `.data/assistant.sqlite`.
+- `model` is the agent's own choice. The config can replace it, and `--faux` replaces both.
+- `instructions` become the system prompt. The last sentence is there for the router: messages that arrive together
+  reach the agent as one input (see Run it), and the agent should answer them as one.
+
+### The code: `gbot.config.ts`
+
+```ts
+// The config `gbot serve` reads from this directory. Paths are relative to this file.
+import { defineConfig } from "@gbot/server";
+import agent from "./src/agent.ts";
+
 export default defineConfig({
 	agent,
+	// Claude Haiku 5.5 unless GBOT_MODEL names another, such as claude-sonnet-5-5.
 	model: { provider: "anthropic", modelId: process.env.GBOT_MODEL ?? "claude-haiku-5-5" },
 	storage: ".data",
 	computer: "local",
@@ -1050,11 +1092,65 @@ export default defineConfig({
 });
 ```
 
-`agent` is an agent module, as in lesson 5 ([`src/agent.ts`](../examples/http-api/src/agent.ts), named
-`assistant`). The config adds everything about where and how the agent runs: the model, the storage directory (relative
-to the config file), the computer, the API's address and token, and the router's batching. Being TypeScript, it reads
-secrets from the environment instead of holding them. The manual's [config table](PROGRAMMERS_MANUAL.md#the-config-file)
-lists every field. Most of them are later lessons.
+A config is TypeScript, not JSON or YAML. It's a module like any other, so it imports the agent, reads environment
+variables, and can compute values. `defineConfig()` only gives it types; the value is a plain object:
+
+- `agent`: the agent this server hosts, imported from `src/agent.ts`. Importing it is what runs `agent.ts`.
+- `model`: replaces the agent's model. `GBOT_MODEL` picks another without editing a file.
+- `storage`: the directory for `<agent name>.sqlite`, relative to the config file (not to where you run `gbot`).
+  `--data <dir>` replaces it.
+- `computer`: `"local"` gives the agent a directory on this machine, `.data/computer/`. A later lesson uses a
+  Firecracker microVM instead.
+- `http`: where the API listens, and its bearer token. Both come from the environment, so the secret never sits in a
+  file you commit.
+- `router`: how long to wait for more messages before submitting a batch (`batchMs`), and the most per batch
+  (`maxBatch`).
+
+The manual's [config table](PROGRAMMERS_MANUAL.md#the-config-file) lists every field. Most of them are later lessons.
+
+### What `gbot serve` does
+
+`gbot` is the alias from [How to follow along](#how-to-follow-along), so `gbot serve` is
+`node ~/Development/gbot/packages/server/src/cli.ts serve`. Node runs `cli.ts` directly; there is no build step. Its
+`serve` command, shortened here, is all there is to it ([`packages/server/src/cli.ts`](../packages/server/src/cli.ts)):
+
+```ts
+async function serve(values: Values): Promise<number> {
+	let config = await loadConfig(values.config ?? CONFIG_FILE); // CONFIG_FILE = "gbot.config.ts"
+	if (values.data !== undefined) config = { ...config, storage: resolve(values.data) };
+	const chosen = await models(config, values); // --faux: the echo model; else Anthropic, with ANTHROPIC_API_KEY
+	const gbot = await startGbot(chosen.config, { models: chosen.models, onLog, onReport });
+	console.log(`gbot: ${names} serving on ${gbot.api.url}, storage ${chosen.config.storage}`);
+	console.error("gbot: Ctrl-C to stop.");
+	await new Promise<void>((done) => {
+		process.once("SIGINT", done);
+		process.once("SIGTERM", done);
+	});
+	await gbot.close();
+	return 0;
+}
+```
+
+In order:
+
+1. **Find the config.** `gbot.config.ts` in the current directory is the expected name; `--config <file>` names
+   another. That's why you run `gbot serve` in `examples/http-api`. Anywhere else:
+
+   ```text
+   gbot: no config file at /home/marco/Development/gbot/examples/gbot.config.ts
+   ```
+
+2. **Load it.** `loadConfig()` imports the file as a module, so its imports run, `src/agent.ts` among them. It takes
+   the default export and resolves relative paths (`storage: ".data"`) against the file's directory.
+3. **Pick the models.** With `--faux`, the offline echo model replaces the config's model. Otherwise the Anthropic
+   provider, which needs `ANTHROPIC_API_KEY`.
+4. **Start the server.** `startGbot()` opens the agent's storage (`.data/assistant.sqlite`), finishes what a previous
+   process left unfinished (lesson 3), reads back the router's message log, and starts the HTTP and WebSocket API.
+5. **Wait.** Until Ctrl-C (SIGINT) or SIGTERM, the process serves requests, fires routines and runs the agent.
+6. **Stop.** `gbot.close()` submits what the router still holds, waits until it is stored, stops the API, and closes
+   the storage.
+
+`gbot serve` is that and nothing more. The server is `startGbot()`, which `main.ts` calls too.
 
 ### Run it
 
@@ -1237,11 +1333,72 @@ PASS a reused ID with other text is refused
 The eight steps: health, the token, ask and wait, retry, reused ID, don't wait, batching, and an unknown message. It
 exits non-zero if any check fails, so `--quiet` also works as a check after a deploy.
 
-### The same, from a program
+### The same, from a program: `src/main.ts`
 
-[`src/main.ts`](../examples/http-api/src/main.ts) does all of the above in one process. `startGbot()` starts the
-server from the same config (on a free port, with a temporary storage it deletes at the end), then talks to it with
-`fetch` and `WebSocket`:
+`main.ts` is a test of the whole example, so it does both sides in one process. First the server, as `gbot serve`
+does:
+
+```ts
+const live = Boolean(process.env.ANTHROPIC_API_KEY);
+const config = await loadConfig(join(import.meta.dirname, "..", "gbot.config.ts"));
+const echo = echoModels();
+const storage = await mkdtemp(join(tmpdir(), "gbot-http-api-"));
+const gbot = await startGbot(
+	{
+		...config,
+		...(live ? {} : { model: echo.model }),
+		storage, // a fresh directory, so each run starts a new conversation
+		http: { listen: "127.0.0.1:0" }, // any free port, and a new random token
+	},
+	live ? {} : { models: echo.models },
+);
+const { url, token } = gbot.api;
+```
+
+- **The same config file**, read with the same `loadConfig()`. The path is built from `import.meta.dirname` (the
+  directory of `main.ts`), so it works from any directory.
+- **Three changes before starting:**
+  - without `ANTHROPIC_API_KEY`, the echo model, as `--faux` would do;
+  - a temporary storage directory instead of `.data`, deleted at the end, so each run starts fresh and the same IDs
+    can be used every time;
+  - port `0`, so the system picks a free port, and no token, so the server makes one up. Two runs never collide, and
+    `gbot.api` says where the server listens and with what token.
+- **`startGbot()` returns once the server is listening.** `gbot.api.url` and `gbot.api.token` are all a client needs.
+
+Then the client, with plain `fetch` and Node's built-in `WebSocket`:
+
+```ts
+async function api(path: string, body?: unknown): Promise<{ status: number; body: unknown }> {
+	const response = await fetch(`${url}${path}`, {
+		method: body === undefined ? "GET" : "POST",
+		headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+		body: body === undefined ? undefined : JSON.stringify(body),
+	});
+	return { status: response.status, body: await response.json() };
+}
+
+try {
+	// 1. Post a message and wait for its answer.
+	const asked = await api("/v1/messages", { id: "q-1", text: "What is a durable workflow?", wait: true });
+	// 2. The client retries with the same ID: the router knows it, and nothing is asked twice.
+	const retried = await api("/v1/messages", { id: "q-1", text: "What is a durable workflow?" });
+	// 3. Three quick messages over the WebSocket become one input; the answer comes back as an event.
+	const socket = new WebSocket(`${url.replace("http", "ws")}/v1/events?token=${token}`);
+	...
+	for (const [id, text] of [["w-1", "Name a planet."], ["w-2", "And a moon of it."], ["w-3", "One word each."]]) {
+		socket.send(JSON.stringify({ type: "message", id, text }));
+	}
+	// 4. The transcript has each input and answer once.
+	const { body } = await api("/v1/transcript");
+} finally {
+	await gbot.close();
+	await rm(storage, { recursive: true, force: true });
+}
+```
+
+These are the steps you ran with `curl`: ask and wait, retry, three quick messages (over the WebSocket this time, so
+their IDs are `ws:...`), and the transcript. The `finally` stops the server and deletes its storage even if a step
+fails. Run it, in the `examples/http-api` directory or anywhere:
 
 ```bash
 node src/main.ts
@@ -1255,8 +1412,9 @@ ws answer for ws:w-1, ws:w-2, ws:w-3: "echo: Name a planet.\n\nAnd a moon of it.
 transcript: user, assistant, user, assistant
 ```
 
-On the WebSocket, the IDs are `ws:...`. `startGbot` is how tests and your own programs embed the server. `gbot serve`
-is a thin CLI around it.
+It doesn't touch `.data` or port 8787, so it can run while your `gbot serve` is up. `test/examples.test.ts` runs it
+on every `pnpm check`. Embedding the server in your own program, or in a test, is the same: `loadConfig()` or a config
+object, then `startGbot()`.
 
 ### Look at the storage
 
