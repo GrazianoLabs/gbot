@@ -1058,15 +1058,18 @@ lists every field. Most of them are later lessons.
 
 ### Run it
 
-Start the server in the `examples/http-api` directory, with a token of your own so it stays the same across restarts:
+Start the server in the `examples/http-api` directory, with a token of your own so it stays the same across restarts.
+The config listens on `GBOT_LISTEN`, default `127.0.0.1:8080`. This lesson uses 8787, since 8080 is often taken
+(`gbot: listen EADDRINUSE` says so):
 
 ```bash
 export GBOT_TOKEN=tutorial-token-0123456789
+export GBOT_LISTEN=127.0.0.1:8787
 gbot serve --faux     # offline echo model; without --faux, Claude Haiku (needs ANTHROPIC_API_KEY)
 ```
 
 ```text
-gbot: assistant serving on http://127.0.0.1:8080, storage /home/marco/Development/gbot/examples/http-api/.data
+gbot: assistant serving on http://127.0.0.1:8787, storage /home/marco/Development/gbot/examples/http-api/.data
 gbot: Ctrl-C to stop.
 ```
 
@@ -1078,7 +1081,7 @@ In a second terminal, set up a few shell variables. Everything below is plain `c
 
 ```bash
 export GBOT_TOKEN=tutorial-token-0123456789
-B=http://127.0.0.1:8080; A="Authorization: Bearer $GBOT_TOKEN"; J='content-type: application/json'
+B=http://127.0.0.1:8787; A="Authorization: Bearer $GBOT_TOKEN"; J='content-type: application/json'
 ```
 
 **Health, and the token.** `/v1/health` is the only route without a token:
@@ -1179,7 +1182,7 @@ can't set headers on a WebSocket, so it takes the token as `?token=`. Node 22 ha
 one-liner can watch it:
 
 ```bash
-node -e 'const ws = new WebSocket(`ws://127.0.0.1:8080/v1/events?token=${process.env.GBOT_TOKEN}`); ws.onmessage = (e) => console.log(e.data);'
+node -e 'const ws = new WebSocket(`ws://127.0.0.1:8787/v1/events?token=${process.env.GBOT_TOKEN}`); ws.onmessage = (e) => console.log(e.data);'
 ```
 
 Post a message from a third terminal (or Ctrl-Z, `bg`, then curl) and watch it go through:
@@ -1279,7 +1282,7 @@ batched messages too.
   makes up a random ID and a retry is a new message.
 - **One process per storage.** While `gbot serve` runs, don't open `.data/assistant.sqlite` with `gbot chat` or a
   lesson's program (lesson 4); read it with `sqlite3 -readonly`.
-- **Bind to localhost.** `127.0.0.1:8080` is the default. The token is the owner's, so anyone holding it is you.
+- **Bind to localhost.** `127.0.0.1` is the default address. The token is the owner's, so anyone holding it is you.
   Reaching the server from elsewhere is a later lesson (the Cloudflare Tunnel).
 
 ### Try it
