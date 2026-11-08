@@ -41,7 +41,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { networkInterfaces } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { createInterface } from "node:readline/promises";
+import { createInterface, type Interface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -370,18 +370,26 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 	feedback?.attach(host);
 	feedback?.watch({ approvals });
 	let lastAnswer: TurnRef | undefined;
-	approvals.subscribe((request) => console.log(`approval> ${requestText(request, "chat")}`));
+	// Lines that arrive while the owner types clear the prompt, print, and draw it again with what was typed so far.
+	let lines: Interface | undefined;
+	const say = (text: string) => {
+		if (lines === undefined || !process.stdin.isTTY) return console.log(text);
+		process.stdout.write("\r\x1b[2K");
+		console.log(text);
+		lines.prompt(true);
+	};
+	approvals.subscribe((request) => say(`approval> ${requestText(request, "chat")}`));
 	// Helpers' reports reach the agent as inputs of their own: show them indented, and the agent's answer to each.
 	helpers?.subscribe((event) => {
 		if (event.type === "started") {
-			console.log(`  helper ${event.name}> started (${event.profile})`);
+			say(`  helper ${event.name}> started (${event.profile})`);
 			return;
 		}
-		console.log(`  helper ${event.name}> ${event.text.replace(/^\[helper \S+ ([^\]]*)\] ?/, "($1) ")}`);
+		say(`  helper ${event.name}> ${event.text.replace(/^\[helper \S+ ([^\]]*)\] ?/, "($1) ")}`);
 		if (event.submissionId !== undefined) {
 			void host
 				.waitForSubmission(event.submissionId as never)
-				.then((answer) => console.log(`agent> ${show(answer)}`))
+				.then((answer) => say(`agent> ${show(answer)}`))
 				.catch(() => undefined);
 		}
 	});
@@ -389,7 +397,7 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 
 	try {
 		for (const request of await approvals.list()) {
-			if (request.status === "pending") console.log(`approval> ${requestText(request, "chat")}`);
+			if (request.status === "pending") say(`approval> ${requestText(request, "chat")}`);
 		}
 		// Inputs are answered one at a time while lines keep being read, so an approval can be typed while the agent
 		// waits for it.
@@ -399,13 +407,18 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 		};
 		later(async () => {
 			for (const input of await host.pending()) {
-				console.log(
+				say(
 					`agent (resumed${input.requestId ? ` ${input.requestId}` : ""})> ${show(await host.waitForSubmission(input.submissionId))}`,
 				);
 			}
 		});
-		const lines = createInterface({ input: process.stdin, terminal: process.stdin.isTTY });
-		if (process.stdin.isTTY) lines.setPrompt("you> ");
+		// Without output, a terminal shows neither the prompt nor what is typed.
+		lines = createInterface({ input: process.stdin, output: process.stdout, terminal: process.stdin.isTTY });
+		lines.setPrompt(process.stdin.isTTY ? "you> " : "");
+		// Answers still due after Ctrl-D print without a prompt.
+		lines.on("close", () => {
+			lines = undefined;
+		});
 		lines.prompt();
 		for await (const line of lines) {
 			const text = line.trim();
@@ -413,23 +426,21 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 			const decided =
 				answer === undefined ? undefined : await approvals.decide(answer.code, answer.decision, "chat");
 			if (decided !== undefined && (decided.ok || decided.request !== undefined)) {
-				console.log(
-					`approval> ${decided.ok ? `${decided.request.status} ${decided.request.code}` : decided.reason}`,
-				);
+				say(`approval> ${decided.ok ? `${decided.request.status} ${decided.request.code}` : decided.reason}`);
 			} else if (compaction !== undefined && (text === "/compact" || text.startsWith("/compact "))) {
 				const instructions = text.slice("/compact".length).trim();
 				await compaction.compact(instructions === "" ? undefined : instructions);
-				console.log("compaction> started; the summary takes effect at the next turn");
+				say("compaction> started; the summary takes effect at the next turn");
 			} else if (feedback !== undefined && /^\/(good|bad)(\s|$)/.test(text)) {
 				const [word, ...note] = text.split(/\s+/);
-				if (lastAnswer === undefined) console.log("feedback> no answer to rate yet");
+				if (lastAnswer === undefined) say("feedback> no answer to rate yet");
 				else {
 					await feedback.record(lastAnswer, {
 						score: thumbs(word as string) as number,
 						source: "chat",
 						note: note.join(" "),
 					});
-					console.log(`feedback> ${word === "/good" ? "thumbs up" : "thumbs down"} on the last answer`);
+					say(`feedback> ${word === "/good" ? "thumbs up" : "thumbs down"} on the last answer`);
 				}
 			} else if (text !== "") {
 				const previous = lastAnswer;
@@ -439,11 +450,10 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 					if (result.status === "done" && result.answerId !== undefined) {
 						lastAnswer = { entry: Number(result.answerId) };
 					}
-					console.log(`agent> ${show(result)}`);
-					lines.prompt();
+					say(`agent> ${show(result)}`);
 				});
 			}
-			lines.prompt();
+			lines?.prompt();
 		}
 		await queue;
 	} finally {

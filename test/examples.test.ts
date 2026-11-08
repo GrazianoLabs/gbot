@@ -1,9 +1,10 @@
 import { execFile, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
+import { promisify, stripVTControlCharacters } from "node:util";
 import { describe, expect, it } from "vitest";
 
 const run = promisify(execFile);
@@ -128,6 +129,50 @@ describe("examples", () => {
 			await rm(data, { recursive: true, force: true });
 		}
 	});
+
+	// `script` gives chat a terminal, as when you type in one: the prompt and what you type must show.
+	it.runIf(process.platform === "linux" && existsSync("/usr/bin/script"))(
+		"cli-chat shows the prompt and echoes what is typed in a terminal",
+		async () => {
+			const data = await mkdtemp(join(tmpdir(), "gbot-cli-"));
+			try {
+				const command = `'${process.execPath}' '${cliPath}' chat src/agent.ts --faux --data '${data}'`;
+				const proc = spawn("script", ["-qfec", command, "/dev/null"], {
+					cwd: join(root, "cli-chat"),
+					env: offlineEnv(),
+					stdio: ["pipe", "pipe", "inherit"],
+				});
+				let out = "";
+				const seen = (text: string) =>
+					new Promise<void>((resolve) => {
+						const check = () => {
+							if (out.includes(text)) {
+								proc.stdout.off("data", check);
+								resolve();
+							}
+						};
+						proc.stdout.on("data", check);
+						check();
+					});
+				proc.stdout.on("data", (chunk: Buffer) => {
+					out += chunk.toString();
+				});
+				await seen("you> ");
+				proc.stdin.write("hello\r");
+				await seen("agent> echo: hello");
+				proc.stdin.end("\x04");
+				await new Promise((resolve) => proc.on("close", resolve));
+				// What the terminal shows: no escape codes, and a carriage return starts its line over.
+				const screen = stripVTControlCharacters(out)
+					.split("\n")
+					.map((line) => line.replace(/\r+$/, "").split("\r").at(-1))
+					.join("\n");
+				expect(screen).toContain("\nyou> hello\nagent> echo: hello\nyou> ");
+			} finally {
+				await rm(data, { recursive: true, force: true });
+			}
+		},
+	);
 
 	it("crash-recovery finishes a run after the server is killed mid-tool-call", async () => {
 		const out = await example("crash-recovery");
