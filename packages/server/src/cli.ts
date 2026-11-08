@@ -378,6 +378,8 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 		console.log(text);
 		lines.prompt(true);
 	};
+	// What the agent sends unasked, such as a reminder a routine fired.
+	outbox.subscribe((text) => say(`agent (message)> ${text}`));
 	approvals.subscribe((request) => say(`approval> ${requestText(request, "chat")}`));
 	// Helpers' reports reach the agent as inputs of their own: show them indented, and the agent's answer to each.
 	helpers?.subscribe((event) => {

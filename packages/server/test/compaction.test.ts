@@ -137,7 +137,7 @@ describe("compaction", () => {
 		const faux = fauxProvider({
 			provider: "faux",
 			models: [
-				{ id: "faux-1", contextWindow: 4000 },
+				{ id: "faux-1", contextWindow: 4500 },
 				{ id: "faux-summary", contextWindow: 100_000 },
 			],
 		});
@@ -163,7 +163,8 @@ describe("compaction", () => {
 					storage: dir,
 					http: { listen: "127.0.0.1:0", token: API_TOKEN },
 					router: { batchMs: 0 },
-					// The thresholds below are tuned to this prompt; the helper tool's description would move them.
+					// The thresholds below are tuned to this prompt, with some room for the built-in tools to grow; the
+					// helper tool's description would move them.
 					helpers: false,
 					compaction: {
 						at: 0.5,

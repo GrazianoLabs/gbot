@@ -234,7 +234,8 @@ export default defineAgent({
 
 The CLI stores the agent in `<data>/<name>.sqlite` and gives it a local computer in `<data>/computer`. On start it first
 finishes and prints any input a previous run accepted but never answered, marked `agent (resumed)`. Each line you type
-is one input with its own request ID; Ctrl-D quits. Input can be piped: `printf 'hi\n' | pnpm gbot chat agent.ts`.
+is one input with its own request ID; Ctrl-D quits. What the agent sends with `send_to_user`, such as a reminder
+a routine fired while chat runs, prints as `agent (message)>`. Input can be piped: `printf 'hi\n' | pnpm gbot chat agent.ts`.
 
 Example: [cli-chat](../examples/cli-chat/src/agent.ts).
 
@@ -571,8 +572,9 @@ Routines come from two places:
 - **The config.** `routines` in `gbot.config.ts` is the list the server keeps in step at each start: it creates new
   ones, replaces changed ones and deletes the ones you removed.
 - **The agent.** Every agent gets the tool `schedule` with `action` `create`, `list` or `delete`, so "remind me at 10:30"
-  or "brief me every weekday at 8" just work. The agent's routines are its own: a config change never touches them, and
-  the agent cannot delete the config's.
+  or "brief me every weekday at 8" just work. The model has no clock, so a one-time routine takes `in` (`2m`, `90m`,
+  `3d`, counted on the server's clock) as well as `at`, and `list` starts with the current time. The agent's routines
+  are its own: a config change never touches them, and the agent cannot delete the config's.
 
 ```typescript
 export default defineConfig({

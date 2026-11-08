@@ -209,6 +209,45 @@ describe("routines", () => {
 		expect(await gbot!.routines.list()).toEqual([]);
 	});
 
+	it("schedule's in counts from the server's clock, and list tells the time", async () => {
+		const clock = fakeClock("2026-01-01T07:00:00Z");
+		const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+		faux.setResponses([
+			// The model knows no time: it gives only how long from now.
+			fauxAssistantMessage(
+				fauxToolCall("schedule", {
+					action: "create",
+					name: "logs",
+					in: "2m",
+					timezone: "UTC",
+					prompt: "Check the logs.",
+				}),
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage(fauxToolCall("schedule", { action: "list", timezone: "UTC" }), {
+				stopReason: "toolUse",
+			}),
+			(context) => {
+				const result = context.messages.findLast((message) => message.role === "toolResult");
+				return fauxAssistantMessage(
+					result?.content.map((block) => (block.type === "text" ? block.text : "")).join("") ?? "",
+				);
+			},
+			fauxAssistantMessage("Checked."),
+		]);
+		const models = createModels();
+		models.setProvider(faux.provider);
+		await start(clock, [], models);
+		const id = gbot!.router.accept({ channel: "test", text: "In 2 minutes remind me to check the logs." });
+		const answer = (await gbot!.router.wait(id)) as { text: string };
+		expect(answer.text).toContain("It is 2026-01-01 07:00 UTC.");
+		expect(answer.text).toContain("- logs: once, next 2026-01-01 07:02 UTC");
+
+		clock.advance(2 * 60_000);
+		const runs = await until(routineInputs, (items) => items.length === 1, "the reminder");
+		expect(runs[0]?.text).toContain("Check the logs.");
+	});
+
 	it("checks specs and picks catch-up runs", () => {
 		expect(() => routineInput({ name: "Bad Name", cron: "* * * * *", prompt: "x" }, "agent")).toThrow(/routine name/);
 		expect(() => routineInput({ name: "both", cron: "* * * * *", at: 1, prompt: "x" }, "agent")).toThrow(

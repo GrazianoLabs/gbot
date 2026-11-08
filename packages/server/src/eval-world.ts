@@ -10,8 +10,10 @@ import type { AgentDefinition } from "@gbot/sdk";
 import type { AgentHost } from "./agent-host.ts";
 import type { ApprovalDecision, ApprovalRequest } from "./approvals.ts";
 import { type AgentConfig, resolveConfig } from "./config.ts";
-import type { RoutineInfo } from "./routines.ts";
+import { duration, type RoutineInfo } from "./routines.ts";
 import { type Gbot, openSqlite, startGbot } from "./serve.ts";
+
+export { duration };
 
 /** How an eval answers the agent's approval requests: always, never, or per request (`undefined` leaves it pending). */
 export type ApprovalPolicy =
@@ -99,18 +101,6 @@ export interface OpenWorld {
 export interface Turn {
 	readonly user: string;
 	readonly agent: string;
-}
-
-/** Parse `90m`, `2h`, `3d`, `45s`, `500ms` or a number of ms. */
-export function duration(value: string | number): number {
-	if (typeof value === "number") {
-		if (!(value >= 0)) throw new TypeError(`not a duration: ${value}`);
-		return value;
-	}
-	const match = /^(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)$/.exec(value.trim());
-	if (match === null) throw new TypeError(`not a duration: ${JSON.stringify(value)} (use 90m, 2h, 3d...)`);
-	const unit = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 }[match[2] as "ms" | "s" | "m" | "h" | "d"];
-	return Number(match[1]) * unit;
 }
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
