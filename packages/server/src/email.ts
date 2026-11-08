@@ -257,6 +257,8 @@ export class EmailChannel {
 		if (text.trim() === "") return { dropped: "the email is empty" };
 		const user = this.members.get(sender);
 		const id = this.options.router.accept({
+			// The sender gives the ID, and a new gbot may read the same message differently: a repeat.
+			onConflict: "repeat",
 			channel: "email",
 			id: messageId ?? undefined,
 			text,
@@ -291,6 +293,8 @@ export class EmailChannel {
 			"</untrusted-email>",
 		].join("\n");
 		const id = this.options.router.accept({
+			// The sender gives the ID, and a new gbot may read the same message differently: a repeat.
+			onConflict: "repeat",
 			channel: "email",
 			id: messageId ?? undefined,
 			text,

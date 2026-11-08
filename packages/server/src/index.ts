@@ -294,6 +294,8 @@ export {
 } from "./rollouts.ts";
 export {
 	type InboundMessage,
+	MessageConflict,
+	MessageLogDoc,
 	type MessageRouter,
 	type MessageStatus,
 	type ObservedMessage,

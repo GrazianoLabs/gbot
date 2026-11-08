@@ -467,6 +467,8 @@ async function openAgent(
 	let email: EmailChannel | undefined;
 	let telegram: TelegramChannel | undefined;
 	try {
+		// Before any channel takes a message: what the last process took in is known again, and what it held is sent.
+		await router.restore();
 		if (entry.email !== undefined) {
 			email = new EmailChannel({
 				...entry.email,

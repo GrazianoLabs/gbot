@@ -225,6 +225,8 @@ export class TelegramChannel {
 			message.chat.title === undefined ? "a Telegram group" : `the Telegram group "${message.chat.title}"`;
 		return {
 			id: this.options.router.accept({
+				// The sender gives the ID, and a new gbot may read the same message differently: a repeat.
+				onConflict: "repeat",
 				channel: "telegram",
 				id: String(update.update_id),
 				text: `${user ?? "The owner"} wrote in ${where}:\n\n${text}`,
@@ -280,6 +282,8 @@ export class TelegramChannel {
 		const text = (message.text ?? message.caption ?? "").trim();
 		if (text === "") return { dropped: "the message has no text" };
 		const id = this.options.router.accept({
+			// The sender gives the ID, and a new gbot may read the same message differently: a repeat.
+			onConflict: "repeat",
 			channel: "telegram",
 			id: String(update.update_id),
 			text,

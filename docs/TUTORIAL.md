@@ -1121,9 +1121,17 @@ curl -s -w ' %{http_code}\n' $B/v1/messages -H "$A" -H "$J" -d '{"id":"q-1","tex
 
 The router knows `http:q-1`, so it hands back the stored answer and the agent is not asked twice.
 
-The ID is the message, whatever the text: send `{"id":"q-1","text":"What is in my todo?"}` and you get the answer about
-durable workflows again, because the server can't tell a retry from a recycled ID. A new question needs a new ID.
-(`-w '\n'` only adds the newline the JSON lacks.)
+The ID is the message. Reuse it for a new question and the server refuses it, since that's a client bug, not a retry:
+
+```bash
+curl -s -w ' %{http_code}\n' $B/v1/messages -H "$A" -H "$J" -d '{"id":"q-1","text":"What is in my todo?","wait":true}'
+```
+
+```text
+{"id":"http:q-1","error":"message http:q-1 was sent before with different text; a new message needs a new ID"} 409
+```
+
+A new question needs a new ID. (`-w '\n'` only adds the newline the JSON lacks.)
 
 **Don't wait.** Without `wait`, the server answers `202` at once. Poll the message, or wait on it later:
 
@@ -1139,8 +1147,9 @@ curl -s "$B/v1/messages/http:q-2?wait=true" -H "$A"; echo
 {"id":"http:q-2","status":"done","text":"echo: And a durable task?"}
 ```
 
-`waiting` means the router is holding the message to see whether more arrive; `submitted` means it is stored and the
-agent is on it.
+`waiting` means the router is holding the message to see whether more arrive; `submitted` means its batch went to the
+agent. Either way the `202` came only once the message was written to storage, so from then on a crash doesn't lose
+it (see Restart it).
 
 **Three quick messages, one input.** People send "Name a planet." and then two afterthoughts. Messages that arrive
 within `batchMs` (800 ms) of each other become one input, up to `maxBatch` (4):
@@ -1237,53 +1246,80 @@ sqlite3 -readonly .data/assistant.sqlite "select record from submissions order b
 {"id":18,"requestId":"batch:http:b-1,http:b-2,http:b-3"}
 ```
 
-A batch is stored under the IDs of all its messages.
+A batch is stored under the IDs of all its messages. Each message also goes into the router's message log, the
+`gbot.messages` document, the moment it arrives. Its revisions show a message's life:
+
+```bash
+sqlite3 -readonly .data/assistant.sqlite "select r.seq, r.content from document_revisions r join documents d on d.id = r.document_id where d.kind = '\"gbot.messages\"' order by r.seq" | tail -3
+```
+
+```text
+12|[["s",["conversations","1","http:b-3"],{"hash":"a0cd6c742e1b56b0","priority":"owner","text":"One word each."}]]
+13|[["s",["conversations","1","http:b-1","request"],"batch:http:b-1,http:b-2,http:b-3"],...]
+16|[["d",["conversations","1","http:b-1","text"]],["d",["conversations","1","http:b-2","text"]],...]
+```
+
+Logged with its text and a hash of it (12); given its batch's request ID before the batch is submitted (13); and its
+text dropped once pi-durable has the input (16). The hash stays, to tell a retry from a reused ID.
 
 ### Restart it
 
-Stop the server with Ctrl-C and start it again. The router's memory of message IDs is gone, but storage remembers.
+Stop the server with Ctrl-C and start it again. On start the router reads its message log back, so it knows the
+last 1000 messages again.
 
-**A retry after a restart is still dropped.** Send `q-1` again, with `wait`:
+**A retry after a restart is still dropped**, and a reused ID still refused:
 
 ```bash
 curl -s -w '\n' $B/v1/messages -H "$A" -H "$J" -d '{"id":"q-1","text":"What is a durable workflow?","wait":true}'
+curl -s -w ' %{http_code}\n' $B/v1/messages -H "$A" -H "$J" -d '{"id":"q-1","text":"What is in my todo?"}'
 curl -s $B/v1/transcript -H "$A" | jq '.items | length'
 ```
 
-The old answer comes back, and the transcript still has 6 items. The router submitted `http:q-1`, pi-durable found
-that request ID among the submissions, and returned the stored result instead of asking again (lesson 1's idempotent
-inputs).
+The old answer comes back, then the `409`, and the transcript has as many items as before the restart.
 
-**`202 waiting` is not stored yet.** A message the router is still batching lives only in memory. Kill the server with
-`kill -9` inside those 800 ms and the message is gone:
-
-```bash
-curl -s -w '\n' $B/v1/messages -H "$A" -H "$J" -d '{"id":"lost-1","text":"Do not lose me."}' && pkill -9 -f "cli.ts serve"
-```
-
-After a restart, `curl -s $B/v1/messages/http:lost-1 -H "$A"` answers `404 {"error":"no message http:lost-1"}`, and it
-is not in the transcript. The client's retry, with the same ID, is what makes it safe. Retry until you see `submitted`
-or `done`; posting with `wait: true` does that in one request. Ctrl-C or SIGTERM never loses a held message: the
-server submits it on the way out.
-
-**A batched message retried alone is asked again.** After a restart, retry `b-2` on its own:
+**So is a message retried alone from a batch.** `b-2` went out in the batch `batch:http:b-1,http:b-2,http:b-3`, but the
+log knows which batch:
 
 ```bash
 curl -s -w '\n' $B/v1/messages -H "$A" -H "$J" -d '{"id":"b-2","text":"And a moon of it.","wait":true}'
 ```
 
 ```text
-{"id":"http:b-2","status":"done","text":"echo: And a moon of it."}
+{"id":"http:b-2","status":"done","text":"echo: Name a planet.\n\nAnd a moon of it.\n\nOne word each."}
 ```
 
-That's a new answer: the batch was stored as `batch:http:b-1,http:b-2,http:b-3`, so storage has no submission under
-`http:b-2`. Only a message submitted on its own is dropped after a restart. Before one, the router's memory covers
-batched messages too.
+**`202` is never lost, even with `kill -9`.** Kill the server inside the 800 ms in which the router holds a message:
+
+```bash
+curl -s -w ' %{http_code}\n' $B/v1/messages -H "$A" -H "$J" -d '{"id":"lost-1","text":"Do not lose me."}' && pkill -9 -f "cli.ts serve"
+```
+
+```text
+{"id":"http:lost-1","status":"waiting"} 202
+```
+
+The process died before the batch was submitted, but the message was in the log before the `202`. Start the server
+again: it submits what the log says was held, and the message is answered without anyone retrying:
+
+```bash
+curl -s -w '\n' "$B/v1/messages/http:lost-1?wait=true" -H "$A"
+```
+
+```text
+{"id":"http:lost-1","status":"done","text":"echo: Do not lose me."}
+```
+
+The last revisions of the message log show it: logged by the killed process, then given its request ID and stored by
+the new one. Had the kill come between those two, after the request ID was logged but before pi-durable stored the
+input, the new process would submit it again under that same request ID, and pi-durable would drop it if it had
+arrived. Each step is written down before the next is taken, so a restart can pick up at any of them: lesson 3's idea,
+applied to the router.
 
 ### Rules
 
-- **A message is `<channel>:<id>`.** Give each message an ID and send the same ID on a retry. Without one, the server
-  makes up a random ID and a retry is a new message.
+- **A message is `<channel>:<id>`.** Give each message an ID, and send the same ID, with the same text, on a retry.
+  Without one, the server makes up a random ID and a retry is a new message. Retry until you get a `202` or an
+  answer: from then on the message survives a crash.
 - **One process per storage.** While `gbot serve` runs, don't open `.data/assistant.sqlite` with `gbot chat` or a
   lesson's program (lesson 4); read it with `sqlite3 -readonly`.
 - **Bind to localhost.** `127.0.0.1` is the default address. The token is the owner's, so anyone holding it is you.

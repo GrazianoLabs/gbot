@@ -487,8 +487,15 @@ first agent's); load the config with `loadConfig(path)` or build one with `resol
 Every message from a channel goes through the router before it reaches the agent:
 
 - **Repeats are dropped.** A message is `<channel>:<id>`; one that arrives again with the same ID, such as a client's
-  retry, gets the same record and is not submitted twice. A single message is submitted with its ID as pi-durable's
-  `requestId`, so a retry after a restart is dropped too. The router keeps the last 1000 messages' status in memory.
+  retry, gets the same record and is not submitted twice, before or after a restart, in a batch or alone. The ID is
+  the message: the same ID with different text is refused with `MessageConflict` (`409` over HTTP), since that is a
+  client reusing an ID, not a retry. Email and Telegram take it as a repeat (`onConflict: "repeat"`), because their
+  IDs come from the sender.
+- **Nothing taken in is lost.** Each message goes into the message log (the `gbot.messages` document) as it arrives,
+  before it is announced (`accepted`) or acknowledged (`202`). On start the router reads the log back: messages a
+  killed process still held are submitted, and the last 1000 messages' IDs and answers are known again. A batch is
+  logged under its request ID before it is submitted, so one cut off in between is submitted again under the same ID,
+  and pi-durable drops it if it arrived.
 - **Quick messages are batched.** Messages that arrive within `batchMs` of each other become one input, their texts
   joined by blank lines, up to `maxBatch` messages or three times `batchMs` of waiting.
 - **The owner steers.** An owner message submitted while the agent is working joins the running turn
@@ -502,9 +509,10 @@ The agent uses it for background work; its final answer to the owner's message a
 replay-safe: if the process dies mid-call, the agent is told the call was interrupted instead of the user getting the
 message twice.
 
-From a program: `router.accept({ channel, id?, text, priority? })` returns the message's ID at once,
-`router.status(id)` and `router.wait(id)` say where it stands, and `router.subscribe(listener)` receives the events
-below. Every message the API takes is the owner's, since the token is the owner's; email and Telegram take messages
+From a program: `router.accept({ channel, id?, text, priority?, onConflict? })` returns the message's ID at once (or
+throws `MessageConflict`), `router.status(id)` and `router.wait(id)` say where it stands, `router.logged(id)` waits
+until it is in the log, `router.stored(id)` until its input is submitted, and `router.subscribe(listener)` receives the
+events below. `startGbot` calls `router.restore()` before any channel opens; a `Router` you make yourself needs it too. Every message the API takes is the owner's, since the token is the owner's; email and Telegram take messages
 only from the owners listed in the config and drop the rest.
 
 ### The HTTP and WebSocket API
@@ -518,8 +526,8 @@ WebSocket at `/v1/agents/researcher/events`.
 | --- | --- |
 | `GET /v1/health` | `{ ok: true, agent, agents }` without a token (`agent` only when the server hosts one) |
 | `GET /v1/agents` | `{ agents: [names] }` |
-| `POST /v1/messages` | Body `{ text, id?, wait? }`. Answers `202 { id, status }` at once, or with `wait: true` (or `?wait=true`) `200 { id, status: "done", text }` once answered |
-| `GET /v1/messages/:id` | The message's status: `waiting` (batching), `submitted`, `done` with `text`, or `unanswered` with `reason`. `?wait=true` waits. `404` for a message this process has not seen |
+| `POST /v1/messages` | Body `{ text, id?, wait? }`. Answers `202 { id, status }` once the message is logged, so it survives a restart and a client may stop retrying, or with `wait: true` (or `?wait=true`) `200 { id, status: "done", text }` once answered. `409 { id, error }` for an ID already used for different text |
+| `GET /v1/messages/:id` | The message's status: `waiting` (batching), `submitted`, `done` with `text`, or `unanswered` with `reason`. `?wait=true` waits. `404` for a message the server does not know: it keeps the last 1000, across restarts |
 | `GET /v1/transcript` | `{ items: [{ entryId, role, text }] }`: the active transcript's inputs (`user`), answers (`assistant`) and `send_to_user` messages |
 | `GET /v1/sent` | `{ sent: [{ to, cc, subject, text, at, approval }] }`: emails the agent sent with `send_email`, newest first, when `email.send` is set |
 | `GET /v1/memory` | `{ profile, logs, scratchpad, notes: [{ id, title, updatedAt }], skills: [{ name, description, source }] }`; see [Memory](#memory) |
@@ -546,11 +554,12 @@ A WebSocket client sends `{ "type": "message", "text": "...", "id": "..." }` and
 | Event | When |
 | --- | --- |
 | `{ type: "ready", agent }` | On connect |
-| `{ type: "accepted", id }` | An owner message was taken in |
+| `{ type: "accepted", id }` | An owner message was taken in and logged: a restart will not lose it |
 | `{ type: "answer", ids, status, text, answerId? }` | Owner messages were answered (`text` is the reason when `status` is `unanswered`). A steer and the input it joined share one answer, so two events can carry the same `answerId`; show it once |
 | `{ type: "message", text }` | The agent called `send_to_user` |
 | `user` on the three above | With `users`: the user the event is for. A user's own WebSocket gets only theirs, and only an owner's gets `approval` |
 | `{ type: "approval", request }` | A gated tool call asks the owner; answer it with `POST /v1/approvals/:code` |
+| `{ type: "error", error }` | A message the server could not take: not JSON, no text, or an ID already used for different text |
 
 ```bash
 curl -s localhost:8080/v1/messages -H "Authorization: Bearer $GBOT_TOKEN" \
