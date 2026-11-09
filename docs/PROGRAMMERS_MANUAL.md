@@ -375,10 +375,12 @@ own: `setup.sh network` makes four (`GBOT_FC_TAPS` changes how many), and each c
 boot and keeps it, and so its guest address, until its `stateDir` is deleted. See
 [Tap devices](#tap-devices).
 
-`gbot chat --config <file> --agent <name>` talks to one of the agents (default: the first).
+`gbot chat --config <file> --agent <name>` talks to one of the agents (default: the first). Stop the server first: one
+process owns a storage, and `gbot chat` does not check whether the server has it open.
 
 Example: [multi-agent](../examples/multi-agent/src/main.ts) serves two agents, talks to each over HTTP, and emails the
-researcher through the shared Inbound Parse URL.
+researcher through the shared Inbound Parse URL. Its [`gbot.config.ts`](../examples/multi-agent/gbot.config.ts) runs
+the same agents with `gbot serve` (`--faux` offline), adding email only when `SENDGRID_API_KEY` is set.
 
 ### Users and roles
 

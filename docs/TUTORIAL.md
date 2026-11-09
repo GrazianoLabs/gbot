@@ -1775,3 +1775,359 @@ sqlite3 -readonly .data/assistant.sqlite "select record from entries order by id
   min late"; the program stops at that third message, but the `gbot.routine` entries in storage show Wednesday's ran
   too. With `"skip"`, neither runs, and the program waits a minute for a message that never comes.
 - Run the example with `ANTHROPIC_API_KEY` set: Claude writes the briefings, on the same fake clock.
+
+## Lesson 8: `multi-agent`, several agents on one server
+
+So far a server has hosted one agent. One server can host several: here a personal assistant and a researcher. Each
+is a whole agent, with its own instructions, model, conversation, storage, routines and channels; they share the
+process, the port, the token and, with email, one SendGrid domain. Two agents on one server cost one process, one
+tunnel and one Inbound Parse URL instead of two of each, and neither sees the other's conversation.
+
+The lesson has two parts: the two agents on your server with `gbot serve`, over HTTP, and then the example, which adds
+email routed to each agent by its address, offline.
+
+### The files
+
+| File | What it is | Who runs it |
+| --- | --- | --- |
+| [`src/agents.ts`](../examples/multi-agent/src/agents.ts) | The two agents, as `defineAgent()` | Imported by the other two |
+| [`gbot.config.ts`](../examples/multi-agent/gbot.config.ts) | The server: both agents, their models and channels | `gbot serve` (Part 1) |
+| [`src/main.ts`](../examples/multi-agent/src/main.ts) | The example: the same agents with email, a fake SendGrid and the owner, in one program | `node src/main.ts` (Part 2) |
+
+### The code: `src/agents.ts`
+
+```ts
+export const assistant = defineAgent({
+	name: "assistant",
+	model: { provider: "anthropic", modelId: "claude-haiku-5-5" },
+	instructions:
+		'You are a personal assistant. A message that starts with "Subject:" is an email: answer with the body of a ' +
+		"reply, plain text, signed by nothing. Any other message is a chat message: answer briefly.",
+});
+
+export const researcher = defineAgent({
+	name: "researcher",
+	model: { provider: "anthropic", modelId: "claude-sonnet-5-5" },
+	instructions:
+		"You are a research assistant. Answer questions carefully, say how sure you are, and keep answers short enough " +
+		"to read on a phone.",
+});
+```
+
+Two agents, as in lesson 1, in one module with named exports. The `name` matters more now: it names the agent's
+storage file, its routes and its WebSocket. The model in `defineAgent` is a default; the config can choose another.
+
+### The code: `gbot.config.ts`
+
+```ts
+const owners = (process.env.GBOT_EMAIL_OWNERS ?? "you@example.com").split(",");
+// Email only with a SendGrid key: without one, the agents still answer over HTTP.
+const email = (from: string) => (process.env.SENDGRID_API_KEY ? { email: { from, owners } } : {});
+
+export default defineConfig({
+	storage: ".data",
+	http: { listen: process.env.GBOT_LISTEN ?? "127.0.0.1:8080", token: process.env.GBOT_TOKEN },
+	agents: [
+		{
+			agent: assistant,
+			model: { provider: "anthropic", modelId: process.env.GBOT_MODEL ?? "claude-haiku-5-5" },
+			...email(process.env.GBOT_EMAIL_FROM ?? "bot@agent.example.com"),
+			...(process.env.TELEGRAM_BOT_TOKEN ? { telegram: { /* owners, webhookUrl */ } } : {}),
+		},
+		{
+			agent: researcher,
+			model: { provider: "anthropic", modelId: process.env.GBOT_RESEARCH_MODEL ?? "claude-haiku-5-5" },
+			...email(process.env.GBOT_RESEARCH_FROM ?? "research@agent.example.com"),
+			routines: [{ name: "digest", cron: "0 9 * * 1", prompt: "Send me, with send_to_user, three things worth reading this week in your field." }],
+		},
+	],
+});
+```
+
+Compare lesson 6's config. Instead of `agent` at the top, there is a list, `agents`, and each entry takes the fields a
+one-agent config has at its top level: `agent`, `model`, `router`, `routines`, `email`, `telegram` and the rest.
+`storage` and `http` stay at the top: they belong to the server, not to an agent.
+
+- **`model`** per agent overrides the agent's own: both run Haiku here unless `GBOT_MODEL` or `GBOT_RESEARCH_MODEL`
+  name another, although `researcher` asks for Sonnet in `agents.ts`.
+- **`email`** is added only when `SENDGRID_API_KEY` is set, by spreading `{ email: ... }` or `{}` into the entry. An
+  email channel without a key stops the server at start (`gbot: email: set SENDGRID_API_KEY ...`), and the config is
+  TypeScript, so it can decide. Telegram works the same way, and only the assistant has a bot.
+- **`routines`**: the researcher has a weekly digest, Mondays at 9; the assistant has none.
+
+### Part 1: two agents on your server
+
+Lesson 6's server can keep running on 8787; this one listens on 8788. In the `examples/multi-agent` directory:
+
+```bash
+export GBOT_TOKEN=tutorial-token-0123456789
+export GBOT_LISTEN=127.0.0.1:8788
+gbot serve --faux
+```
+
+```text
+gbot: assistant, researcher serving on http://127.0.0.1:8788, storage /home/marco/Development/gbot/examples/multi-agent/.data
+gbot: Ctrl-C to stop.
+```
+
+`gbot serve` doesn't care how many agents the config has: it starts them all, each with its router, its routines and
+its channels, behind one HTTP server. In a second terminal:
+
+```bash
+export GBOT_TOKEN=tutorial-token-0123456789
+B=http://127.0.0.1:8788; A="Authorization: Bearer $GBOT_TOKEN"; J='content-type: application/json'
+curl -s $B/v1/health
+curl -s $B/v1/agents -H "$A"
+```
+
+```text
+{"ok":true,"agents":["assistant","researcher"]}
+{"agents":["assistant","researcher"]}
+```
+
+**Talk to each.** Lesson 6's routes are still there, under `/v1/agents/<name>/`:
+
+```bash
+curl -s -w ' %{http_code}\n' $B/v1/agents/assistant/messages -H "$A" -H "$J" -d '{"id":"q-1","text":"What is on today?","wait":true}'
+curl -s -w ' %{http_code}\n' $B/v1/agents/researcher/messages -H "$A" -H "$J" -d '{"id":"q-1","text":"How old is the universe?","wait":true}'
+```
+
+```text
+{"id":"http:q-1","status":"done","text":"echo: What is on today?"} 200
+{"id":"http:q-1","status":"done","text":"echo: How old is the universe?"} 200
+```
+
+The same `id`, `q-1`, with two texts, and no 409: each agent has its own router and its own message log (lesson 6),
+so an ID only has to be unique for one agent.
+
+**Without the name**, the server can't know which agent you mean, and says what to use:
+
+```bash
+curl -s -w ' %{http_code}\n' $B/v1/messages -H "$A" -H "$J" -d '{"id":"q-2","text":"Hello?"}'
+curl -s -w ' %{http_code}\n' $B/v1/agents/writer/messages -H "$A" -H "$J" -d '{"id":"q-2","text":"Hello?"}'
+```
+
+```text
+{"error":"this server hosts assistant, researcher: use /v1/agents/<name>/messages"} 404
+{"error":"no agent writer"} 404
+```
+
+With one agent, the routes answer at both `/v1/...` and `/v1/agents/<name>/...`, which is why lesson 6 could leave the
+name out. A client written for one agent keeps working until you add a second; then it gets this 404.
+
+**Each has its own conversation and routines**:
+
+```bash
+for a in assistant researcher; do curl -s $B/v1/agents/$a/transcript -H "$A" | jq -c '.items[] | [.role, .text]'; done
+for a in assistant researcher; do curl -s $B/v1/agents/$a/routines -H "$A" | jq -c '[.routines[] | {name, cron, source, next}]'; done
+```
+
+```text
+["user","What is on today?"]
+["assistant","echo: What is on today?"]
+["user","How old is the universe?"]
+["assistant","echo: How old is the universe?"]
+[]
+[{"name":"digest","cron":"0 9 * * 1","source":"config","next":"2026-11-16T17:00:00.000Z"}]
+```
+
+The assistant never heard about the universe, and only the researcher has the digest (9 o'clock in the server's time
+zone, 17:00 UTC; lesson 7).
+
+**And its own WebSocket**, at `/v1/agents/<name>/events`. Lesson 6's one-liner, for the researcher:
+
+```bash
+node -e 'const ws = new WebSocket(`ws://127.0.0.1:8788/v1/agents/researcher/events?token=${process.env.GBOT_TOKEN}`); ws.onmessage = (e) => console.log(e.data);'
+```
+
+Then post one message to each agent from another terminal:
+
+```bash
+curl -s $B/v1/agents/assistant/messages -H "$A" -H "$J" -d '{"id":"q-3","text":"For the assistant.","wait":true}'
+curl -s $B/v1/agents/researcher/messages -H "$A" -H "$J" -d '{"id":"q-3","text":"For the researcher.","wait":true}'
+```
+
+```text
+{"type":"ready","agent":"researcher"}
+{"type":"accepted","id":"http:q-3"}
+{"type":"answer","ids":["http:q-3"],"status":"done","text":"echo: For the researcher.","answerId":18}
+```
+
+The socket hears only its agent. So does `send_to_user`: an agent's messages go to its own WebSocket clients and
+channels, never another agent's.
+
+**Look at the storage.** One SQLite file per agent, named after it, and a local computer each:
+
+```bash
+ls .data .data/computer
+for a in assistant researcher; do echo "-- $a"; sqlite3 -readonly .data/$a.sqlite "select record from submissions order by id" | jq -r '.requestId'; done
+```
+
+```text
+.data:
+assistant.sqlite  assistant.sqlite-shm  assistant.sqlite-wal  computer  researcher.sqlite  researcher.sqlite-shm  researcher.sqlite-wal
+
+.data/computer:
+assistant  researcher
+-- assistant
+http:q-1
+http:q-3
+-- researcher
+http:q-1
+http:q-3
+```
+
+Each file is a whole pi-durable storage, as in lessons 1 to 7: everything you learned to read there works on either
+file. Nothing in one refers to the other, so you can back up, move or delete one agent without touching the other.
+
+**Chat with one of them.** Stop the server (Ctrl-C) first, then:
+
+```bash
+gbot chat --faux --agent researcher
+```
+
+```text
+gbot: researcher ready, storage /home/marco/Development/gbot/examples/multi-agent/.data/researcher.sqlite. Type a message; Ctrl-D to quit.
+```
+
+`--agent` picks one from the config (default: the first). Stop the server first because one process owns a storage:
+`gbot chat` opens the same SQLite file the server has open, and does not check that nobody else has it. Two writers
+on one storage is the one thing pi-durable does not survive.
+
+### Part 2: the example, with email
+
+Part 1 left out email, which needs a SendGrid account and a public URL. The example runs it offline: it plays
+SendGrid and the owner in one program, with echo models. In the `examples/multi-agent` directory:
+
+```bash
+node src/main.ts
+```
+
+```text
+agents: ["assistant","researcher"]
+http assistant: "echo: Hello assistant"
+http researcher: "echo: Hello researcher"
+http unscoped 404: this server hosts assistant, researcher: use /v1/agents/<name>/messages
+webhook 200: email to the researcher
+email: dropped: no agent has the address nobody@agent.example.com
+webhook 200: email to no agent
+sendgrid: from research@agent.example.com, "Re: A question": "echo: Subject: A question\n\nWhat do you do?"
+replies sent: 1
+storage: /home/marco/Development/gbot/examples/multi-agent/.data
+```
+
+The first four lines are Part 1 again. Then two emails come in through the one Inbound Parse URL: one to the
+researcher's address, which the researcher answers by email from that address, and one to an address no agent has,
+which is dropped. Both webhooks get 200 (SendGrid would retry anything else, and retrying a dropped email changes
+nothing).
+
+### The code
+
+The program is in four parts.
+
+**1. A fake SendGrid.** An HTTP server that prints each mail it is asked to send and answers 202, as SendGrid's Mail
+Send API does:
+
+```ts
+const sendgrid = createServer((request, response) => {
+	// ... read the JSON body
+	console.log(`sendgrid: from ${mail.from.email}, "${mail.subject}": ${JSON.stringify(mail.content[0]?.value)}`);
+	sent++;
+	response.writeHead(202).end();
+});
+```
+
+**2. The server**, with the config as an object, as in lesson 7:
+
+```ts
+const mailbox = (from: string) => ({ from, owners: [owner], apiKey: "SG.fake", inboundSecret: secret });
+const gbot = await startGbot(
+	resolveConfig({
+		storage,
+		http: { listen: "127.0.0.1:0", token },
+		agents: [
+			{ agent: assistant, model, router: { batchMs: 0 }, email: mailbox("bot@agent.example.com") },
+			{ agent: researcher, model, router: { batchMs: 0 }, email: mailbox("research@agent.example.com") },
+		],
+	}),
+	{ models: echo.models, sendgrid: { apiBase: `http://127.0.0.1:${port}` }, onLog: (line) => console.log(line) },
+);
+```
+
+The same two agents as `gbot.config.ts`, now each with an email channel. `apiKey` is fake and `sendgrid.apiBase` sends
+the mail to the fake SendGrid instead of the real one. `inboundSecret` is the secret in the Inbound Parse URL,
+`/v1/email/inbound/<secret>`; there is one URL for the whole server, so the agents must have the same secret, or the
+server refuses to start. `listen` on port 0 takes any free port. `batchMs: 0` answers each message at once instead of
+waiting 800 ms for more (lesson 6's batching). `onLog` prints the server's log lines, such as the dropped email.
+
+**3. The owner over HTTP**: an `api()` helper that calls the routes of Part 1 with the token, as `curl` did.
+
+**4. The owner's email.** SendGrid's Inbound Parse posts each email it receives to the URL as a form. `inbound()`
+posts the same form:
+
+```ts
+const fields = {
+	from: `Owner <${owner}>`,
+	to,
+	subject: "A question",
+	text: "What do you do?",
+	headers: `Message-ID: <${id}@example.com>\n`,
+	envelope: JSON.stringify({ to: [to], from: owner }),
+	dkim: "{@example.com : pass}",
+};
+const response = await fetch(`${gbot.api.url}/v1/email/inbound/${secret}`, { method: "POST", body: form });
+```
+
+The server routes each email by its recipient: the envelope's `to` (the address SendGrid delivered it to), else the
+To and Cc headers. It goes to the agent whose `from` matches, as an owner message if the sender is in `owners` and
+DKIM passed; mail to no agent is dropped and logged. The `Message-ID` becomes the message's ID, `email:<e1@example.com>`,
+so a webhook SendGrid retries is a repeat, not a second message (lesson 6's retries).
+
+The program sends the researcher one email, waits for the fake SendGrid to have one reply to send, and closes.
+
+### Look at the storage
+
+```bash
+for a in assistant researcher; do echo "-- $a"; sqlite3 -readonly .data/$a.sqlite "select record from submissions order by id" | jq -r '.requestId'; done
+sqlite3 -readonly .data/researcher.sqlite "select record from entries order by id" | jq -c 'select(.kind == "gbot.input") | {id, text: .model[0].content}'
+```
+
+```text
+-- assistant
+http:80b43666-00d6-4e05-b2c7-6d9caadb6a90
+-- researcher
+http:54796400-6859-455a-bb5a-3f6ad9e58c71
+email:<e1@example.com>
+{"id":8,"text":"Hello researcher"}
+{"id":13,"text":"Subject: A question\n\nWhat do you do?"}
+```
+
+The HTTP messages have random IDs (the program gave none) and the email has its Message-ID. The researcher's
+conversation holds both inputs, the email with its subject on top, which is how the agent knows to answer as a reply.
+The assistant's storage has no trace of either email: the one to its address was never sent, and the one to nobody
+went to no one.
+
+### Rules
+
+- **An agent's name is its address.** It names the storage file, the routes, the WebSocket and the Telegram webhook
+  (`/v1/telegram/<name>/webhook`). Renaming an agent gives it a new, empty storage; the old file stays, unused.
+- **Agents share the server, not their state.** Port, token and the Inbound Parse URL are shared. Conversations,
+  routines, message IDs and storage are not, and `send_to_user` reaches only the agent's own clients and channels.
+- **Different names, addresses and bots.** Two agents with the same name, email address or Telegram bot are
+  refused at start: a message could not know where to go.
+- **One secret for the Inbound Parse URL.** All agents' email channels must share `inboundSecret` (`GBOT_EMAIL_SECRET`).
+- **With several agents, use the names in clients.** The unscoped routes answer 404 as soon as there is a second
+  agent. A client that will ever talk to more than one should use `/v1/agents/<name>/` from the start.
+- **One process per storage.** Stop `gbot serve` before `gbot chat` on the same config.
+
+### Try it
+
+- With Claude (`gbot serve` without `--faux`), ask both agents "Who are you?" and compare: the instructions differ.
+  Then set `GBOT_RESEARCH_MODEL=claude-sonnet-5-5` and restart; the researcher's answers come from Sonnet, the
+  assistant's still from Haiku.
+- Add a third agent to `gbot.config.ts`, say a `writer` in `agents.ts` that drafts blog posts, and restart: a
+  `.data/writer.sqlite` appears, and `/v1/agents/writer/messages` answers. The other two keep their conversations.
+- Give both entries in `agents` the same agent and start the server: it refuses, with `gbot: defineConfig(): two
+  agents are named assistant`.
+- In the example, send the email to `bot@agent.example.com` as well: a second reply arrives, from the assistant's
+  address.
