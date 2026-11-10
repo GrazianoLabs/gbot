@@ -2151,3 +2151,311 @@ went to no one.
   agents are named assistant`.
 - In the example, send the email to `bot@agent.example.com` as well: a second reply arrives, from the assistant's
   address.
+
+## Lesson 9: `email-agent`, an agent you email
+
+The first real channel: you write to `bot@agent.example.com` from your mail client, and the agent's answer comes back
+as a reply in the same thread. gbot keeps no mailbox and speaks no SMTP. SendGrid does the mail, in both directions:
+
+- **Mail in: Inbound Parse.** SendGrid receives the email for the domain (its MX record points to SendGrid), parses
+  it and POSTs it as a form to a URL you give it: gbot's webhook, `/v1/email/inbound/<secret>`.
+- **Mail out: Mail Send.** gbot sends the reply with one HTTPS call to SendGrid's API, `POST /v3/mail/send`, with an
+  API key.
+
+```text
+you ──mail──▶ SendGrid ──POST form──▶ /v1/email/inbound/<secret> ──▶ router ──▶ agent
+you ◀──mail── SendGrid ◀──POST /v3/mail/send── delivery task ◀── answer ◀───────┘
+```
+
+Both are plain HTTP, so you can play SendGrid yourself, with `curl` for mail in and a fake Mail Send API for mail out.
+That is Part 1: the real `gbot serve`, offline. Part 2 is the example, which does the same in one program. Using it
+for real, with a SendGrid account and a domain, changes two settings; the end of the lesson says which.
+
+### The files
+
+| File | What it is | Who runs it |
+| --- | --- | --- |
+| [`src/agent.ts`](../examples/email-agent/src/agent.ts) | The agent, `mail-assistant` | Imported by the others |
+| [`gbot.config.ts`](../examples/email-agent/gbot.config.ts) | The server: the agent with its email channel | `gbot serve` (Part 1) |
+| [`fake-sendgrid.ts`](../examples/email-agent/fake-sendgrid.ts) | A stand-in for SendGrid's Mail Send API that prints each email | `node fake-sendgrid.ts` (Part 1) |
+| [`src/main.ts`](../examples/email-agent/src/main.ts) | The example: server, fake SendGrid and owner in one program | `node src/main.ts` (Part 2) |
+
+### The code: `src/agent.ts`
+
+```ts
+export default defineAgent({
+	name: "mail-assistant",
+	model: { provider: "anthropic", modelId: "claude-haiku-5-5" },
+	instructions:
+		"You are a personal assistant the user reaches by email, and on Telegram when it is set up. A message that " +
+		'starts with "Subject:" is an email: your answer is sent as the reply, so write it as the body of an email: ' +
+		"plain text, no subject line, no greeting longer than a word, and sign nothing. Any other message is a chat " +
+		"message: answer briefly, in plain text.",
+});
+```
+
+The agent doesn't know about SendGrid, threads or headers. The channel hands it the email as text, `Subject: ...`, a
+blank line and the body, and mails its answer back. The instructions only say how an email answer should read: its
+whole answer becomes the reply's body, so no subject line and no Markdown.
+
+### The code: `gbot.config.ts`
+
+```ts
+export default defineConfig({
+	agent,
+	model: { provider: "anthropic", modelId: process.env.GBOT_MODEL ?? "claude-haiku-5-5" },
+	storage: ".data",
+	http: { listen: process.env.GBOT_LISTEN ?? "127.0.0.1:8080", token: process.env.GBOT_TOKEN },
+	email: {
+		from: process.env.GBOT_EMAIL_FROM ?? "bot@agent.example.com",
+		// The sender's display name; the default is the agent's name, "mail-assistant".
+		fromName: process.env.GBOT_EMAIL_NAME ?? "gbot-assistant",
+		owners: (process.env.GBOT_EMAIL_OWNERS ?? "you@example.com").split(","),
+		// SENDGRID_API_KEY and GBOT_EMAIL_SECRET are read from the environment.
+	},
+	...(process.env.TELEGRAM_BOT_TOKEN ? { telegram: { /* lesson 10 */ } } : {}),
+});
+```
+
+Lesson 6's config with an `email` block:
+
+- **`from`**: the agent's address. Replies come from it, and mail sent to it reaches this agent (lesson 8).
+- **`owners`**: who may write to the agent. Mail from anyone else is dropped. This is the email channel's version of
+  the HTTP token: being in `owners`, with a sender SendGrid could authenticate, is what makes you the owner.
+- **`SENDGRID_API_KEY`**: the key for the Mail Send API. The server refuses to start without one.
+- **`GBOT_EMAIL_SECRET`**: the secret in the webhook's URL. The URL is public (SendGrid has to reach it), so the
+  secret is what keeps others from posting fake emails to it. Without one the agent can send mail but takes none in.
+
+Secrets come from the environment, never the file, as with `GBOT_TOKEN`.
+
+### Part 1: email on your server
+
+You need three terminals in `examples/email-agent`: the fake SendGrid, the server, and one to play SendGrid's
+Inbound Parse. Stop any other server using this directory's storage first.
+
+**Terminal 1, the fake SendGrid.** `--down 1` makes it answer the first request with a 503, an outage, so you see a
+retry:
+
+```bash
+node fake-sendgrid.ts --down 1
+```
+
+```text
+fake SendGrid on http://127.0.0.1:3025, down for the first 1
+```
+
+**Terminal 2, the server.** The same `gbot serve --faux` as lesson 6, with the email settings. `SENDGRID_API_BASE`
+points the server at the fake instead of `https://api.sendgrid.com`, so any key will do:
+
+```bash
+export GBOT_TOKEN=tutorial-token-0123456789 GBOT_LISTEN=127.0.0.1:8789
+export SENDGRID_API_KEY=SG.fake-key-for-the-tutorial SENDGRID_API_BASE=http://127.0.0.1:3025
+export GBOT_EMAIL_SECRET=tutorial-inbound-secret-0123 GBOT_EMAIL_OWNERS=you@example.com
+gbot serve --faux
+```
+
+```text
+gbot: mail-assistant serving on http://127.0.0.1:8789, storage /home/marco/Development/gbot/examples/email-agent/.data
+gbot: Ctrl-C to stop.
+```
+
+**Terminal 3, you and SendGrid.** Inbound Parse POSTs a `multipart/form-data` form, one field per part of the email.
+`curl -F` makes the same form. This function sends one email; you give it the Message-ID, the sender and how the
+sender's authentication went:
+
+```bash
+U=http://127.0.0.1:8789/v1/email/inbound/tutorial-inbound-secret-0123
+inbound() { # inbound <message-id> <from> <dkim> <spf> [url]
+  curl -s -w ' %{http_code}\n' "${5:-$U}" \
+    -F "from=$2" -F 'to=bot@agent.example.com' -F 'subject=Lunch' \
+    -F $'text=Where should we have lunch on Friday?\n\nOn Mon, Bot wrote:\n> an older message' \
+    -F "headers=Message-ID: <$1>"$'\n' \
+    -F "envelope={\"to\":[\"bot@agent.example.com\"],\"from\":\"$(sed 's/.*<\(.*\)>/\1/' <<<"$2")\"}" \
+    -F "dkim=$3" -F "SPF=$4"
+}
+```
+
+The fields are the ones SendGrid sends: `from`, `to`, `subject` and `text` as in the email; `headers`, the raw
+headers, where gbot finds the `Message-ID`; `envelope`, the addresses of the SMTP delivery itself, which name the
+recipient for sure (lesson 8 routes by it); and `dkim` and `SPF`, SendGrid's verdict on whether the sender is who the
+From says.
+
+**Email the agent:**
+
+```bash
+inbound lunch-1@example.com 'You <you@example.com>' '{@example.com : pass}' pass
+```
+
+```text
+ok 200
+```
+
+The webhook answers once the email is stored as a message, before the agent answers: SendGrid doesn't wait for
+replies. In terminal 2, the first try at sending the reply meets the outage:
+
+```text
+gbot: email: sending failed (attempt 1), retrying in 10 s: SendGrid answered 503: try again later
+```
+
+Ten seconds later, terminal 1 gets it:
+
+```text
+17:21:53 503: down (0 more), the server will retry
+17:22:03 202: an email to send
+  from:        gbot-assistant <bot@agent.example.com>
+  to:          you@example.com
+  subject:     Re: Lunch
+  In-Reply-To: <lunch-1@example.com>
+  References:  <lunch-1@example.com>
+  key:         Bearer SG.fak...
+  | echo: Subject: Lunch
+  |
+  | Where should we have lunch on Friday?
+```
+
+What to read in it:
+
+- **A reply, threaded.** `Re: Lunch`, with `In-Reply-To` and `References` naming your email's Message-ID: that's
+  what makes your mail client show it under your email.
+- **What the agent got.** The echo model repeats its input: `Subject: Lunch`, a blank line, and the body *without*
+  "On Mon, Bot wrote:" and the `>` line. The channel cuts the quoted earlier message, which the agent already has in
+  its conversation.
+- **The retry.** A failed send is retried after 10 s, then 1 minute, and longer each time, for about 22 hours.
+
+**SendGrid retries, strangers, forgeries and guesses.** Send these four:
+
+```bash
+inbound lunch-1@example.com 'You <you@example.com>' '{@example.com : pass}' pass   # the same email again
+inbound eve-1@evil.example 'Eve <eve@evil.example>' '{@evil.example : pass}' pass  # someone else
+inbound forged-1@evil.example 'You <you@example.com>' '' fail                      # your From, not from you
+inbound x-1@example.com 'You <you@example.com>' '{@example.com : pass}' pass http://127.0.0.1:8789/v1/email/inbound/a-guess-0000000000
+```
+
+```text
+ok 200
+dropped 200
+dropped 200
+not found 404
+```
+
+And terminal 2:
+
+```text
+gbot: email: dropped: eve@evil.example is not an owner
+gbot: email: dropped: mail from you@example.com passed neither DKIM nor SPF for its domain
+```
+
+- **The same email again** is what SendGrid does when a webhook times out. Its Message-ID makes it the message
+  `email:<lunch-1@example.com>`, which is stored already: a repeat (lesson 6), with no second answer and no second
+  reply.
+- **A stranger** is dropped: not in `owners`.
+- **A forgery** is dropped too. Anyone can write `From: you@example.com`; what they can't do is pass DKIM (a
+  signature by your domain) or SPF (sent from a server your domain allows). SendGrid checks both, and gbot takes mail
+  as the owner's only if one passed for the sender's domain.
+- **A wrong secret** gets a 404, as if there were no webhook.
+
+Dropped mail still gets a 200, so SendGrid doesn't retry it for three days. Drops are logged; mail that went through
+leaves no log line.
+
+**Look at the storage**:
+
+```bash
+sqlite3 -readonly .data/mail-assistant.sqlite "select record from submissions order by id" | jq -r '.requestId'
+sqlite3 -readonly .data/mail-assistant.sqlite "select record from entries order by id" | jq -c 'select(.kind == "gbot.input") | .model[0].content'
+sqlite3 -readonly .data/mail-assistant.sqlite "select record from tasks where kind = '\"gbot.delivery\"'" | jq -c '{id, input, state: .state.status, result: .state.outcome.result}'
+```
+
+```text
+email:<lunch-1@example.com>
+"Subject: Lunch\n\nWhere should we have lunch on Friday?"
+{"id":11,"input":{"channel":"email","target":{"to":"you@example.com","subject":"Re: Lunch","inReplyTo":"<lunch-1@example.com>"},"submissionId":9},"state":"terminal","result":{"sent":true,"answerId":13}}
+```
+
+One submission for five posts: only the owner's real email got in. The reply is a `gbot.delivery` task, a durable
+task like lesson 2's tool calls: its input says where the answer goes and which submission's answer it is, and it
+ends once SendGrid has taken the email. Between attempts it sleeps in storage, as lesson 4's reminder did.
+
+**So a reply survives a restart.** Stop the fake SendGrid (Ctrl-C in terminal 1), so sending fails, and email the
+agent:
+
+```bash
+curl -s -w ' %{http_code}\n' $U -F 'from=You <you@example.com>' -F 'to=bot@agent.example.com' -F 'subject=Dinner' \
+  -F 'text=And dinner?' -F $'headers=Message-ID: <dinner-1@example.com>\n' \
+  -F 'envelope={"to":["bot@agent.example.com"],"from":"you@example.com"}' -F 'dkim={@example.com : pass}' -F SPF=pass
+```
+
+Terminal 2 says `email: sending failed (attempt 1), retrying in 10 s: fetch failed`. Within those 10 s, stop the
+server with Ctrl-C. The reply's delivery sleeps in storage:
+
+```bash
+sqlite3 -readonly .data/mail-assistant.sqlite "select record from tasks where kind = '\"gbot.delivery\"'" | jq -c '{id, subject: .input.target.subject, state: .state.status}'
+```
+
+```text
+{"id":11,"subject":"Re: Lunch","state":"terminal"}
+{"id":18,"subject":"Re: Dinner","state":"sleeping"}
+```
+
+Start the fake SendGrid (`node fake-sendgrid.ts`) and the server (`gbot serve --faux`) again. The delivery wakes,
+and terminal 1 prints the `Re: Dinner` reply. Nothing asked the agent again: the answer was stored, only its sending
+was owed.
+
+### Part 2: the example
+
+`node src/main.ts` does Part 1 in one program: it starts the server with an email channel, runs a fake SendGrid that
+is down for the first request, and posts four emails as Inbound Parse would, the owner's, its retry, a stranger's and
+a forged one:
+
+```bash
+node src/main.ts
+```
+
+```text
+webhook 200: the owner's email
+webhook 200: SendGrid retries it
+email: dropped: eve@evil.example is not an owner
+webhook 200: a stranger
+email: sending failed (attempt 1), retrying in 200 ms: SendGrid answered 503: try again later
+email: dropped: mail from owner@example.com passed neither DKIM nor SPF for its domain
+webhook 200: forged From
+sendgrid: to owner@example.com, "Re: Quick question" (in reply to <q1@example.com>): "echo: Subject: Quick question\n\nWhat is gbot?"
+replies sent: 1
+storage: /home/marco/Development/gbot/examples/email-agent/.data/mail-assistant.sqlite
+```
+
+The code is lesson 8's, with one agent. Two settings exist for programs like it:
+`startGbot(config, { sendgrid: { apiBase } })` is `SENDGRID_API_BASE` from code, and `retryDelaysMs: [200]` retries
+after 200 ms instead of 10 s, so the program doesn't wait.
+
+### For real
+
+With a SendGrid account and a domain, follow the manual's [Email](PROGRAMMERS_MANUAL.md#email) setup: authenticate
+the domain for sending, make a Mail Send key, add the MX record, and give Inbound Parse your webhook's URL on a public
+host (the Cloudflare Tunnel, a later lesson). Then, compared with Part 1:
+
+- `SENDGRID_API_KEY` is the real key, and `SENDGRID_API_BASE` is unset.
+- `GBOT_EMAIL_SECRET` is a real secret, `openssl rand -hex 32`, the same as in the Inbound Parse URL.
+- `GBOT_EMAIL_FROM` and `GBOT_EMAIL_OWNERS` are your addresses, and `gbot serve` runs without `--faux`.
+
+### Rules
+
+- **The webhook answers once the message is stored.** Not when the agent has answered: SendGrid retries a webhook
+  that is slow or fails, and a retry is dropped as a repeat by its Message-ID.
+- **Being an owner takes two things:** an address in `owners`, and a sender SendGrid authenticated (DKIM or SPF for
+  that domain). Don't turn off `requireAuth` unless all your mail comes from a domain without either.
+- **Dropped mail gets 200.** A 4xx or 5xx would make SendGrid retry it for days. The log says why it was dropped.
+- **Replies are durable deliveries.** A failed send is retried for about 22 hours, and one owed when the server stops
+  is sent by the next start.
+- **Keep the secret secret.** Anyone with the Inbound Parse URL can post an email to it. They still have to pass the
+  owner and authentication checks, but the secret keeps the URL from being guessed.
+- **Answers are plain text.** The agent's whole answer is the reply's body; its instructions say so.
+
+### Try it
+
+- With Claude (`gbot serve` without `--faux`), email it a real question and read the reply in terminal 1. Does it
+  follow the instructions: no subject line, no signature?
+- Ask by email for a reminder in 2 minutes. When it fires, the agent's `send_to_user` arrives as a new email, titled
+  `From gbot-assistant` (the config's `fromName`), not as a reply.
+- Reply to the reply: send a second email with `subject=Re: Lunch` and an `In-Reply-To` header for
+  `<lunch-1@example.com>`. It's a new message to the agent, in the same conversation.
+- Start the fake with `--down 3` and watch the waits grow in terminal 2: 10 s, then 1 minute, then 5 minutes.

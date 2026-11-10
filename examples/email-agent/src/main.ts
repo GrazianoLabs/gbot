@@ -2,10 +2,9 @@
 // is asked to send) and the owner (it posts emails to the server's Inbound Parse webhook, the way SendGrid does).
 // The agent is the example's own, with an echo model unless ANTHROPIC_API_KEY is set.
 // To run it for real, see gbot.config.ts and the manual's "Email" section.
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { echoModels, resolveConfig, startGbot } from "@gbot/server";
 import agent from "./agent.ts";
@@ -43,7 +42,10 @@ const sendgrid = createServer((request, response) => {
 });
 await new Promise<void>((done) => sendgrid.listen(0, "127.0.0.1", done));
 
-const storage = await mkdtemp(join(tmpdir(), "gbot-email-"));
+// The storage is .data next to the example: emptied at each start, kept after, to look at.
+const storage = join(import.meta.dirname, "..", ".data");
+await rm(storage, { recursive: true, force: true });
+await mkdir(storage, { recursive: true });
 const echo = echoModels();
 const gbot = await startGbot(
 	resolveConfig({
@@ -101,5 +103,5 @@ try {
 } finally {
 	await gbot.close();
 	sendgrid.close();
-	await rm(storage, { recursive: true, force: true });
+	console.log(`storage: ${join(storage, `${agent.name}.sqlite`)}`);
 }

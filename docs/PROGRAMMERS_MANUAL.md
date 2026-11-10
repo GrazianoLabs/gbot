@@ -727,8 +727,14 @@ There is no mailbox behind the address: SendGrid hands each email to the webhook
 read over IMAP. While gbot or the tunnel is down, SendGrid retries the webhook for up to three days. gbot logs only
 dropped mail and failed sends, so a reply that went out leaves no line; SendGrid's **Activity Feed** shows it.
 
+To try the channel without a SendGrid account, point the server at a fake Mail Send API with `SENDGRID_API_BASE`
+(the default is `https://api.sendgrid.com`; an EU subuser sets `https://api.eu.sendgrid.com`) and post Inbound Parse
+forms to the webhook yourself, with `curl -F`.
+
 Example: [email-agent](../examples/email-agent/src/main.ts) plays SendGrid and the owner offline; its
-[gbot.config.ts](../examples/email-agent/gbot.config.ts) runs the agent for real.
+[gbot.config.ts](../examples/email-agent/gbot.config.ts) runs the agent for real, and with
+[fake-sendgrid.ts](../examples/email-agent/fake-sendgrid.ts), a fake Mail Send API that prints each email,
+`gbot serve` runs offline (lesson 9 of the [tutorial](TUTORIAL.md)).
 
 #### Emailing other people
 
@@ -1114,6 +1120,7 @@ touch ~/.config/gbot/gbot.env ~/.config/gbot/tunnel.env && chmod 600 ~/.config/g
 | `GBOT_MODEL` | `gbot.env` | The examples' configs: the model, default `claude-haiku-5-5` |
 | `GBOT_TOKEN` | `gbot.env` | The API's bearer token. Make it with `openssl rand -hex 32`; without it a new one is printed at each start |
 | `SENDGRID_API_KEY` | `gbot.env` | [Email](#email): a SendGrid key with Mail Send only |
+| `SENDGRID_API_BASE` | the environment | [Email](#email): SendGrid's API, default `https://api.sendgrid.com`; a fake's for trying email offline |
 | `GBOT_EMAIL_SECRET` | `gbot.env` | Email: the secret at the end of the Inbound Parse URL (`openssl rand -hex 32`) |
 | `GBOT_EMAIL_FROM`, `GBOT_EMAIL_OWNERS`, `GBOT_EMAIL_NAME` | `gbot.env` | The email-agent config: the agent's address, the owners' addresses separated by commas, and the sender's display name (default `gbot-assistant`) |
 | `TELEGRAM_BOT_TOKEN`, `GBOT_TELEGRAM_SECRET` | `gbot.env` | [Telegram](#telegram): the bot's token from @BotFather, and the webhook secret (`openssl rand -hex 32`) |

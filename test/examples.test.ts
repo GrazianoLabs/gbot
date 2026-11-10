@@ -525,6 +525,73 @@ describe("examples", () => {
 		60_000,
 	);
 
+	it("email-agent's gbot.config.ts answers an Inbound Parse post through fake-sendgrid.ts, after an outage", async () => {
+		const data = await mkdtemp(join(tmpdir(), "gbot-email-serve-"));
+		const sendgridPort = await freePort();
+		const listen = `127.0.0.1:${await freePort()}`;
+		const secret = "test-inbound-secret-0123";
+		const env = {
+			...offlineEnv(),
+			GBOT_TOKEN: "test-token-0123456789",
+			GBOT_LISTEN: listen,
+			SENDGRID_API_KEY: "SG.test",
+			SENDGRID_API_BASE: `http://127.0.0.1:${sendgridPort}`,
+			GBOT_EMAIL_SECRET: secret,
+			GBOT_EMAIL_OWNERS: "you@example.com",
+		};
+		const cwd = join(root, "email-agent");
+		const output = (proc: ReturnType<typeof spawn>, stream: "stdout" | "stderr") => {
+			const seen = { text: "" };
+			proc[stream]?.on("data", (chunk: Buffer) => {
+				seen.text += chunk.toString();
+			});
+			return seen;
+		};
+		const until = async (done: () => boolean) => {
+			const deadline = Date.now() + 30_000;
+			while (!done() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+		};
+		const sendgrid = spawn(process.execPath, ["fake-sendgrid.ts", "--port", String(sendgridPort), "--down", "1"], {
+			cwd,
+			env,
+			stdio: ["ignore", "pipe", "inherit"],
+		});
+		const server = spawn(process.execPath, [cliPath, "serve", "--faux", "--data", data], {
+			cwd,
+			env,
+			stdio: ["ignore", "ignore", "pipe"],
+		});
+		const mail = output(sendgrid, "stdout");
+		const log = output(server, "stderr");
+		try {
+			await until(() => mail.text.includes("fake SendGrid on") && log.text.includes("Ctrl-C to stop"));
+			const form = new FormData();
+			const fields = {
+				from: "You <you@example.com>",
+				to: "bot@agent.example.com",
+				subject: "Lunch",
+				text: "Where should we have lunch on Friday?",
+				headers: "Message-ID: <lunch-1@example.com>\n",
+				envelope: JSON.stringify({ to: ["bot@agent.example.com"], from: "you@example.com" }),
+				dkim: "{@example.com : pass}",
+				SPF: "pass",
+			};
+			for (const [name, value] of Object.entries(fields)) form.append(name, value);
+			const response = await fetch(`http://${listen}/v1/email/inbound/${secret}`, { method: "POST", body: form });
+			expect(response.status).toBe(200);
+			await until(() => mail.text.includes("202: an email to send"));
+			expect(mail.text).toContain("503: down (0 more), the server will retry");
+			expect(mail.text).toContain("subject:     Re: Lunch");
+			expect(mail.text).toContain("In-Reply-To: <lunch-1@example.com>");
+			expect(mail.text).toContain("| Where should we have lunch on Friday?");
+			expect(log.text).toContain("email: sending failed (attempt 1), retrying in 10 s: SendGrid answered 503");
+		} finally {
+			server.kill("SIGKILL");
+			sendgrid.kill("SIGKILL");
+			await rm(data, { recursive: true, force: true });
+		}
+	}, 60_000);
+
 	it("rollout-export writes NeMo Gym rollouts, with and without email bodies", async () => {
 		const out = await example("rollout-export");
 		expect(out).toContain("exported 2 rollouts");
