@@ -206,6 +206,9 @@ importers:
 
   examples/durable-reminder:
     dependencies:
+      '@earendil-works/chord':
+        specifier: 1.4.0
+        version: 1.4.0
       '@earendil-works/pi-ai':
         specifier: 1.4.0
         version: 1.4.0(@aws-sdk/credential-provider-node@3.972.92)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(ws@8.22.1)(zod@4.6.7)
@@ -585,6 +588,24 @@ importers:
       '@gbot/server':
         specifier: workspace:*
         version: link:../../packages/server
+
+  examples/rlvr-round:
+    dependencies:
+      '@earendil-works/pi-ai':
+        specifier: 1.4.0
+        version: 1.4.0(@aws-sdk/credential-provider-node@3.972.92)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(ws@8.22.1)(zod@4.6.7)
+      '@earendil-works/pi-durable':
+        specifier: 1.4.0
+        version: 1.4.0(@aws-sdk/credential-provider-node@3.972.92)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(ws@8.22.1)(zod@4.6.7)
+      '@gbot/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+      '@gbot/server':
+        specifier: workspace:*
+        version: link:../../packages/server
+      typebox:
+        specifier: 1.3.27
+        version: 1.3.27
 
   examples/rollout-export:
     dependencies:

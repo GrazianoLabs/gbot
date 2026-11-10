@@ -485,6 +485,15 @@ export class UserRouters implements MessageRouter {
 		return this.of(id)?.stored(id);
 	}
 
+	async logged(id: string): Promise<MessageStatus | undefined> {
+		return this.of(id)?.logged(id);
+	}
+
+	async restore(): Promise<void> {
+		await Promise.all([...this.routers.values()].map((router) => router.restore()));
+		for (const [user, router] of this.routers) for (const id of router.ids()) this.owners.set(id, user);
+	}
+
 	submission(id: string): SubmissionId | undefined {
 		return this.of(id)?.submission(id);
 	}

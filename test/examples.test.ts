@@ -1,9 +1,10 @@
 import { execFile, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
+import { promisify, stripVTControlCharacters } from "node:util";
 import { describe, expect, it } from "vitest";
 
 const run = promisify(execFile);
@@ -129,11 +130,73 @@ describe("examples", () => {
 		}
 	});
 
+	// `script` gives chat a terminal, as when you type in one: the prompt and what you type must show.
+	it.runIf(process.platform === "linux" && existsSync("/usr/bin/script"))(
+		"cli-chat shows the prompt and echoes what is typed in a terminal",
+		async () => {
+			const data = await mkdtemp(join(tmpdir(), "gbot-cli-"));
+			try {
+				const command = `'${process.execPath}' '${cliPath}' chat src/agent.ts --faux --data '${data}'`;
+				const proc = spawn("script", ["-qfec", command, "/dev/null"], {
+					cwd: join(root, "cli-chat"),
+					env: offlineEnv(),
+					stdio: ["pipe", "pipe", "inherit"],
+				});
+				let out = "";
+				const seen = (text: string) =>
+					new Promise<void>((resolve) => {
+						const check = () => {
+							if (out.includes(text)) {
+								proc.stdout.off("data", check);
+								resolve();
+							}
+						};
+						proc.stdout.on("data", check);
+						check();
+					});
+				proc.stdout.on("data", (chunk: Buffer) => {
+					out += chunk.toString();
+				});
+				await seen("you> ");
+				proc.stdin.write("hello\r");
+				await seen("agent> echo: hello");
+				proc.stdin.end("\x04");
+				await new Promise((resolve) => proc.on("close", resolve));
+				// What the terminal shows: no escape codes, and a carriage return starts its line over.
+				const screen = stripVTControlCharacters(out)
+					.split("\n")
+					.map((line) => line.replace(/\r+$/, "").split("\r").at(-1))
+					.join("\n");
+				expect(screen).toContain("\nyou> hello\nagent> echo: hello\nyou> ");
+			} finally {
+				await rm(data, { recursive: true, force: true });
+			}
+		},
+	);
+
 	it("crash-recovery finishes a run after the server is killed mid-tool-call", async () => {
 		const out = await example("crash-recovery");
 		expect(out).toContain("server 1 killed with SIGKILL");
 		expect(out).toContain("server 2 found 1 unanswered input(s): deploy-1");
 		expect(out).toContain("answer: Done: deployed build 42.");
+	});
+
+	it("crash-recovery stops after the kill with --crash, and --recover finishes the run", async () => {
+		const step = async (flag: string) =>
+			(
+				await run(process.execPath, ["src/main.ts", flag], {
+					cwd: join(root, "crash-recovery"),
+					env: offlineEnv(),
+					timeout: 90_000,
+				})
+			).stdout;
+		const crashed = await step("--crash");
+		expect(crashed).toContain("stopped before server 2");
+		expect(crashed).not.toContain("server 2 found");
+		const recovered = await step("--recover");
+		expect(recovered).not.toContain("server 1 killed");
+		expect(recovered).toContain("server 2 found 1 unanswered input(s): deploy-1");
+		expect(recovered).toContain("answer: Done: deployed build 42.");
 	});
 
 	it("vm-computer runs the agent's tools on its machine, and saves and restores it", async () => {
@@ -175,6 +238,20 @@ describe("examples", () => {
 		expect(out).toContain("check: work tree clean");
 		expect(out).toContain("check: commits: Accept seconds with more than one digit <- Parse durations");
 		expect(out).toContain("result: fixed");
+	});
+
+	it("bugfix-agent with GBOT_DATA keeps its run, and the next run finds the fixed project", async () => {
+		const data = await mkdtemp(join(tmpdir(), "gbot-kept-"));
+		try {
+			const first = await example("bugfix-agent", { GBOT_DATA: data });
+			expect(first).toContain("project: committed, npm test exits 1");
+			expect(first).toContain(`kept: ${data} (GBOT_DATA)`);
+			const second = await example("bugfix-agent", { GBOT_DATA: data });
+			expect(second).toContain("project: kept from the last run, npm test exits 0");
+			expect(second).toContain("result: fixed");
+		} finally {
+			await rm(data, { recursive: true, force: true });
+		}
 	});
 
 	it("research-agent browses for a release and writes a report the program checks", async () => {
@@ -239,18 +316,6 @@ describe("examples", () => {
 		expect(await session.json()).toEqual({ control: false, vnc: "127.0.0.1:1" });
 		proc.kill("SIGINT");
 		expect(await exited).toBe(0);
-	});
-
-	it("http-api runs the server from its config and talks to it over HTTP and WebSocket", async () => {
-		const out = await example("http-api");
-		expect(out).toContain(
-			'POST /v1/messages -> 200 {"id":"http:q-1","status":"done","text":"echo: What is a durable workflow?"}',
-		);
-		expect(out).toContain('retry -> 202 {"id":"http:q-1"');
-		expect(out).toContain(
-			'ws answer for ws:w-1, ws:w-2, ws:w-3: "echo: Name a planet.\\n\\nAnd a moon of it.\\n\\nOne word each."',
-		);
-		expect(out).toContain("transcript: user, assistant, user, assistant");
 	});
 
 	it("routines runs a config routine, an agent's reminder, and only the latest missed run after downtime", async () => {
@@ -417,6 +482,115 @@ describe("examples", () => {
 			await rm(data, { recursive: true, force: true });
 		}
 	});
+
+	const onPath = (tool: string) =>
+		(process.env.PATH ?? "").split(":").some((dir) => dir !== "" && existsSync(join(dir, tool)));
+	const hasTools = onPath("curl") && onPath("jq");
+	it.runIf(hasTools)(
+		"http-api's smoke.sh passes against gbot serve, twice on the same storage",
+		async () => {
+			const data = await mkdtemp(join(tmpdir(), "gbot-smoke-"));
+			const token = "test-token-0123456789";
+			const listen = `127.0.0.1:${await freePort()}`;
+			const env = { ...offlineEnv(), GBOT_TOKEN: token, GBOT_LISTEN: listen };
+			const proc = spawn(process.execPath, [cliPath, "serve", "--faux", "--data", data], {
+				cwd: join(root, "http-api"),
+				env,
+				stdio: ["ignore", "ignore", "pipe"],
+			});
+			let err = "";
+			proc.stderr.on("data", (chunk: Buffer) => {
+				err += chunk.toString();
+			});
+			try {
+				while (!err.includes("Ctrl-C to stop") && proc.exitCode === null) {
+					await new Promise((resolve) => setTimeout(resolve, 50));
+				}
+				for (let round = 0; round < 2; round++) {
+					const { stdout } = await run("bash", ["smoke.sh"], {
+						cwd: join(root, "http-api"),
+						env,
+						timeout: 60_000,
+					});
+					expect(stdout).not.toContain("FAIL");
+					expect(stdout).toContain("PASS a reused ID with other text is refused");
+					// IDs carry the second: a second round in the same second would reuse them.
+					await new Promise((resolve) => setTimeout(resolve, 1_100));
+				}
+			} finally {
+				proc.kill("SIGKILL");
+				await rm(data, { recursive: true, force: true });
+			}
+		},
+		60_000,
+	);
+
+	it("email-agent's gbot.config.ts answers an Inbound Parse post through fake-sendgrid.ts, after an outage", async () => {
+		const data = await mkdtemp(join(tmpdir(), "gbot-email-serve-"));
+		const sendgridPort = await freePort();
+		const listen = `127.0.0.1:${await freePort()}`;
+		const secret = "test-inbound-secret-0123";
+		const env = {
+			...offlineEnv(),
+			GBOT_TOKEN: "test-token-0123456789",
+			GBOT_LISTEN: listen,
+			SENDGRID_API_KEY: "SG.test",
+			SENDGRID_API_BASE: `http://127.0.0.1:${sendgridPort}`,
+			GBOT_EMAIL_SECRET: secret,
+			GBOT_EMAIL_OWNERS: "you@example.com",
+		};
+		const cwd = join(root, "email-agent");
+		const output = (proc: ReturnType<typeof spawn>, stream: "stdout" | "stderr") => {
+			const seen = { text: "" };
+			proc[stream]?.on("data", (chunk: Buffer) => {
+				seen.text += chunk.toString();
+			});
+			return seen;
+		};
+		const until = async (done: () => boolean) => {
+			const deadline = Date.now() + 30_000;
+			while (!done() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+		};
+		const sendgrid = spawn(process.execPath, ["fake-sendgrid.ts", "--port", String(sendgridPort), "--down", "1"], {
+			cwd,
+			env,
+			stdio: ["ignore", "pipe", "inherit"],
+		});
+		const server = spawn(process.execPath, [cliPath, "serve", "--faux", "--data", data], {
+			cwd,
+			env,
+			stdio: ["ignore", "ignore", "pipe"],
+		});
+		const mail = output(sendgrid, "stdout");
+		const log = output(server, "stderr");
+		try {
+			await until(() => mail.text.includes("fake SendGrid on") && log.text.includes("Ctrl-C to stop"));
+			const form = new FormData();
+			const fields = {
+				from: "You <you@example.com>",
+				to: "bot@agent.example.com",
+				subject: "Lunch",
+				text: "Where should we have lunch on Friday?",
+				headers: "Message-ID: <lunch-1@example.com>\n",
+				envelope: JSON.stringify({ to: ["bot@agent.example.com"], from: "you@example.com" }),
+				dkim: "{@example.com : pass}",
+				SPF: "pass",
+			};
+			for (const [name, value] of Object.entries(fields)) form.append(name, value);
+			const response = await fetch(`http://${listen}/v1/email/inbound/${secret}`, { method: "POST", body: form });
+			expect(response.status).toBe(200);
+			await until(() => mail.text.includes("202: an email to send"));
+			expect(mail.text).toContain("503: down (0 more), the server will retry");
+			expect(mail.text).toContain("subject:     Re: Lunch");
+			expect(mail.text).toContain("In-Reply-To: <lunch-1@example.com>");
+			expect(mail.text).toContain("| Where should we have lunch on Friday?");
+			expect(log.text).toContain("email: sending failed (attempt 1), retrying in 10 s: SendGrid answered 503");
+		} finally {
+			server.kill("SIGKILL");
+			sendgrid.kill("SIGKILL");
+			await rm(data, { recursive: true, force: true });
+		}
+	}, 60_000);
 
 	it("rollout-export writes NeMo Gym rollouts, with and without email bodies", async () => {
 		const out = await example("rollout-export");
@@ -612,6 +786,18 @@ describe("examples", () => {
 		}
 	});
 
+	it("live-agent-evals has a sweep config that reaches the local models", async () => {
+		const { loadConfig } = await import("../packages/server/src/index.ts");
+		const config = await loadConfig(join(root, "live-agent-evals", "sweep.config.ts"));
+		expect(config.providers?.local?.baseUrl).toBe("http://192.168.1.50:8002/v1");
+		expect(config.providers?.local?.models.map((model) => model.id)).toEqual([
+			"qwen3.5-9b",
+			"qwen3.5-9b-r1",
+			"nemotron-3-nano-4b",
+			"nemotron-3-nano-4b-n1",
+		]);
+	});
+
 	it("eval-world runs a week of routines, approvals and a simulated user in seconds", async () => {
 		const out = await example("eval-world");
 		expect(out).toContain("model: faux, scripted; world starts 2026-11-02T08:00:00Z");
@@ -720,11 +906,34 @@ describe("examples", () => {
 		expect(out).toContain("2 SFT examples of 4 samples");
 		expect(out).toContain("first message: system; session_ids: capitals:australia:0, capitals:australia:2");
 		expect(out).toContain("(2 examples) to marco@gpu-box:~/gbot-sft/data/capitals/sft_chat/shard-0.jsonl");
-		expect(out).toContain("./sft_train_prep.py --run ~/gbot-sft/data/capitals");
+		expect(out).toContain("copy training/setup.sh and training/python to marco@gpu-box:~/gbot-train/src");
+		expect(out).toContain("python ~/gbot-train/src/python/prep.py --profile qwen3.5 --run ~/gbot-sft/data/capitals");
 		expect(out).toContain("--out ~/gbot-sft/models/r1 --epochs 1");
+		expect(out).toContain(
+			"train.py pick ~/gbot-sft/models/r1 --profile qwen3.5 --merge --run ~/gbot-sft/data/capitals",
+		);
 		expect(out).toContain("convert_hf_to_gguf.py ~/gbot-sft/models/r1/merged --outtype q8_0 --no-nextn");
 		expect(out).toContain("(gbot: local/qwen3.5-9b-r1)");
 		expect(out).toContain("without --dry-run or --yes: round: train loads the GPU on marco@gpu-box");
+		expect(out).toContain("prep.py --profile nemotron-3-nano-4b --run ~/gbot-sft/data/capitals");
+		expect(out).toContain("--outfile ~/gbot-sft/models/base/nemotron-3-nano-4b-Q8_0.gguf");
+		expect(out).toContain("--- on local:");
+	});
+
+	it("rlvr-round turns an eval's rewards into GRPO advantages, RLVR tasks and verifier scores", async () => {
+		const out = await example("rlvr-round");
+		expect(out).toContain("rewards 1.00, 0.50, 1.00, 0.00, mean 0.63");
+		expect(out).toContain("advantages 0.90, -0.30, 0.90, -1.51");
+		expect(out).toContain("2 RLVR tasks from the verified sample (pass rate 0.5)");
+		expect(out).toContain('step 0: 2 messages -> {"tool_calls":[{"name":"weather","arguments":{"city":"Lisbon"}}]}');
+		expect(out).toContain("also: 2 SFT examples, 1 DPO pair");
+		expect(out).toContain('verifier: weather("lisbon ") scores 1.000');
+		expect(out).toContain('verifier: weather("Porto") scores 0.625');
+		expect(out).toContain("verifier: It is sunny. scores 0.000");
+		expect(out).toContain("(2 tasks) to marco@gpu-box:~/gbot-sft/data/forecast/rlvr/shard-0.jsonl");
+		expect(out).toContain("train.py grpo --profile qwen3.5 --base ~/gbot-sft/models/r1/merged");
+		expect(out).toContain("train.py merge ~/gbot-sft/models/g1/adapter --out ~/gbot-sft/models/g1");
+		expect(out).toContain("convert_hf_to_gguf.py ~/gbot-sft/models/g1/merged");
 	});
 
 	it("gym-endpoint runs Gym lines on fresh agents and returns the verifier's rewards", async () => {
@@ -739,5 +948,24 @@ describe("examples", () => {
 		const out = await example("durable-reminder");
 		expect(out.indexOf("scheduled; server 1 stopped")).toBeLessThan(out.indexOf("reminder: stand up and stretch"));
 		expect(out).toContain("server 2 finished the task: completed");
+	});
+
+	it("durable-reminder fires an overdue reminder as soon as --wake opens the storage", async () => {
+		const step = async (...args: string[]) =>
+			(
+				await run(process.execPath, ["src/main.ts", ...args], {
+					cwd: join(root, "durable-reminder"),
+					env: offlineEnv(),
+					timeout: 90_000,
+				})
+			).stdout;
+		const scheduled = await step("--schedule", "1");
+		expect(scheduled).toContain("no process holds the reminder now");
+		expect(scheduled).not.toContain("reminder: stand up and stretch");
+		await new Promise((resolve) => setTimeout(resolve, 1_500));
+		const woken = await step("--wake");
+		expect(woken).toMatch(/found a reminder due at .*: \d+ s overdue/);
+		expect(woken).toContain("reminder: stand up and stretch");
+		expect(await step("--wake")).toContain("server 2 found no reminder waiting");
 	});
 });

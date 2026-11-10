@@ -38,7 +38,9 @@ try {
 		await computer.start();
 		env = computer;
 		extensions = [computerUse()]; // the VM's screen, through xdotool
-		vnc = { host: "172.16.0.2", port: 5900 }; // x11vnc in the desktop image, on the default network
+		// x11vnc in the desktop image, at the VM's address: another running VM may hold the first tap device
+		if (computer.vm.address === undefined) throw new Error(`${computer.vm.name} has no address`);
+		vnc = { host: computer.vm.address, port: 5900 };
 		console.log("machine: Firecracker microVM, desktop image");
 	} else {
 		const desktop = fakeDesktop();

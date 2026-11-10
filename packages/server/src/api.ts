@@ -14,7 +14,7 @@ import type { Helpers } from "./helpers.ts";
 import type { Mcp } from "./mcp.ts";
 import type { Memory } from "./memory.ts";
 import { exportAgentRollouts, rolloutLines } from "./rollouts.ts";
-import type { MessageRouter, RouterEvent } from "./router.ts";
+import { MessageConflict, type MessageRouter, type RouterEvent } from "./router.ts";
 import type { RoutineSpec, Routines } from "./routines.ts";
 import type { SendEmail } from "./send-email.ts";
 import type { TelemetryContext } from "./telemetry.ts";
@@ -280,16 +280,24 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			if (body.id !== undefined && (typeof body.id !== "string" || body.id === "")) {
 				return json(response, 400, { error: "`id` must be a non-empty string" });
 			}
-			const id = router.accept({
-				channel: "http",
-				id: body.id,
-				text: body.text,
-				...(user === undefined ? {} : { user: user.name }),
-			});
+			let id: string;
+			try {
+				id = router.accept({
+					channel: "http",
+					id: body.id,
+					text: body.text,
+					...(user === undefined ? {} : { user: user.name }),
+				});
+			} catch (error) {
+				if (error instanceof MessageConflict) return json(response, 409, { id: error.id, error: error.message });
+				throw error;
+			}
 			if (body.wait === true || url.searchParams.get("wait") === "true") {
 				return json(response, 200, await router.wait(id));
 			}
-			return json(response, 202, router.status(id));
+			// A 202 means the message survives a restart, so the client may stop retrying.
+			const logged = await router.logged(id);
+			return logged?.status === "unanswered" ? json(response, 503, logged) : json(response, 202, logged);
 		}
 
 		const message = /^\/v1\/messages\/([^/]+)$/.exec(path);
@@ -588,12 +596,17 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			if (message.type !== "message" || typeof message.text !== "string" || message.text.trim() === "") {
 				return send({ type: "error", error: 'send { "type": "message", "text": "...", "id"?: "..." }' });
 			}
-			router.accept({
-				channel: "ws",
-				id: typeof message.id === "string" ? message.id : undefined,
-				text: message.text,
-				...(user === undefined ? {} : { user: user.name }),
-			});
+			try {
+				router.accept({
+					channel: "ws",
+					id: typeof message.id === "string" ? message.id : undefined,
+					text: message.text,
+					...(user === undefined ? {} : { user: user.name }),
+				});
+			} catch (error) {
+				if (error instanceof MessageConflict) return send({ type: "error", error: error.message });
+				throw error;
+			}
 		});
 		send({ type: "ready", agent: host.agent.name });
 	}

@@ -176,21 +176,19 @@ describe("a simulated world", () => {
 		expect(run.results[0]?.status, JSON.stringify(run.results[0]?.grades)).toBe("pass");
 	}, 60_000);
 
-	it("hosts an agent with Telegram on a fake bot, with no token set", async () => {
-		const saved = process.env.TELEGRAM_BOT_TOKEN;
-		delete process.env.TELEGRAM_BOT_TOKEN;
-		try {
-			const suite = defineSuite({
-				name: "world",
-				agent,
-				world: { ...world("approve"), config: { ...world("approve").config, telegram: { owners: [4711] } } },
-				cases: [{ id: "hello", input: "Good morning", graders: [answered({ required: true })] }],
-			});
-			const run = await runSuite(suite, { models: scripted() });
-			expect(run.results[0]?.status, JSON.stringify(run.results[0])).toBe("pass");
-		} finally {
-			if (saved !== undefined) process.env.TELEGRAM_BOT_TOKEN = saved;
-		}
+	it("fakes Telegram even when the config gives no bot token", async () => {
+		const settings = world("approve");
+		const suite = defineSuite({
+			name: "world",
+			agent,
+			world: {
+				...settings,
+				config: { ...settings.config, telegram: { owners: [1], webhookUrl: "https://bot.example/hook" } },
+			},
+			cases: [{ id: "hello", input: "Hello?", graders: [answered()] }],
+		});
+		const run = await runSuite(suite, { models: scripted() });
+		expect(run.results[0]?.status, JSON.stringify(run.results[0]?.error)).toBe("pass");
 	}, 60_000);
 
 	it("records a denied approval, and no email leaves", async () => {

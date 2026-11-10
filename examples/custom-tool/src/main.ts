@@ -1,9 +1,12 @@
 // Give an agent its own tool. Each tool call runs as a durable task: its intent is stored before `execute()` runs.
-// Uses Anthropic when ANTHROPIC_API_KEY is set, otherwise a faux model scripted to call the tool once.
+// Uses Anthropic when ANTHROPIC_API_KEY is set, otherwise a faux model scripted to call the tool once. The storage is
+// .data/calculator.sqlite, kept between runs so you can read the tool call and its task in it.
+import { mkdir } from "node:fs/promises";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { defineTool, MemoryStorage } from "@earendil-works/pi-durable";
+import { defineTool } from "@earendil-works/pi-durable";
+import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { defineAgent } from "@gbot/sdk";
 import { AgentHost } from "@gbot/server";
 import { Type } from "typebox";
@@ -49,8 +52,12 @@ const agent = defineAgent({
 	tools: [add],
 });
 
-// MemoryStorage keeps nothing after exit; use openNodeSqliteStorage() to persist (see hello-agent).
-const host = await AgentHost.open({ agent, storage: new MemoryStorage(), models });
+await mkdir(".data", { recursive: true });
+const host = await AgentHost.open({
+	agent,
+	storage: await openNodeSqliteStorage(`.data/${agent.name}.sqlite`),
+	models,
+});
 const result = await host.ask("What is 2 + 3?");
 console.log(result.status === "done" ? result.text : `Unanswered: ${result.reason}`);
 await host.close();

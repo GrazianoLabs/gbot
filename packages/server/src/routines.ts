@@ -136,7 +136,7 @@ export function routineInput(spec: RoutineSpec, source: RoutineInput["source"]):
 	}
 	// A one-time `at` carries its own offset, so its zone only words the time: UTC unless one is given. A cron needs the
 	// zone it means, the server's by default.
-	const timezone = spec.timezone ?? (spec.at !== undefined ? "UTC" : Intl.DateTimeFormat().resolvedOptions().timeZone);
+	const timezone = spec.timezone ?? (spec.at !== undefined ? "UTC" : localZone());
 	try {
 		new Intl.DateTimeFormat("en", { timeZone: timezone });
 	} catch {
@@ -260,8 +260,8 @@ export class Routines {
 					name: "schedule",
 					description:
 						"Create, list or delete your routines: prompts you are given on a schedule, such as a morning " +
-						"briefing (cron) or a one-time reminder (at). Each run reaches you as a message from the routine; " +
-						"tell the user what matters with send_to_user.",
+						"briefing (cron) or a one-time reminder (at, or in for a time from now). Each run reaches you as a message from the routine; " +
+						"tell the user what matters with send_to_user. list also tells the current time.",
 					parameters: Type.Object({
 						action: Type.Union([Type.Literal("create"), Type.Literal("list"), Type.Literal("delete")]),
 						name: Type.Optional(Type.String({ description: "Lowercase letters, digits and dashes." })),
@@ -270,6 +270,9 @@ export class Routines {
 							Type.String({ description: "5-field cron, such as `0 8 * * 1-5` for 08:00 on weekdays." }),
 						),
 						at: Type.Optional(Type.String({ description: "One run at this ISO 8601 time, with its offset." })),
+						in: Type.Optional(
+							Type.String({ description: "One run this long from now, such as 2m, 90m, 2h or 3d." }),
+						),
 						timezone: Type.Optional(
 							Type.String({ description: "IANA time zone for cron, such as Europe/Rome." }),
 						),
@@ -283,7 +286,9 @@ export class Routines {
 						const text = (value: string) => ({ output: [{ type: "text" as const, text: value }] });
 						const live = await api.commit((tx) => liveRoutines(tx), context);
 						if (args.action === "list") {
-							return text(live.length === 0 ? "No routines." : live.map(describe).join("\n"));
+							// The model has no clock: this is where it learns the time, for an `at` it has to work out.
+							const now = `It is ${formatTime(api.now(), args.timezone ?? localZone())}.`;
+							return text(`${now}\n${live.length === 0 ? "No routines." : live.map(describe).join("\n")}`);
 						}
 						if (args.name === undefined) throw new Error("give the routine's name");
 						const existing = live.find((routine) => routine.name === args.name);
@@ -299,13 +304,16 @@ export class Routines {
 						}
 						if (existing !== undefined)
 							throw new Error(`a routine named ${args.name} exists; delete it first or pick another name`);
+						if (args.in !== undefined && args.at !== undefined) throw new Error("give at or in, not both");
+						// `in` is worked out here, on the server's clock, so a relative reminder needs no time from the model.
+						const at = args.in === undefined ? args.at : new Date(api.now() + duration(args.in)).toISOString();
 						const input = routineInput(
 							{
 								name: args.name,
 								prompt: args.prompt ?? "",
 								cron: args.cron,
-								at: args.at,
-								timezone: args.timezone,
+								at,
+								timezone: args.timezone ?? (args.in === undefined ? undefined : localZone()),
 								catchUp: args.catchUp,
 							},
 							"agent",
@@ -399,6 +407,23 @@ function sameRoutine(a: RoutineInput, b: RoutineInput): boolean {
 		a.timezone === b.timezone &&
 		a.catchUp === b.catchUp
 	);
+}
+
+/** Parse `90m`, `2h`, `3d`, `45s`, `500ms` or a number of ms. */
+export function duration(value: string | number): number {
+	if (typeof value === "number") {
+		if (!(value >= 0)) throw new TypeError(`not a duration: ${value}`);
+		return value;
+	}
+	const match = /^(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)$/.exec(value.trim());
+	if (match === null) throw new TypeError(`not a duration: ${JSON.stringify(value)} (use 90m, 2h, 3d...)`);
+	const unit = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 }[match[2] as "ms" | "s" | "m" | "h" | "d"];
+	return Number(match[1]) * unit;
+}
+
+/** The server's time zone. */
+function localZone(): string {
+	return Intl.DateTimeFormat().resolvedOptions().timeZone;
 }
 
 function describe(routine: RoutineInfo): string {

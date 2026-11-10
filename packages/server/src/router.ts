@@ -1,8 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
 	type Conversation,
 	type ConversationId,
+	defineDoc,
 	defineExtension,
 	defineTool,
 	type EntryId,
@@ -31,7 +32,45 @@ export interface InboundMessage {
 	readonly priority?: "owner" | "background";
 	/** Who sent it, by the name in the config's `users`. Default: the first owner. */
 	readonly user?: string;
+	/**
+	 * A known ID with different text: `refuse` (default) throws `MessageConflict`, since a client reused an ID for a new
+	 * message; `repeat` takes it as a repeat, for a channel whose IDs come from the sender, such as email, where gbot's
+	 * reading of the same message can change between versions.
+	 */
+	readonly onConflict?: "refuse" | "repeat";
 }
+
+/** A message's ID was used before for a message with different text. */
+export class MessageConflict extends Error {
+	readonly id: string;
+	constructor(id: string) {
+		super(`message ${id} was sent before with different text; a new message needs a new ID`);
+		this.name = "MessageConflict";
+		this.id = id;
+	}
+}
+
+/**
+ * Each message the router took in, by conversation and ID, so that a restart loses none and still knows their IDs.
+ * `text` is kept until the message is submitted, `request` from the moment its batch is formed: a message with both was
+ * on its way to pi-durable, and is submitted again under the same request ID, which pi-durable drops if it arrived.
+ */
+type LoggedMessage = {
+	readonly hash: string;
+	readonly priority: "owner" | "background";
+	request?: string;
+	text?: string;
+};
+
+export const MessageLogDoc = defineDoc<{ conversations: { [conversation: string]: { [id: string]: LoggedMessage } } }>({
+	kind: "gbot.messages",
+	version: 1,
+	scope: "session",
+	initial: () => ({ conversations: {} }),
+	checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 50,
+});
+
+const hashOf = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
 /** What the router tells the owner's clients. */
 export type RouterEvent =
@@ -116,6 +155,12 @@ interface Pending {
 
 interface Record {
 	status: MessageStatus;
+	/** The text's hash, to tell a repeat from a new message under a used ID. */
+	readonly hash: string;
+	/** Resolves once the message is in the message log; until then it would not survive a restart. */
+	logged: Promise<void>;
+	/** For a message restored from the log: settles it from its stored submission, once. */
+	restore?: () => void;
 	submissionId?: SubmissionId;
 	readonly settled: Promise<MessageStatus>;
 	settle(status: MessageStatus): void;
@@ -126,16 +171,21 @@ interface Record {
 
 const RECORDS_KEPT = 1000;
 
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms).unref());
+
 /** What channels need of a router: `Router` for one conversation, `UserRouters` for an agent's users. */
 export interface MessageRouter {
 	accept(message: InboundMessage): string;
 	status(id: string): MessageStatus | undefined;
 	stored(id: string): Promise<MessageStatus | undefined>;
+	logged(id: string): Promise<MessageStatus | undefined>;
 	submission(id: string): SubmissionId | undefined;
 	wait(id: string): Promise<MessageStatus | undefined>;
 	subscribe(listener: (event: RouterEvent) => void): () => void;
 	observe(observer: (message: ObservedMessage) => void): () => void;
 	close(): Promise<void>;
+	/** Read back the messages a previous process took in; call it before the first `accept()`. */
+	restore(): Promise<void>;
 	/** Who sent a message, by user name, for a router of several users. */
 	userOf?(id: string): string | undefined;
 }
@@ -203,13 +253,19 @@ export class Router implements MessageRouter {
 
 	/**
 	 * Take in a message and return its ID at once; it is submitted when its batch closes. A repeat of a message the
-	 * router has seen returns the same ID and changes nothing.
+	 * router has seen returns the same ID and changes nothing. A known ID with other text throws `MessageConflict`,
+	 * unless the message says `onConflict: "repeat"`.
 	 */
 	accept(message: InboundMessage): string {
 		if (this.closed) throw new Error("the router is closed");
 		const id = `${message.channel}:${message.id ?? randomUUID()}`;
-		if (this.records.has(id)) return id;
-		this.remember(id);
+		const hash = hashOf(message.text);
+		const known = this.records.get(id);
+		if (known !== undefined) {
+			if (known.hash !== hash && message.onConflict !== "repeat") throw new MessageConflict(id);
+			return id;
+		}
+		const record = this.remember(id, hash);
 		const priority = message.priority ?? "owner";
 		for (const observer of this.observers) {
 			try {
@@ -223,7 +279,19 @@ export class Router implements MessageRouter {
 			this.settle(id, { id, status: "unanswered", reason: refused });
 			return id;
 		}
-		if (priority === "owner") this.emit({ type: "accepted", id });
+		// Logged before it is announced: from then on a restart submits it, so a client may stop retrying.
+		record.logged = this.log({ [id]: { hash, priority, text: message.text } }).then(
+			() => {
+				if (priority === "owner") this.emit({ type: "accepted", id });
+			},
+			(error: unknown) => {
+				this.settle(id, {
+					id,
+					status: "unanswered",
+					reason: error instanceof Error ? error.message : String(error),
+				});
+			},
+		);
 		let batch = this.pending[priority];
 		if (batch === undefined) {
 			batch = { ids: [], texts: [], firstAt: Date.now() };
@@ -252,6 +320,17 @@ export class Router implements MessageRouter {
 		return this.records.get(id)?.stored;
 	}
 
+	/**
+	 * Wait until a message is in the message log, so that a restart submits it: `waiting` or later, or `unanswered`
+	 * when it could not be logged. Quicker than `stored()`, which also waits for its batch.
+	 */
+	async logged(id: string): Promise<MessageStatus | undefined> {
+		const record = this.records.get(id);
+		if (record === undefined) return undefined;
+		await record.logged;
+		return record.status;
+	}
+
 	/** The input a message was submitted as, once it is stored; messages of one batch share it. */
 	submission(id: string): SubmissionId | undefined {
 		return this.records.get(id)?.submissionId;
@@ -259,7 +338,109 @@ export class Router implements MessageRouter {
 
 	/** Wait until a message is answered or cannot be. */
 	async wait(id: string): Promise<MessageStatus | undefined> {
-		return this.records.get(id)?.settled;
+		const record = this.records.get(id);
+		record?.restore?.();
+		return record?.settled;
+	}
+
+	/**
+	 * Read back the messages a previous process took in: those it answered or submitted are known again, so a retry
+	 * gets their answer, and those it still held are submitted now. Call it once, before the first `accept()`.
+	 */
+	async restore(): Promise<void> {
+		const log = await this.host.harness.snapshot(MessageLogDoc, BACKGROUND_CONTEXT);
+		const messages = Object.entries(log?.conversations[String(this.conversation.id)] ?? {});
+		const batches = new Map<string, { ids: string[]; texts: string[]; priority: "owner" | "background" }>();
+		for (const [id, message] of messages) {
+			if (this.records.has(id)) continue;
+			const record = this.remember(id, message.hash);
+			if (message.text === undefined) {
+				// Submitted: its answer is read from storage the first time someone asks, or soon after start.
+				const request = message.request ?? id;
+				record.restore = () => {
+					record.restore = undefined;
+					this.update(id, { id, status: "submitted" });
+					void this.answerStored(id, request).catch((error: unknown) => {
+						const reason = error instanceof Error ? error.message : String(error);
+						this.settle(id, { id, status: "unanswered", reason });
+					});
+				};
+				continue;
+			}
+			// On its way: submit it again as it was, in the batch it was in, or in a new one if it had none.
+			const key = message.request ?? `held:${message.priority}`;
+			const batch = batches.get(key) ?? { ids: [], texts: [], priority: message.priority };
+			batch.ids.push(id);
+			batch.texts.push(message.text);
+			batches.set(key, batch);
+		}
+		for (const [key, batch] of batches) {
+			if (key.startsWith("held:")) {
+				for (let start = 0; start < batch.ids.length; start += this.maxBatch) {
+					this.submitBatch(
+						{
+							ids: batch.ids.slice(start, start + this.maxBatch),
+							texts: batch.texts.slice(start, start + this.maxBatch),
+							firstAt: Date.now(),
+						},
+						batch.priority,
+					);
+				}
+			} else this.submitBatch({ ids: batch.ids, texts: batch.texts, firstAt: Date.now() }, batch.priority, key);
+		}
+		// The rest settle in the background, a few at a time, so a client polling after a restart sees `done`. Not in
+		// `running`: closing waits for what is being stored, not for answers.
+		const restoring = [...this.records.values()].filter((record) => record.restore !== undefined);
+		void (async () => {
+			for (let start = 0; start < restoring.length && !this.closed; start += 8) {
+				const chunk = restoring.slice(start, start + 8);
+				for (const record of chunk) record.restore?.();
+				// One still being answered must not hold up the rest.
+				await Promise.all(chunk.map((record) => Promise.race([record.settled, pause(1_000)])));
+			}
+		})();
+	}
+
+	/** The IDs of the messages it knows, oldest first. */
+	ids(): string[] {
+		return [...this.records.keys()];
+	}
+
+	/** Settle a message restored from the log from its stored submission. */
+	private async answerStored(id: string, request: string): Promise<void> {
+		const submission = await this.conversation.commit(
+			(tx) => tx.submissionByRequest(this.conversation.id, request),
+			BACKGROUND_CONTEXT,
+		);
+		if (submission === undefined) {
+			this.settle(id, { id, status: "unanswered", reason: "not_found" });
+			return;
+		}
+		const record = this.records.get(id);
+		if (record !== undefined) record.submissionId = submission.id;
+		const result = await this.host.waitForSubmission(submission.id, BACKGROUND_CONTEXT, this.conversation);
+		this.settle(id, toStatus(id, result));
+	}
+
+	/** Write messages into the log, and forget the oldest submitted ones beyond what the router keeps. */
+	private log(changes: { [id: string]: LoggedMessage | ((message: LoggedMessage) => void) }): Promise<void> {
+		const conversation = String(this.conversation.id);
+		const written = this.conversation.commit(async (tx) => {
+			const log = await tx.doc(MessageLogDoc);
+			if (log.conversations[conversation] === undefined) log.conversations[conversation] = {};
+			const messages = log.conversations[conversation] as { [id: string]: LoggedMessage };
+			for (const [id, change] of Object.entries(changes)) {
+				if (typeof change !== "function") messages[id] = change;
+				else if (messages[id] !== undefined) change(messages[id]);
+			}
+			const ids = Object.keys(messages);
+			for (const old of ids.slice(0, Math.max(0, ids.length - RECORDS_KEPT))) {
+				if (messages[old]?.text === undefined) delete messages[old];
+			}
+		}, BACKGROUND_CONTEXT);
+		this.running.add(written);
+		void written.catch(() => undefined).finally(() => this.running.delete(written));
+		return written;
 	}
 
 	/** Take no more messages, submit what is batched now, and wait until pi-durable has stored it. */
@@ -275,22 +456,49 @@ export class Router implements MessageRouter {
 		if (batch === undefined) return;
 		this.pending[priority] = undefined;
 		if (batch.timer !== undefined) clearTimeout(batch.timer);
+		this.submitBatch(batch, priority);
+	}
+
+	/** Submit a batch, under `request` when it was formed before a restart, and answer it. */
+	private submitBatch(batch: Pending, priority: "owner" | "background", request?: string): void {
 		const fail = (error: unknown) => {
 			const reason = error instanceof Error ? error.message : String(error);
 			for (const id of batch.ids) this.settle(id, { id, status: "unanswered", reason });
 		};
-		const admitted = this.submit(batch, priority).then(
-			(submissionId) => void this.answer(batch, priority, submissionId).catch(fail),
+		const admitted = this.submit(batch, priority, request).then(
+			(submitted) => void this.answer(submitted.batch, priority, submitted.id).catch(fail),
 			fail,
 		);
 		this.running.add(admitted);
 		void admitted.finally(() => this.running.delete(admitted));
 	}
 
-	/** Admit the batch as one input. Resolves once pi-durable has stored it, so it survives a restart from here on. */
-	private async submit(batch: Pending, priority: "owner" | "background"): Promise<SubmissionId> {
-		// One message keeps its own request ID, so pi-durable also drops a repeat that arrives after a restart.
-		const requestId = batch.ids.length === 1 ? batch.ids[0] : `batch:${batch.ids.join(",")}`;
+	/** Admit the batch as one input. Resolves once pi-durable has stored it. */
+	private async submit(
+		batch: Pending,
+		priority: "owner" | "background",
+		request?: string,
+	): Promise<{ id: SubmissionId; batch: Pending }> {
+		// Messages not logged are not submitted: a refused one never is, and one whose log write failed is unanswered.
+		await Promise.all(batch.ids.map((id) => this.records.get(id)?.logged));
+		const live = batch.ids
+			.map((id, index) => ({ id, text: batch.texts[index] as string }))
+			.filter(({ id }) => this.records.get(id)?.status.status === "waiting" || request !== undefined);
+		if (live.length === 0) throw new Error("no message of the batch could be logged");
+		batch = { ...batch, ids: live.map(({ id }) => id), texts: live.map(({ text }) => text) };
+		// One message keeps its own request ID. The log names the batch's before it is submitted, so after a crash
+		// in between it is submitted again under the same one, and pi-durable drops it if it arrived.
+		const requestId = request ?? (batch.ids.length === 1 ? (batch.ids[0] as string) : `batch:${batch.ids.join(",")}`);
+		await this.log(
+			Object.fromEntries(
+				batch.ids.map((id) => [
+					id,
+					(message: LoggedMessage) => {
+						message.request = requestId;
+					},
+				]),
+			),
+		);
 		const submission = await this.conversation.submit(
 			{
 				type: "input",
@@ -306,7 +514,18 @@ export class Router implements MessageRouter {
 			if (record !== undefined) record.submissionId = submission.id;
 			this.update(id, { id, status: "submitted" });
 		}
-		return submission.id;
+		// Stored by pi-durable now: the log keeps only what tells a retry apart.
+		await this.log(
+			Object.fromEntries(
+				batch.ids.map((id) => [
+					id,
+					(message: LoggedMessage) => {
+						delete message.text;
+					},
+				]),
+			),
+		);
+		return { id: submission.id, batch };
 	}
 
 	private async answer(batch: Pending, priority: "owner" | "background", submissionId: SubmissionId): Promise<void> {
@@ -320,7 +539,7 @@ export class Router implements MessageRouter {
 		);
 	}
 
-	private remember(id: string): void {
+	private remember(id: string, hash: string): Record {
 		let settle!: (status: MessageStatus) => void;
 		const settled = new Promise<MessageStatus>((done) => {
 			settle = done;
@@ -329,11 +548,21 @@ export class Router implements MessageRouter {
 		const stored = new Promise<MessageStatus>((done) => {
 			store = done;
 		});
-		this.records.set(id, { status: { id, status: "waiting" }, settled, settle, stored, store });
+		const record: Record = {
+			status: { id, status: "waiting" },
+			hash,
+			logged: Promise.resolve(),
+			settled,
+			settle,
+			stored,
+			store,
+		};
+		this.records.set(id, record);
 		if (this.records.size > RECORDS_KEPT) {
 			const [oldest] = this.records.keys();
 			if (oldest !== undefined) this.records.delete(oldest);
 		}
+		return record;
 	}
 
 	private update(id: string, status: MessageStatus): void {

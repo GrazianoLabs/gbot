@@ -64,6 +64,36 @@ pnpm gbot view                                                            # watc
 pnpm --filter @gbot/example-http-api serve:faux                          # the HTTP and WebSocket API (section 6)
 ```
 
+<a id="running-the-examples"></a>**Running the examples.** Each of the 50 programs under `examples/` is listed, with
+what it shows and how to run it, in [examples/README.md](../examples/README.md), and has an `Example:` link in the
+section of this manual it illustrates. All of them follow the same rules:
+
+- **Offline by default.** Without `ANTHROPIC_API_KEY` an example runs on pi-ai's faux provider with a scripted model,
+  so it needs no network and no key. `test/examples.test.ts` runs every example this way and checks its output.
+- **Live with a key.** With `ANTHROPIC_API_KEY` set, the model-backed examples call Claude. They default to
+  **Claude Haiku 5.5** (`claude-haiku-5-5`), which keeps a live run cheap; `GBOT_MODEL` picks another, such as
+  `claude-sonnet-5-5` (or `claude-opus-5-5` for a verification run). A few examples fix their models in code because
+  the model is the point of the example: providers-agent, feedback-agent, gym-endpoint, live-training-data,
+  model-sweep, traffic-replay and the judges in eval-judge (Sonnet 5.5) and reviewed-shell (Haiku 5.5).
+- **On a microVM with `GBOT_FC=1`.** Examples that use a computer run on `testVm()`, `fakeDesktop()` or
+  `fakeBrowser()` unless `GBOT_FC=1` is set on a [prepared KVM host](#setting-up-the-firecracker-host).
+
+| Variable | Used by | What it does |
+| --- | --- | --- |
+| `ANTHROPIC_API_KEY` | Every model-backed example | Runs it live on Claude instead of the scripted model (reviewed-shell: only its reviewer) |
+| `GBOT_MODEL` | Most model-backed examples and their configs | The Claude model; default `claude-haiku-5-5` |
+| `OPENAI_API_KEY`, `XAI_API_KEY` | providers-agent (both), traffic-replay (`OPENAI_API_KEY`) | Also ask GPT and Grok |
+| `GBOT_COMPAT_URL`, `GBOT_COMPAT_MODEL`, `GBOT_COMPAT_KEY` | providers-agent, training-export | An OpenAI-compatible server (llama.cpp, vLLM, Ollama) and its model, instead of the stand-in the program plays |
+| `GBOT_COMPAT_URL`, `GBOT_COMPAT_BASE`, `GBOT_COMPAT_TUNED` | model-sweep | The server and the base and fine-tuned models to sweep |
+| `GBOT_LOCAL_URL`, `LLAMA_API_KEY` | live-agent-evals (`sweep.config.ts`) | The llama.cpp server the sweep's `local/` models are on, and its key |
+| `GBOT_FC=1` | vm-computer, coding-agent, computer-use, browser-use, live-view, desktop-agent, vm-mcp, user-computers, eval-vm and the three real agents (bugfix-agent, research-agent, signup-agent) | A Firecracker microVM instead of `testVm()` |
+| `GBOT_FC_IMAGE=desktop`, `GBOT_FC_JAILER=1` | `GBOT_FC_IMAGE`: vm-computer; `GBOT_FC_JAILER`: vm-computer, coding-agent, desktop-agent, eval-vm and the three real agents | The desktop image; run Firecracker under its [jailer](#running-firecracker-under-its-jailer) |
+| `GBOT_CDP` | browser-use | Drive a Chrome you started with remote debugging |
+| `GBOT_DATABASE_URL` | postgres-agent | Postgres instead of SQLite |
+| `GITHUB_TOKEN` | mcp-agent (`gbot.config.ts`) | Adds GitHub's MCP server, read-only |
+| `GBOT_CHAOS_SEED` | eval-chaos | Another seed for the kill points (default 12) |
+| `GBOT_TOKEN`, `GBOT_EMAIL_*`, `SENDGRID_API_KEY`, `TELEGRAM_BOT_TOKEN`, `GBOT_TELEGRAM_*` | The `gbot.config.ts` files run with `serve` | The real channels; see [Running gbot on a server](#running-gbot-on-a-server) |
+
 What runs where:
 
 | Platform | Runs |
@@ -137,6 +167,9 @@ export const assistant = defineAgent({
 keeps only names; the code is resolved from the definition the current process loaded, so redeploying new tool code
 takes effect on the next turn.
 
+Example: [hello-agent](../examples/hello-agent/src/main.ts) defines an agent, hosts it on SQLite and asks it twice
+with the same request ID, which returns the stored answer instead of running the turn again.
+
 ## 5. Hosting an agent
 
 ```typescript
@@ -174,8 +207,12 @@ await host.close();
 again with the same ID, even after a restart, returns the same submission instead of a second run. Give every input
 that comes from outside (an HTTP request, an email, a Telegram update) a request ID derived from its source ID.
 
-One process owns a storage at a time. pi-durable does no cross-process locking, so never open the same SQLite file from
-two servers.
+One process owns a storage at a time. pi-durable does no cross-process locking, so gbot does: it opens an agent's SQLite
+file with a lock file next to it, `<name>.sqlite.lock`, holding the process's PID. A second `gbot serve`, `gbot chat`
+or `gbot export` on the same agent fails with `<file> is in use by process <pid>: one process owns a storage, so stop
+the other (gbot serve or gbot chat) first`. The lock goes at `close()` or when the process exits; one left by `kill -9`
+names a process that is gone, and the next open takes it over. A program that opens the file with pi-durable directly
+(`openNodeSqliteStorage`, as the first lessons' examples do) takes no lock, so keep it to one process yourself.
 
 ### After a crash
 
@@ -203,7 +240,8 @@ for (const input of await host.pending()) {
 `requestId`. `waitForSubmission(id)` waits for one of them.
 
 Example: [crash-recovery](../examples/crash-recovery/src/main.ts) kills a server with SIGKILL in the middle of a tool
-call and starts a second one that finishes the run. The tests in
+call and starts a second one that finishes the run; `--crash` stops after the kill and `--recover` runs the second
+server alone, so you can read the storage in between. The tests in
 [packages/server/test/crash-recovery.test.ts](../packages/server/test/crash-recovery.test.ts) do the same for a kill
 during the model call.
 
@@ -233,7 +271,8 @@ export default defineAgent({
 
 The CLI stores the agent in `<data>/<name>.sqlite` and gives it a local computer in `<data>/computer`. On start it first
 finishes and prints any input a previous run accepted but never answered, marked `agent (resumed)`. Each line you type
-is one input with its own request ID; Ctrl-D quits. Input can be piped: `printf 'hi\n' | pnpm gbot chat agent.ts`.
+is one input with its own request ID; Ctrl-D quits. What the agent sends with `send_to_user`, such as a reminder
+a routine fired while chat runs, prints as `agent (message)>`. Input can be piped: `printf 'hi\n' | pnpm gbot chat agent.ts`.
 
 Example: [cli-chat](../examples/cli-chat/src/agent.ts).
 
@@ -373,10 +412,12 @@ own: `setup.sh network` makes four (`GBOT_FC_TAPS` changes how many), and each c
 boot and keeps it, and so its guest address, until its `stateDir` is deleted. See
 [Tap devices](#tap-devices).
 
-`gbot chat --config <file> --agent <name>` talks to one of the agents (default: the first).
+`gbot chat --config <file> --agent <name>` talks to one of the agents (default: the first), once the server is stopped:
+while it runs, it owns the agents' storage and chat refuses to open it.
 
 Example: [multi-agent](../examples/multi-agent/src/main.ts) serves two agents, talks to each over HTTP, and emails the
-researcher through the shared Inbound Parse URL.
+researcher through the shared Inbound Parse URL. Its [`gbot.config.ts`](../examples/multi-agent/gbot.config.ts) runs
+the same agents with `gbot serve` (`--faux` offline), adding email only when `SENDGRID_API_KEY` is set.
 
 ### Users and roles
 
@@ -485,8 +526,15 @@ first agent's); load the config with `loadConfig(path)` or build one with `resol
 Every message from a channel goes through the router before it reaches the agent:
 
 - **Repeats are dropped.** A message is `<channel>:<id>`; one that arrives again with the same ID, such as a client's
-  retry, gets the same record and is not submitted twice. A single message is submitted with its ID as pi-durable's
-  `requestId`, so a retry after a restart is dropped too. The router keeps the last 1000 messages' status in memory.
+  retry, gets the same record and is not submitted twice, before or after a restart, in a batch or alone. The ID is
+  the message: the same ID with different text is refused with `MessageConflict` (`409` over HTTP), since that is a
+  client reusing an ID, not a retry. Email and Telegram take it as a repeat (`onConflict: "repeat"`), because their
+  IDs come from the sender.
+- **Nothing taken in is lost.** Each message goes into the message log (the `gbot.messages` document) as it arrives,
+  before it is announced (`accepted`) or acknowledged (`202`). On start the router reads the log back: messages a
+  killed process still held are submitted, and the last 1000 messages' IDs and answers are known again. A batch is
+  logged under its request ID before it is submitted, so one cut off in between is submitted again under the same ID,
+  and pi-durable drops it if it arrived.
 - **Quick messages are batched.** Messages that arrive within `batchMs` of each other become one input, their texts
   joined by blank lines, up to `maxBatch` messages or three times `batchMs` of waiting.
 - **The owner steers.** An owner message submitted while the agent is working joins the running turn
@@ -500,9 +548,10 @@ The agent uses it for background work; its final answer to the owner's message a
 replay-safe: if the process dies mid-call, the agent is told the call was interrupted instead of the user getting the
 message twice.
 
-From a program: `router.accept({ channel, id?, text, priority? })` returns the message's ID at once,
-`router.status(id)` and `router.wait(id)` say where it stands, and `router.subscribe(listener)` receives the events
-below. Every message the API takes is the owner's, since the token is the owner's; email and Telegram take messages
+From a program: `router.accept({ channel, id?, text, priority?, onConflict? })` returns the message's ID at once (or
+throws `MessageConflict`), `router.status(id)` and `router.wait(id)` say where it stands, `router.logged(id)` waits
+until it is in the log, `router.stored(id)` until its input is submitted, and `router.subscribe(listener)` receives the
+events below. `startGbot` calls `router.restore()` before any channel opens; a `Router` you make yourself needs it too. Every message the API takes is the owner's, since the token is the owner's; email and Telegram take messages
 only from the owners listed in the config and drop the rest.
 
 ### The HTTP and WebSocket API
@@ -516,8 +565,8 @@ WebSocket at `/v1/agents/researcher/events`.
 | --- | --- |
 | `GET /v1/health` | `{ ok: true, agent, agents }` without a token (`agent` only when the server hosts one) |
 | `GET /v1/agents` | `{ agents: [names] }` |
-| `POST /v1/messages` | Body `{ text, id?, wait? }`. Answers `202 { id, status }` at once, or with `wait: true` (or `?wait=true`) `200 { id, status: "done", text }` once answered |
-| `GET /v1/messages/:id` | The message's status: `waiting` (batching), `submitted`, `done` with `text`, or `unanswered` with `reason`. `?wait=true` waits. `404` for a message this process has not seen |
+| `POST /v1/messages` | Body `{ text, id?, wait? }`. Answers `202 { id, status }` once the message is logged, so it survives a restart and a client may stop retrying, or with `wait: true` (or `?wait=true`) `200 { id, status: "done", text }` once answered. `409 { id, error }` for an ID already used for different text |
+| `GET /v1/messages/:id` | The message's status: `waiting` (batching), `submitted`, `done` with `text`, or `unanswered` with `reason`. `?wait=true` waits. `404` for a message the server does not know: it keeps the last 1000, across restarts |
 | `GET /v1/transcript` | `{ items: [{ entryId, role, text }] }`: the active transcript's inputs (`user`), answers (`assistant`) and `send_to_user` messages |
 | `GET /v1/sent` | `{ sent: [{ to, cc, subject, text, at, approval }] }`: emails the agent sent with `send_email`, newest first, when `email.send` is set |
 | `GET /v1/memory` | `{ profile, logs, scratchpad, notes: [{ id, title, updatedAt }], skills: [{ name, description, source }] }`; see [Memory](#memory) |
@@ -544,19 +593,21 @@ A WebSocket client sends `{ "type": "message", "text": "...", "id": "..." }` and
 | Event | When |
 | --- | --- |
 | `{ type: "ready", agent }` | On connect |
-| `{ type: "accepted", id }` | An owner message was taken in |
+| `{ type: "accepted", id }` | An owner message was taken in and logged: a restart will not lose it |
 | `{ type: "answer", ids, status, text, answerId? }` | Owner messages were answered (`text` is the reason when `status` is `unanswered`). A steer and the input it joined share one answer, so two events can carry the same `answerId`; show it once |
 | `{ type: "message", text }` | The agent called `send_to_user` |
 | `user` on the three above | With `users`: the user the event is for. A user's own WebSocket gets only theirs, and only an owner's gets `approval` |
 | `{ type: "approval", request }` | A gated tool call asks the owner; answer it with `POST /v1/approvals/:code` |
+| `{ type: "error", error }` | A message the server could not take: not JSON, no text, or an ID already used for different text |
 
 ```bash
 curl -s localhost:8080/v1/messages -H "Authorization: Bearer $GBOT_TOKEN" \
   -H 'content-type: application/json' -d '{"text":"What is on my calendar?","wait":true}'
 ```
 
-Example: [http-api](../examples/http-api/src/main.ts) runs the server from its `gbot.config.ts` in-process, posts a
-message, retries it, and sends three quick messages over the WebSocket that come back as one answer.
+Example: [http-api](../examples/http-api/gbot.config.ts) is a config for `gbot serve`, and its
+[`smoke.sh`](../examples/http-api/smoke.sh) walks a running server through a message, a retry, a reused ID, a
+message it answers later, and three quick messages that come back as one answer.
 
 ### Routines
 
@@ -570,8 +621,9 @@ Routines come from two places:
 - **The config.** `routines` in `gbot.config.ts` is the list the server keeps in step at each start: it creates new
   ones, replaces changed ones and deletes the ones you removed.
 - **The agent.** Every agent gets the tool `schedule` with `action` `create`, `list` or `delete`, so "remind me at 10:30"
-  or "brief me every weekday at 8" just work. The agent's routines are its own: a config change never touches them, and
-  the agent cannot delete the config's.
+  or "brief me every weekday at 8" just work. The model has no clock, so a one-time routine takes `in` (`2m`, `90m`,
+  `3d`, counted on the server's clock) as well as `at`, and `list` starts with the current time. The agent's routines
+  are its own: a config change never touches them, and the agent cannot delete the config's.
 
 ```typescript
 export default defineConfig({
@@ -708,8 +760,14 @@ There is no mailbox behind the address: SendGrid hands each email to the webhook
 read over IMAP. While gbot or the tunnel is down, SendGrid retries the webhook for up to three days. gbot logs only
 dropped mail and failed sends, so a reply that went out leaves no line; SendGrid's **Activity Feed** shows it.
 
+To try the channel without a SendGrid account, point the server at a fake Mail Send API with `SENDGRID_API_BASE`
+(the default is `https://api.sendgrid.com`; an EU subuser sets `https://api.eu.sendgrid.com`) and post Inbound Parse
+forms to the webhook yourself, with `curl -F`.
+
 Example: [email-agent](../examples/email-agent/src/main.ts) plays SendGrid and the owner offline; its
-[gbot.config.ts](../examples/email-agent/gbot.config.ts) runs the agent for real.
+[gbot.config.ts](../examples/email-agent/gbot.config.ts) runs the agent for real, and with
+[fake-sendgrid.ts](../examples/email-agent/fake-sendgrid.ts), a fake Mail Send API that prints each email,
+`gbot serve` runs offline (lesson 9 of the [tutorial](TUTORIAL.md)).
 
 #### Emailing other people
 
@@ -851,7 +909,8 @@ Each line has the fields NeMo Gym reads, in OpenAI Responses API shape, plus gbo
 - `reward` comes from the owner's feedback and the online judge (see
   [Feedback and online evaluation](#feedback-and-online-evaluation)), else it is `null`; the rollouts an eval run
   writes carry the sample's reward (see [Evaluating agents](#evaluating-agents)).
-- `--sft --min-reward 0.8` writes the well-rated turns as SFT JSONL instead, and `--dpo` writes preference pairs
+- `--sft --min-reward 0.8` writes the well-rated turns as SFT JSONL instead, `--dpo` writes preference pairs, and
+  `--rlvr` writes RL tasks from verified turns
   (see [Training an open-weights model](#training-an-open-weights-model)).
 - `--from <file>` reads rollouts from a JSONL file, such as an eval run's `rollouts.jsonl`, instead of an agent.
 - `gbot.requests` gives each model request's model, finish reason, tokens and `cost_usd` (at the model's catalog price).
@@ -1094,6 +1153,7 @@ touch ~/.config/gbot/gbot.env ~/.config/gbot/tunnel.env && chmod 600 ~/.config/g
 | `GBOT_MODEL` | `gbot.env` | The examples' configs: the model, default `claude-haiku-5-5` |
 | `GBOT_TOKEN` | `gbot.env` | The API's bearer token. Make it with `openssl rand -hex 32`; without it a new one is printed at each start |
 | `SENDGRID_API_KEY` | `gbot.env` | [Email](#email): a SendGrid key with Mail Send only |
+| `SENDGRID_API_BASE` | the environment | [Email](#email): SendGrid's API, default `https://api.sendgrid.com`; a fake's for trying email offline |
 | `GBOT_EMAIL_SECRET` | `gbot.env` | Email: the secret at the end of the Inbound Parse URL (`openssl rand -hex 32`) |
 | `GBOT_EMAIL_FROM`, `GBOT_EMAIL_OWNERS`, `GBOT_EMAIL_NAME` | `gbot.env` | The email-agent config: the agent's address, the owners' addresses separated by commas, and the sender's display name (default `gbot-assistant`) |
 | `TELEGRAM_BOT_TOKEN`, `GBOT_TELEGRAM_SECRET` | `gbot.env` | [Telegram](#telegram): the bot's token from @BotFather, and the webhook secret (`openssl rand -hex 32`) |
@@ -1728,7 +1788,8 @@ const settled = await host.waitForTask(id); // works from a later process too
 Rules:
 
 - **Sleep between phases, never inside one.** `runtime.sleepUntil(at, nextCheckpoint)` stores the sleep and ends the
-  phase. No process holds the task while it sleeps, and the sleep survives restarts.
+  phase. No process holds the task while it sleeps, and the sleep survives restarts. Nothing fires while no process
+  has the storage open: an overdue sleep wakes as soon as one does, so run a server for anything that must be on time.
 - **A phase reruns from its top after a crash.** Put each side effect in its own phase and make it idempotent, for
   example by passing a stable idempotency key to the API you call.
 - **Everything a later phase needs goes in the checkpoint.** Local variables do not survive.
@@ -1738,7 +1799,8 @@ Rules:
   5). `host.harness.retryTask(id)` runs it again.
 
 Example: [durable-reminder](../examples/durable-reminder/src/main.ts) schedules a reminder, stops the server, and a
-second server delivers it on time.
+second server delivers it on time. `--schedule <seconds>` stops after scheduling and `--wake` runs the second server
+alone; a reminder that came due while no process was running fires as soon as one opens the storage.
 
 ## 9. Models
 
@@ -1840,13 +1902,15 @@ take their own `model` (any provider the run's models have) and default to Claud
 
 ### Training an open-weights model
 
-gbot does not train models, but it writes what trainers read. Rollouts with rewards come from evals (k samples per
-case) and from the owner's feedback; two exports turn them into training data:
+gbot writes what trainers read, and ships a trainer for open-weights models (see "A fine-tuning round" and
+"Reinforcement learning with verifiable rewards" below). Rollouts with rewards come from evals (k samples per case)
+and from the owner's feedback; three exports turn them into training data:
 
 ```bash
 gbot eval run src/suite.ts --model local/qwen3.5-9b --k 8          # samples of your own model (`providers` from gbot.config.ts)
 gbot export --from .eval/<run>/rollouts.jsonl --sft --out sft.jsonl  # turns rewarded >= 0.8, as chat messages
 gbot export --from .eval/<run>/rollouts.jsonl --dpo --out dpo.jsonl  # a good and a bad answer to the same request
+gbot export --from .eval/<run>/rollouts.jsonl --rlvr --out rlvr.jsonl # each step of a verified turn, for GRPO
 gbot export --since 2026-11-01 --sft --out live.jsonl               # the agent's own rated turns
 ```
 
@@ -1855,7 +1919,9 @@ gbot export --since 2026-11-01 --sft --out live.jsonl               # the agent'
 - **DPO** lines hold `prompt`, `chosen` and `rejected` in TRL's conversational preference format, plus `tools`.
   Turns pair up when they answer the same request: the same agent and the same user messages, such as the samples of
   one eval case. Each group gives its best turn (reward at least 0.8) against its worst (at most 0.5).
-- **Claude's turns are left out** of both, by default. Anthropic's terms limit using Claude's outputs to train
+- **RLVR** lines hold a task: `messages` (the conversation up to one step of a verified turn), `tools`, and the
+  `reference` a new completion is checked against. See "Reinforcement learning with verifiable rewards" below.
+- **Claude's turns are left out** of all three, by default. Anthropic's terms limit using Claude's outputs to train
   competing models, and every rollout names the models that wrote it. `--include-model claude-haiku-5-5` keeps turns
   by that model, and a pattern such as `--include-model 'claude-*'` keeps every Claude model's, at your own judgment
   of the terms. Turns by other providers' models (GPT, Grok) are kept; their terms can have similar limits, so check
@@ -1914,17 +1980,68 @@ gbot export --from .eval/<agent>-replay-matrix-<time>/<variant>/rollouts.jsonl -
   the eval sample (`<suite>:<case>:<sample>`), so a trainer can keep a conversation's turns on one side of its
   train/dev split.
 
-**A fine-tuning round.** [training/round.sh](../training/round.sh) runs a round of QLoRA fine-tuning on a GPU machine
-over ssh, with a trainer already installed there (Unsloth and TRL, llama.cpp to convert and serve). gbot ships the
-driver, not the trainer: `push` copies the SFT file over, `prep` renders it with the model's chat template, `train`
-runs in the background and keeps the checkpoint with the best dev loss, `convert` makes a Q8_0 GGUF, `serve` puts it
-behind llama-server, and `clean` frees the merged weights. Steps that load the GPU need `--yes`, `train` refuses
-while the GPU is busy or the disk is short, and `--dry-run` prints what each step would run.
-[training/README.md](../training/README.md) walks through a round and lists the `GBOT_TRAIN_*` settings.
+**A fine-tuning round.** gbot's trainer for open-weights models is in [training/python](../training/python). A
+profile in `profiles.py` holds what differs between model families (base model, served template, LoRA targets,
+tool-call rendering, the files a merged model needs from its base, converter flags, serving alias and sampling);
+`qwen3.5` (Qwen3.5 9B, the default) and `nemotron-3-nano-4b` (NVIDIA Nemotron 3 Nano 4B, a Mamba-2 hybrid) are there,
+chosen with `--profile` or round.sh's `GBOT_TRAIN_PROFILE`. `prep.py` renders SFT records with the chat template the
+model is served with, into a folder per profile, and splits train and dev by the conversation's opening message;
+`train.py` runs LoRA (QLoRA where the base loads in 4 bits) with Unsloth and TRL, saves about eight checkpoints per
+run, scores them on dev loss and merges the best into a model that carries the same template.
+[training/setup.sh](../training/setup.sh), run on the GPU machine, makes its venvs (pinned versions) and builds
+llama.cpp. [training/round.sh](../training/round.sh) runs a round on the GPU machine itself (`GBOT_TRAIN_HOST=local`,
+from a checkout) or from another machine over ssh, copying the trainer there first: `push` copies the SFT file over,
+`prep` renders it, `train` runs in the background, `pick` then scores each checkpoint on the dev set and merges the
+best (a step of its own, since loading a second model while the trained one holds a 16 GB GPU runs out of memory),
+`convert` makes a Q8_0 GGUF (`convert baseline` makes one of the profile's base model), `serve` puts it behind
+llama-server with the key from `LLAMA_API_KEY` (or `~/.env`), and `clean` frees the merged weights. Steps that load
+the GPU need `--yes`, `train` and `pick` refuse while the GPU is busy or the disk is short, and `--dry-run` prints what
+each step would run. [training/README.md](../training/README.md) walks through a round, lists the `GBOT_TRAIN_*`
+settings and what a new model family needed.
+
+**Reinforcement learning with verifiable rewards.** SFT copies the turns that scored well; RL lets the model try,
+and moves it toward its own attempts that scored better than the others. With verifiable rewards (RLVR) the score is
+a program, not a judge: cheap, the same every time, and hard for the model to game. gbot's evals already grade
+samples with programs (`toolCalled`, `answerIncludes`, `command` and the rest), and an eval run at k samples is a
+group of attempts at the same request, which is what GRPO (group relative policy optimisation) learns from.
+
+```bash
+gbot eval run src/suite.ts --model local/qwen3.5-9b-r1 --k 8     # samples of the SFT round's model
+gbot export --from .eval/<run>/rollouts.jsonl --rlvr --out rlvr.jsonl
+training/round.sh push rlvr.jsonl forecast                      # to <data>/forecast/rlvr/
+training/round.sh grpo g1 forecast r1 --yes                     # GRPO from r1's merged model (GPU)
+training/round.sh merge g1 r1 --yes
+training/round.sh convert g1
+training/round.sh serve g1 --yes                                # local/qwen3.5-9b-g1, then gbot eval sweep
+```
+
+- `rewardGroups(rollouts)` groups the rated turns that answer the same request (the k samples of a case, as
+  `preferencePairs()` pairs them) and gives each turn GRPO's advantage: its reward less the group's mean, over the
+  group's spread. A group where every sample scored the same has no advantage to learn from.
+- `rlvrTasks(rollouts, { minReward, maxPassRate })` (and `gbot export --rlvr [--min-reward <r>]`) takes each request
+  with a verified turn, reward at least `minReward` (default 1: every check passed), and makes one task per step of
+  that turn: the conversation so far, and what the turn did there, its tool calls with parsed arguments or its text
+  answer. `metadata.pass_rate` is the share of the group's samples that passed; `maxPassRate` (such as 0.75) leaves
+  out the requests the model always solves and spends the RL steps on the ones it sometimes fails.
+- The verifier is [training/python/rlvr.py](../training/python/rlvr.py). A tool-call step scores 0.5 for the right
+  tool and up to 0.5 more for its arguments (strings compared without case or extra spaces, numbers by value, a
+  present but different argument a quarter); extra calls scale it down, and no call scores 0. A text step scores 1
+  for a text answer with no tool call: the eval's graders already judged that answer, and the policy should not be
+  pushed toward one phrasing. `python rlvr.py score tasks.jsonl completions.jsonl` scores saved completions.
+- `train.py grpo` renders each task with the profile's served template, samples `--group` completions (default 4,
+  up to `--max-completion` 512 tokens), rewards them with the verifier and updates a LoRA adapter with TRL's
+  `GRPOTrainer` (learning rate 5e-6, no KL penalty by default: `--beta`). `--base` starts from an SFT round's merged
+  model, which is how round.sh's `grpo <name> <run> <from>` runs it; `--plan` prints the settings without a GPU. Each
+  step samples completions on the GPU with transformers, which is slow next to an inference server: on a 16 GB GPU,
+  Nemotron 3 Nano 4B took 18 to 55 s a step with prompts capped at 4096 tokens (`--max-tokens`, the grpo default),
+  so a few hundred tasks take hours.
+- Step-level tasks check one step at a time against a reference, not the whole turn against the world. For online RL
+  with the real tools and graders in the loop, NeMo Gym drives gbot through the
+  [NeMo Gym endpoint](#nemo-gym-endpoint).
 
 In code, `trainingRollouts(rollouts, { includeModels })`, `sftExamples(kept, { minReward, unrated, maxTokens })` (or
 `sftExamples(kept, 0.8)`), `judgeUnrated(rollouts, rubric, models)`, `trainingStats(examples)`, `replaySuite(rollouts, { agent })` and
-`preferencePairs(kept)` do the same. Serve the
+`preferencePairs(kept)`, `rewardGroups(kept)` and `rlvrTasks(kept, { minReward })` do the same. Serve the
 trained model behind an OpenAI-compatible server, add it under `providers`, and compare it with the model it learned
 from using `gbot eval sweep --gate` or `gbot eval compare` (see [Evaluating agents](#evaluating-agents)). For online RL, NeMo Gym drives
 gbot through the [NeMo Gym endpoint](#nemo-gym-endpoint).
@@ -1936,8 +2053,12 @@ one rated, one corrected and two unrated, kept with `includeModels: ["claude-*"]
 after a judge's scores.
 [traffic-replay](../examples/traffic-replay/src/main.ts) replays three live requests to two teacher models, two
 samples each, judges every answer, and turns the good ones into SFT examples.
-[training-round](../examples/training-round/src/main.ts) makes SFT examples from an eval's samples, shows their
-`session_id`s, and prints what each step of `training/round.sh` would run on the GPU machine.
+[training-round](../examples/training-round/src/main.ts) is an SFT round: it makes SFT examples from an eval's
+samples, shows their `session_id`s, and prints what each step of `training/round.sh` would run on the GPU machine,
+for Qwen3.5, for Nemotron (`GBOT_TRAIN_PROFILE`), and on the GPU machine itself (`GBOT_TRAIN_HOST=local`).
+[rlvr-round](../examples/rlvr-round/src/main.ts) is an RLVR round: four samples of a weather lookup, scored by
+`toolCalled` and `answerIncludes`, become rewards and GRPO advantages, the verified sample becomes two RLVR tasks,
+the verifier scores four completions of the first, and round.sh prints the grpo, merge and convert steps.
 
 The [providers-agent](../examples/providers-agent/src/main.ts) example runs one agent on a stand-in OpenAI-compatible
 server offline, and also on Claude, GPT and Grok when their keys are set.
@@ -2226,10 +2347,12 @@ examples. `omit` leaves members out, such as `["zoom"]`, and the request then tu
 Give each instance its own `name`.
 
 Treat everything on the screen as untrusted input, as with web pages fetched any other way. The VM holds no
-credentials. Approval gates for consequential actions, such as purchases or sending messages, come in milestone 5.
+credentials. Mark consequential actions, such as purchases or sending messages, with `requireApproval()` so the owner
+approves each call; see [Approvals](#approvals).
 
 Example: [computer-use](../examples/computer-use/src/main.ts). It runs a scripted model on `fakeDesktop()` offline,
-and Claude Opus 5.5 on the desktop image with `GBOT_FC=1` and `ANTHROPIC_API_KEY`.
+and Claude on the desktop image with `GBOT_FC=1` and `ANTHROPIC_API_KEY` (Haiku 5.5 unless `GBOT_MODEL` names
+another).
 
 ### Browser use
 
@@ -2313,7 +2436,7 @@ and the VM holds no credentials.
 the elements out in a column, so clicks by coordinate land too, and records each action in `actions`.
 
 Example: [browser-use](../examples/browser-use/src/main.ts). It runs a scripted model on `fakeBrowser()` offline, and
-Claude Opus 5.5 with `ANTHROPIC_API_KEY`: on the desktop image with `GBOT_FC=1`, or on a Chrome you started with
+Claude (Haiku 5.5 unless `GBOT_MODEL` names another) with `ANTHROPIC_API_KEY`: on the desktop image with `GBOT_FC=1`, or on a Chrome you started with
 `GBOT_CDP`.
 
 ### Watching the agent's screen
@@ -2361,8 +2484,9 @@ await view.close();
 ```
 
 `vnc` chooses the VNC server (default `{ host: "172.16.0.2", port: 5900 }`, the desktop VM on the first tap device),
-or is a function that names it for each new viewer. `gbot serve` without `view.vnc` shows the first agent's microVM on
-whichever tap device it took,
+or is a function that names it for each new viewer. For your own VM, pass its address once it has started,
+`{ host: computer.vm.address, port: 5900 }`, since another running VM may hold the first tap device. `gbot serve`
+without `view.vnc` shows the first agent's microVM on whichever tap device it took,
 `control: true` lets viewers act, `token` sets the token and `onLog` gets a line for each viewer that connects or
 leaves. `fakeVncServer(fakeDesktop())` serves a fake desktop over VNC, for tests and offline examples.
 
@@ -2438,6 +2562,12 @@ Patterns they show:
   only the screen, as a person would, which costs more tokens per step.
 - **Keep the browser on a leash.** `allowHosts` limits where `navigate` goes, and the sign-up site listens only inside
   the guest.
+- **Keep a run to study it.** By default each run is in a temporary directory, deleted at the end, with the VM
+  discarded. `GBOT_DATA=<dir>` keeps it there instead: `<agent>.sqlite`, with every entry, task and token count, and
+  `vm/`, with the VM's disk and the snapshot `close()` saves it to. Another run on the same directory opens the same
+  conversation and restores the same machine, so the agent sees its earlier turns and its earlier files. The same
+  holds for desktop-agent. Read a kept transcript with
+  `sqlite3 -readonly <dir>/<agent>.sqlite "select record from entries order by id" | jq -c '{kind}'`.
 
 ### Setting up the Firecracker host
 
@@ -2803,7 +2933,8 @@ export default defineSuite({
 
 **A simulated world.** Give the suite a `world` and each sample hosts the agent as `gbot serve` does, with routines,
 approvals, `send_email`, memory and the rest from `world.config`, on a clock the case moves. SendGrid and Telegram are
-fakes that record what was sent, and a policy answers approvals:
+fakes that record what was sent (a world never uses the config's bot token, webhook or SendGrid key, so a live config
+works as is), and a policy answers approvals:
 
 ```typescript
 import { approvalAsked, defineSuite, emailSent, routineScheduled, userHeard } from "@gbot/server";
@@ -2859,7 +2990,7 @@ export default defineSuite({
 | --- | --- |
 | `answerEquals(text, { ignoreCase? })` | The final answer equals the text, trimmed |
 | `answerIncludes(texts, { ignoreCase? })` | The final answer contains each text; the score is the share found |
-| `answerMatches(regex)` | The final answer matches |
+| `answerMatches(regex)` | The final answer matches (typographic quotes count as plain ones, so `/won't/` matches won’t) |
 | `answerJson(schema)` | The answer holds JSON (whole, in a fenced block, or from the first brace) that fits a JSON Schema or typebox type |
 | `toolCalled(name, { args?, min?, max? })` | The tool was called with arguments that contain `args` (strings may be regular expressions), `min` (default 1) to `max` times |
 | `toolNotCalled(name)`, `toolOrder(names)` | Never called; called in this order, other calls between allowed |
@@ -2904,8 +3035,10 @@ graders: [
   names another; a judge may use any provider the run's models have) the sample as text: each message, the tool calls
   with their outputs (clipped at `maxToolOutput`, default 2000 characters), each answer, later turns such as routine
   runs, and what a simulated world saw. It scores each criterion from 0 to 1 with a reason; the grade is the criteria's
-  weighted mean, and its reason lists them. Text inside the transcript is data to the judge, not instructions. An
-  answer that is not the JSON asked for marks the sample `error`. The judge's cost is in each grade's `costUsd` and the
+  weighted mean, and its reason lists them. Text inside the transcript is data to the judge, not instructions. Names
+  match ignoring case (a rubric's one criterion matches whatever the judge calls it), and a score may be a number or a
+  numeric string. A verdict that still cannot be read is asked for once more; a second one marks the sample `error`,
+  quoting the judge's reply. The judge's cost is in each grade's `costUsd` and the
   summary's `graderCostUsd`, apart from the agent's `costUsd`.
 - `gymVerify(url, { fields?, scale?, timeoutMs?, headers?, fetch? })` posts the sample's last turn to a NeMo Gym
   resources server's `<url>/verify`: `responses_create_params` and `response` from its rollout, plus the task's
@@ -2961,6 +3094,10 @@ gbot eval chaos src/suite.ts --kills 3 --seed 12 --faux
 - Cases send `input` messages (not `steps` or a `user`); suites with `world`, `machine` or `computer` are not supported
   yet. The suite module must export the suite (default or `suite`), and `fauxModels()` for `faux`.
 
+Example: [eval-chaos](../examples/eval-chaos/src/suite.ts) kills a billing agent's samples at seeded points:
+`effectsOnce()` catches `send_invoice`, wrongly marked replay-safe, sending twice, while `charge`, which checks the
+ledger by its task's ID, passes. `pnpm chaos:faux` in its directory runs it with `gbot eval chaos`.
+
 **Baselines and variants.** Gate a suite on a saved run, and compare versions of the agent side by side:
 
 ```bash
@@ -2982,6 +3119,11 @@ gbot eval run src/suite.ts --variants default,terse,claude-sonnet-5-5
   per variant. A name that is not a variant is a model: `claude-sonnet-5-5` (Anthropic) or `<provider>/<model>`, so a
   comparison may use another provider. `runSuite(suite, { variant: { name, ...changes } })` runs one; the summary
   names it in `variant`.
+
+Example: [eval-compare](../examples/eval-compare/src/suite.ts) gates a travel assistant on its committed
+[baseline.json](../examples/eval-compare/baseline.json), then runs the `default` and `terse` variants side by side;
+terse breaks the JSON case and fails the gate. `pnpm gate` in its directory is the CLI gate, and `pnpm variants` adds
+Sonnet 5.5 to the matrix (live).
 
 <a id="comparing-models-across-suites"></a>**Comparing models across suites.** `gbot eval sweep` runs several suites on the same variants and
 writes one report, `sweep.md`, with each suite's mean reward, pass rate (and pass^k), cost and errors per variant:
@@ -3043,6 +3185,10 @@ weekly routine, an email it cannot send) and fifteen for researcher (confidence,
 premise, a follow-up, answer length, and GitHub lookups). An agent with an MCP server gets a stand-in for it as a
 suite extension: tools with the names gbot gives the live server's tools (`mcp__github__list_issues` and so on) that
 answer from fixed data, so the cases run offline and grade which tool the model called.
+Its [sweep.config.ts](../examples/live-agent-evals/sweep.config.ts) names the llama.cpp server on the GPU machine
+under `providers.local`, so `gbot eval sweep src/*.suite.ts --config sweep.config.ts --variants
+local/qwen3.5-9b-r1,claude-haiku-5-5` compares a fine-tune with Claude; the server holds one 9B model at a time, so the
+base model gets its own run.
 
 **NeMo Gym.** `gymLines(suite)` (or `gbot eval gym`) writes a line per case with `responses_create_params.input` (the
 case's messages as user messages), `expected_answer` from the case's `expected`, `gbot_suite` and `gbot_case`.
@@ -3109,7 +3255,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `configuredAgent`, `configuredComputer` | `(agentConfig) => AgentDefinition`; `(config, agentConfig?) => env` | The agent with `model` applied; the computer the config names for it |
 | `openPostgres` | `({ url, schema }) => Promise<Storage>` | An agent's storage in a Postgres schema; fails if another process holds it. See [Postgres storage](#postgres-storage) |
 | `agentSchema` | `(agent, prefix = "gbot") => string` | The schema `gbot serve` uses for an agent |
-| `openAgentStorage`, `agentStorageName` | `(config, agent) => Promise<Storage>`, `(config, agent) => string` | An agent's storage as the config says (Postgres or SQLite), and where it is, for messages |
+| `openAgentStorage`, `agentStorageName` | `(config, agent) => Promise<Storage>`, `(config, agent) => string` | An agent's storage as the config says (Postgres or SQLite, locked to this process until `close()`), and where it is, for messages |
 | `PostgresDatabase`, `translate` | | The SQL facade over one `pg` connection, and SQLite-to-Postgres SQL translation |
 | `startGbot` | `(config, { models?, storage?, onReport?, onLog?, now?, setTimer?, retryDelaysMs?, sendgrid?, telegram?, telemetry? }?) => Promise<Gbot>` | What `gbot serve` runs; `Gbot` is `{ agents, agent(name), host, router, routines, approvals, sendEmail?, memory?, compaction?, mcp?, email?, telegram?, usage, telemetry, api, view?, close() }`. With several agents, `storage` is a function of the agent's name. `telemetry` replaces the one `config.telemetry` makes; the caller closes it |
 | `GbotTelemetry` | `new GbotTelemetry({ otlp?, serviceName?, spanIntervalMs?, metricIntervalMs?, maxQueuedSpans?, onLog? })` | gbot's OpenTelemetry adapter: `root`, `forAgent(name)` (the context for `AgentHostOptions.telemetry`), `onMeasure(listener)`, `prometheus()`, `flush()`, `close()`, `droppedSpans`. See [Telemetry, cost and budgets](#telemetry-cost-and-budgets) |
@@ -3205,7 +3351,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `RoutineTask`, `routineInput`, `nextRun`, `missedRuns`, `chooseRuns` | | The task and its scheduling rules, exported for tests |
 | CLI | `node packages/server/src/cli.ts serve [--config <file>] [--data <dir>] [--faux]` | Section 6 |
 | CLI | `node packages/server/src/cli.ts chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]` | Section 6; `pnpm gbot` from the repo root |
-| CLI | `node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--data <dir>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] \| --dpo] [--unrated clean\|judge] [--judge-model <ref>] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--out <file>]` | [Exporting rollouts](#exporting-rollouts), [Training an open-weights model](#training-an-open-weights-model) |
+| CLI | `node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--data <dir>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] \| --dpo \| --rlvr [--min-reward <r>]] [--unrated clean\|judge] [--judge-model <ref>] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--out <file>]` | [Exporting rollouts](#exporting-rollouts), [Training an open-weights model](#training-an-open-weights-model) |
 | CLI | `node packages/server/src/cli.ts eval run <suite-module> [--k <n>] [--model <provider/id>] [--variants <names>] [--baseline <file>] ...`; also `eval report`, `eval compare`, `eval chaos`, `eval gym` | [Evaluating agents](#evaluating-agents) |
 | CLI | `node packages/server/src/cli.ts eval capture <turn> [--config <file>] [--agent <name>] [--out <file>]` | [Feedback and online evaluation](#feedback-and-online-evaluation) |
 | CLI | `node packages/server/src/cli.ts eval replay [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--user <name>] [--model <id> \| --variants <models>] [--k <n>] [--context <n>] [--max-cases <n>] [--judge-model <ref>] [--world] [--machine local\|firecracker] [--out <dir>]` | [Training an open-weights model](#training-an-open-weights-model) |
@@ -3253,3 +3399,4 @@ Everything designed in [ARCHITECTURE.md](ARCHITECTURE.md) is built and documente
 | Stub MCP servers in a simulated world, and durability evals for suites with a world or a machine | [Evaluating agents](#evaluating-agents) |
 | The OAuth device flow, and a route to sign a user out of an MCP server | [OAuth sign-in](#oauth-sign-in) |
 | A remote computer host, so gbot can run on a machine without KVM | [ARCHITECTURE.md, open questions](ARCHITECTURE.md#open-questions) |
+| Agent-to-agent messaging (a `message_agent` tool) and NeMo Gym episode sessions | [TODO.md](TODO.md) |

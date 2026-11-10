@@ -77,14 +77,19 @@ export function answerEquals(
 	);
 }
 
-/** The final answer contains each text; the score is the share found. */
+/** Typographic quotes as plain ones: models write won’t as often as won't, and a pattern or text says one of them. */
+function plainQuotes(text: string): string {
+	return text.replace(/[\u2018\u2019\u02bc]/g, "'").replace(/[\u201c\u201d]/g, '"');
+}
+
+/** The final answer contains each text (typographic quotes count as plain ones); the score is the share found. */
 export function answerIncludes(
 	texts: string | readonly string[],
 	options: GraderOptions & { readonly ignoreCase?: boolean } = {},
 ): Grader {
 	const wanted = typeof texts === "string" ? [texts] : [...texts];
 	if (wanted.length === 0) throw new TypeError("answerIncludes needs at least one text");
-	const norm = (text: string) => (options.ignoreCase ? text.toLowerCase() : text);
+	const norm = (text: string) => plainQuotes(options.ignoreCase ? text.toLowerCase() : text);
 	return grader(
 		options.name ?? "answer includes",
 		(run) => {
@@ -99,12 +104,12 @@ export function answerIncludes(
 	);
 }
 
-/** The final answer matches the regular expression. */
+/** The final answer matches the regular expression; typographic quotes in the answer count as plain ones. */
 export function answerMatches(pattern: RegExp, options: GraderOptions = {}): Grader {
 	return grader(
 		options.name ?? `answer matches ${pattern}`,
 		(run) => {
-			const ok = new RegExp(pattern.source, pattern.flags.replace("g", "")).test(run.answer);
+			const ok = new RegExp(pattern.source, pattern.flags.replace("g", "")).test(plainQuotes(run.answer));
 			return pass(ok, ok ? "matched" : `got ${shorten(run.answer)}`);
 		},
 		options,

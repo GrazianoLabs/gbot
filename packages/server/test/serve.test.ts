@@ -1,22 +1,31 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels, type Models } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { defineTool, MemoryStorage } from "@earendil-works/pi-durable";
+import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { defineAgent } from "@gbot/sdk";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import {
+	AgentHost,
 	defineConfig,
 	echoModels,
 	type Gbot,
 	loadConfig,
+	MessageConflict,
+	MessageLogDoc,
 	type RouterEvent,
 	resolveConfig,
 	startGbot,
 } from "../src/index.ts";
+import { openSqlite } from "../src/serve.ts";
 
 const agent = defineAgent({ name: "api", model: { provider: "faux", modelId: "faux-1" } });
 const TOKEN = "test-token-0123456789";
@@ -33,7 +42,8 @@ describe("gbot server", () => {
 		await rm(dir, { recursive: true, force: true });
 	});
 
-	async function start(options: { models?: Models; batchMs?: number } = {}) {
+	/** `onDisk`: SQLite in `dir`, as `gbot serve` keeps it, so a second start opens what the first left. */
+	async function start(options: { models?: Models; batchMs?: number; onDisk?: boolean } = {}) {
 		const echo = echoModels();
 		const config = resolveConfig(
 			{
@@ -45,7 +55,10 @@ describe("gbot server", () => {
 			},
 			dir,
 		);
-		gbot = await startGbot(config, { models: options.models ?? echo.models, storage: new MemoryStorage() });
+		gbot = await startGbot(config, {
+			models: options.models ?? echo.models,
+			...(options.onDisk === true ? {} : { storage: new MemoryStorage() }),
+		});
 		return gbot;
 	}
 
@@ -111,6 +124,57 @@ describe("gbot server", () => {
 		const { items } = (await (await api("/v1/transcript")).json()) as { items: unknown[] };
 		expect(items).toHaveLength(2);
 		expect((await api("/v1/messages/http%3Anope")).status).toBe(404);
+	});
+
+	it("refuses a used ID with other text with 409, and answers 202 once a message is logged", async () => {
+		await start({ batchMs: 60_000 });
+		const post = (text: string) => api("/v1/messages", { method: "POST", body: JSON.stringify({ text, id: "m-1" }) });
+		const first = await post("first");
+		expect(first.status).toBe(202);
+		const log = await gbot!.host.harness.snapshot(MessageLogDoc, BACKGROUND_CONTEXT);
+		expect(Object.values(log?.conversations ?? {})[0]).toMatchObject({ "http:m-1": { text: "first" } });
+		const reused = await post("second");
+		expect(reused.status).toBe(409);
+		expect(await reused.json()).toMatchObject({ id: "http:m-1", error: expect.stringContaining("new ID") });
+		expect((await post("first")).status).toBe(202);
+	});
+
+	it("after a crash, submits what the router held, and still knows batched messages and their text", async () => {
+		// A first server batches two messages and stops: the batch is stored under batch:test:b1,test:b2.
+		await start({ batchMs: 60_000, onDisk: true });
+		gbot!.router.accept({ channel: "test", id: "b1", text: "b1" });
+		gbot!.router.accept({ channel: "test", id: "b2", text: "b2" });
+		await gbot!.close();
+		gbot = undefined;
+		// Then the log as a SIGKILL would leave it: one message still held, and a batch formed but not yet submitted.
+		const echo = echoModels();
+		const host = await AgentHost.open({
+			agent: { ...agent, model: echo.model },
+			storage: await openNodeSqliteStorage(join(dir, "api.sqlite")),
+			models: echo.models,
+		});
+		const hash = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
+		await host.root.commit(async (tx) => {
+			const log = await tx.doc(MessageLogDoc);
+			const messages = log.conversations[String(host.root.id)] ?? {};
+			messages["test:held"] = { hash: hash("held"), priority: "owner", text: "held" };
+			for (const id of ["f1", "f2"]) {
+				messages[`test:${id}`] = { hash: hash(id), priority: "owner", text: id, request: "batch:test:f1,test:f2" };
+			}
+			log.conversations[String(host.root.id)] = messages;
+		}, BACKGROUND_CONTEXT);
+		await host.close();
+
+		await start({ batchMs: 60_000, onDisk: true });
+		const router = gbot!.router;
+		expect(await router.wait("test:held")).toMatchObject({ status: "done", text: "echo: held" });
+		expect(await router.wait("test:f1")).toMatchObject({ status: "done", text: "echo: f1\n\nf2" });
+		// A retry of one batched message gets the batch's answer; the same ID with other text is refused.
+		expect(router.accept({ channel: "test", id: "b2", text: "b2" })).toBe("test:b2");
+		expect(await router.wait("test:b2")).toMatchObject({ status: "done", text: "echo: b1\n\nb2" });
+		expect(() => router.accept({ channel: "test", id: "b1", text: "other" })).toThrow(MessageConflict);
+		const { items } = (await (await api("/v1/transcript")).json()) as { items: { role: string }[] };
+		expect(items.filter((item) => item.role === "user")).toHaveLength(3);
 	});
 
 	it("batches messages that arrive together into one input, and pushes the answer over the WebSocket", async () => {
@@ -236,5 +300,28 @@ describe("gbot server", () => {
 		expect(config.file).toBe(file);
 		expect(() => defineConfig({ agent, router: { batchMs: -1 } })).toThrow(/batchMs/);
 		await expect(loadConfig(join(dir, "missing.ts"))).rejects.toThrow(/no config file/);
+	});
+});
+
+describe("storage lock", () => {
+	it("lets one process at a time open a SQLite storage, and takes over a lock its process left", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "gbot-lock-"));
+		const path = join(dir, "agent.sqlite");
+		try {
+			const storage = await openSqlite(path);
+			expect((await readFile(`${path}.lock`, "utf8")).trim()).toBe(String(process.pid));
+			await expect(openSqlite(path)).rejects.toThrow(`is in use by process ${process.pid} (this one)`);
+			await storage.close(BACKGROUND_CONTEXT);
+			expect(existsSync(`${path}.lock`)).toBe(false);
+
+			// A process killed with -9 leaves its lock: the next open takes it over.
+			const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+			await writeFile(`${path}.lock`, `${gone}\n`);
+			const again = await openSqlite(path);
+			expect((await readFile(`${path}.lock`, "utf8")).trim()).toBe(String(process.pid));
+			await again.close(BACKGROUND_CONTEXT);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
 	});
 });

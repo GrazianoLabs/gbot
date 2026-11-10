@@ -308,6 +308,9 @@ class FirecrackerVm implements MicroVm {
 			identityFile: files.key,
 			knownHostsFile: files.knownHosts,
 			hostKeyAlias: "gbot-vm",
+			// No ssh_config: Debian's sends LANG and LC_* after pi-env's `SendEnv=-*` clears them, and a locale the
+			// guest lacks makes its bash print a warning into every command's output.
+			configFile: "/dev/null",
 		};
 	}
 

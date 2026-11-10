@@ -5,8 +5,7 @@
 //
 // With ANTHROPIC_API_KEY set, Claude (Haiku 5.5 unless GBOT_MODEL names another) does the work; otherwise a faux
 // model scripted to call the same tools.
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
@@ -73,7 +72,10 @@ const at = (iso: string) => {
 	console.log(`-- clock ${iso}`);
 };
 
-const storage = await mkdtemp(join(tmpdir(), "gbot-routines-"));
+// Next to this example, so it can be read after the run; each run starts afresh.
+const storage = join(import.meta.dirname, "..", ".data");
+await rm(storage, { recursive: true, force: true });
+await mkdir(storage, { recursive: true });
 const config: GbotConfig = {
 	agent,
 	storage,
@@ -136,5 +138,5 @@ try {
 	console.log(`routines: ${await list()}`);
 } finally {
 	await gbot?.close();
-	await rm(storage, { recursive: true, force: true });
+	console.log(`storage: ${join(storage, "assistant.sqlite")}`);
 }

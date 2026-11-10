@@ -10,8 +10,10 @@ import type { AgentDefinition } from "@gbot/sdk";
 import type { AgentHost } from "./agent-host.ts";
 import type { ApprovalDecision, ApprovalRequest } from "./approvals.ts";
 import { type AgentConfig, resolveConfig } from "./config.ts";
-import type { RoutineInfo } from "./routines.ts";
+import { duration, type RoutineInfo } from "./routines.ts";
 import { type Gbot, openSqlite, startGbot } from "./serve.ts";
+
+export { duration };
 
 /** How an eval answers the agent's approval requests: always, never, or per request (`undefined` leaves it pending). */
 export type ApprovalPolicy =
@@ -101,18 +103,6 @@ export interface Turn {
 	readonly agent: string;
 }
 
-/** Parse `90m`, `2h`, `3d`, `45s`, `500ms` or a number of ms. */
-export function duration(value: string | number): number {
-	if (typeof value === "number") {
-		if (!(value >= 0)) throw new TypeError(`not a duration: ${value}`);
-		return value;
-	}
-	const match = /^(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)$/.exec(value.trim());
-	if (match === null) throw new TypeError(`not a duration: ${JSON.stringify(value)} (use 90m, 2h, 3d...)`);
-	const unit = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 }[match[2] as "ms" | "s" | "m" | "h" | "d"];
-	return Number(match[1]) * unit;
-}
-
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Open the world: the agent as `gbot serve` hosts it, in `dir`, with the fakes in place. */
@@ -176,12 +166,19 @@ export async function openWorld(options: {
 			computer: () => options.env as NonNullable<HarnessOptions["env"]>,
 			storage: options.dir,
 			http: { listen: "127.0.0.1:0", token: randomBytes(16).toString("hex") },
-			...(settings.email === undefined
-				? {}
-				: { email: { ...settings.email, apiKey: settings.email.apiKey ?? "eval-fake-key" } }),
+			...(settings.email === undefined ? {} : { email: { ...settings.email, apiKey: "eval-fake-key" } }),
+			// The world's Telegram is a fake, so it never gets the real bot token, secret or webhook, even when the config
+			// (or TELEGRAM_BOT_TOKEN) has them: a sample must not reach the real bot.
 			...(settings.telegram === undefined
 				? {}
-				: { telegram: { ...settings.telegram, botToken: settings.telegram.botToken ?? "0:eval-fake" } }),
+				: {
+						telegram: {
+							...settings.telegram,
+							botToken: "100000:eval-fake",
+							webhookSecret: "eval-fake-webhook-secret",
+							webhookUrl: undefined,
+						},
+					}),
 		},
 		options.dir,
 	);

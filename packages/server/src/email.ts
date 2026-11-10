@@ -85,7 +85,10 @@ export interface EmailChannelOptions extends EmailSettings {
 	readonly approvals?: Approvals;
 	/** Take the owner's `+1` or `-1` replies to answers as feedback; with `feedback.emailHint`, answers say so. */
 	readonly feedback?: Feedback;
-	/** SendGrid's API. Default `https://api.sendgrid.com`; tests point it at a fake. */
+	/**
+	 * SendGrid's API. Default: `SENDGRID_API_BASE`, else `https://api.sendgrid.com`. Tests point it at a fake; an EU
+	 * subuser uses `https://api.eu.sendgrid.com`.
+	 */
 	readonly apiBase?: string;
 	readonly fetch?: typeof fetch;
 	/** Lines worth logging: dropped mail, failed sends. */
@@ -257,6 +260,8 @@ export class EmailChannel {
 		if (text.trim() === "") return { dropped: "the email is empty" };
 		const user = this.members.get(sender);
 		const id = this.options.router.accept({
+			// The sender gives the ID, and a new gbot may read the same message differently: a repeat.
+			onConflict: "repeat",
 			channel: "email",
 			id: messageId ?? undefined,
 			text,
@@ -291,6 +296,8 @@ export class EmailChannel {
 			"</untrusted-email>",
 		].join("\n");
 		const id = this.options.router.accept({
+			// The sender gives the ID, and a new gbot may read the same message differently: a repeat.
+			onConflict: "repeat",
 			channel: "email",
 			id: messageId ?? undefined,
 			text,
@@ -313,7 +320,7 @@ export class EmailChannel {
 			headers.References = email.inReplyTo;
 		}
 		const response = await (this.options.fetch ?? fetch)(
-			`${this.options.apiBase ?? "https://api.sendgrid.com"}/v3/mail/send`,
+			`${this.options.apiBase ?? (process.env.SENDGRID_API_BASE || "https://api.sendgrid.com")}/v3/mail/send`,
 			{
 				method: "POST",
 				headers: { authorization: `Bearer ${this.apiKey}`, "content-type": "application/json" },

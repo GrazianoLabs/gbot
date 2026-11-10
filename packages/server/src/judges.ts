@@ -160,26 +160,42 @@ async function askJudge(
 ): Promise<Verdict> {
 	const model = models.getModel(ref.provider, ref.modelId);
 	if (model === undefined) throw new Error(`the judge's model ${ref.provider}/${ref.modelId} is not available`);
-	const message = await models.completeSimple(
-		model,
-		{
-			systemPrompt: JUDGE_SYSTEM,
-			messages: [
-				{
-					role: "user",
-					content: [{ type: "text", text: judgePrompt(transcript, criteria, options.context) }],
-					timestamp: Date.now(),
-				},
-			],
-		},
-		{ maxTokens: options.maxTokens ?? 2000, cacheRetention: "none" },
-	);
-	const costUsd = message.usage?.cost?.total ?? 0;
-	const text = message.content
-		.flatMap((part) => (part.type === "text" ? [part.text] : []))
-		.join("")
-		.trim();
-	const scores = parseVerdict(text, criteria);
+	const ask = async () => {
+		const message = await models.completeSimple(
+			model,
+			{
+				systemPrompt: JUDGE_SYSTEM,
+				messages: [
+					{
+						role: "user",
+						content: [{ type: "text", text: judgePrompt(transcript, criteria, options.context) }],
+						timestamp: Date.now(),
+					},
+				],
+			},
+			{ maxTokens: options.maxTokens ?? 2000, cacheRetention: "none" },
+		);
+		const text = message.content
+			.flatMap((part) => (part.type === "text" ? [part.text] : []))
+			.join("")
+			.trim();
+		return { text, stopReason: message.stopReason, costUsd: message.usage?.cost?.total ?? 0 };
+	};
+	// A verdict that cannot be read is asked for once more: judges now and then rename a criterion or stop mid-JSON.
+	let costUsd = 0;
+	let scores: ReturnType<typeof parseVerdict> | undefined;
+	for (let attempt = 1; scores === undefined; attempt++) {
+		const reply = await ask();
+		costUsd += reply.costUsd;
+		try {
+			scores = parseVerdict(reply.text, criteria);
+		} catch (error) {
+			if (attempt >= 2) {
+				const stopped = reply.stopReason === "length" ? " (the reply hit maxTokens)" : "";
+				throw new Error(`${(error as Error).message}${stopped}; the judge said: ${reply.text.slice(0, 500)}`);
+			}
+		}
+	}
 	const total = criteria.reduce((sum, criterion) => sum + (criterion.weight ?? 1), 0);
 	const score =
 		total === 0
@@ -286,12 +302,19 @@ function parseVerdict(
 ): { readonly name: string; readonly score: number; readonly reason: string }[] {
 	const found = jsonIn(text);
 	const list = (found?.value as { criteria?: unknown } | undefined)?.criteria;
-	if (!Array.isArray(list)) throw new Error(`the judge did not answer with criteria JSON: ${text.slice(0, 200)}`);
+	if (!Array.isArray(list)) throw new Error("the judge did not answer with criteria JSON");
+	const key = (name: unknown) =>
+		String(name ?? "")
+			.trim()
+			.toLowerCase();
 	return criteria.map((criterion) => {
-		const item = list.find((entry) => entry?.name === criterion.name) as
+		// By name, ignoring case; with one criterion, the one entry whatever it is called.
+		const item = (list.find((entry) => key(entry?.name) === key(criterion.name)) ??
+			(criteria.length === 1 && list.length === 1 ? list[0] : undefined)) as
 			| { score?: unknown; reason?: unknown }
 			| undefined;
-		const score = item?.score;
+		const given = item?.score;
+		const score = typeof given === "string" && given.trim() !== "" ? Number(given) : given;
 		if (typeof score !== "number" || !(score >= 0 && score <= 1)) {
 			throw new Error(`the judge gave no score from 0 to 1 for ${criterion.name}`);
 		}
