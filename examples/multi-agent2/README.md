@@ -43,14 +43,17 @@ pnpm check
 
 Keep the config in this directory. It imports `@gbot/server`, which resolves only inside the workspace.
 
-The `gbot` command is the CLI in the checkout, run by Node. Define it as an alias, and add the same line to
-`~/.bashrc` so new shells have it:
+The `gbot` command is the CLI in the checkout, run by Node. Define it as an alias, from the top of the checkout, and
+add it to `~/.bashrc` so new shells have it:
 
 ```bash
-alias gbot="node ~/gbot/packages/server/src/cli.ts"
-echo 'alias gbot="node ~/gbot/packages/server/src/cli.ts"' >> ~/.bashrc
+alias gbot="node $PWD/packages/server/src/cli.ts"
+echo "alias gbot=\"node $PWD/packages/server/src/cli.ts\"" >> ~/.bashrc
 gbot --help
 ```
+
+`$PWD` is the checkout's directory, wherever you cloned it. The double quotes expand it when the alias is defined,
+so the alias holds the full path and works from any directory.
 
 Check the install before adding any secret. This runs the config offline, on echo models, with a temporary storage
 and a fake SendGrid, and plays the owner over HTTP and email:
