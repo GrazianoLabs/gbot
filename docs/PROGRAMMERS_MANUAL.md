@@ -90,7 +90,7 @@ section of this manual it illustrates. All of them follow the same rules:
 | `GBOT_FC_IMAGE=desktop`, `GBOT_FC_JAILER=1` | `GBOT_FC_IMAGE`: vm-computer; `GBOT_FC_JAILER`: vm-computer, coding-agent, desktop-agent, eval-vm and the three real agents | The desktop image; run Firecracker under its [jailer](#running-firecracker-under-its-jailer) |
 | `GBOT_CDP` | browser-use | Drive a Chrome you started with remote debugging |
 | `GBOT_DATABASE_URL` | postgres-agent | Postgres instead of SQLite |
-| `GITHUB_TOKEN` | mcp-agent (`gbot.config.ts`) | Adds GitHub's MCP server, read-only |
+| `GITHUB_TOKEN` | mcp-agent, multi-agent2 (`gbot.config.ts`) | Adds GitHub's MCP server, read-only |
 | `GBOT_CHAOS_SEED` | eval-chaos | Another seed for the kill points (default 12) |
 | `GBOT_TOKEN`, `GBOT_EMAIL_*`, `SENDGRID_API_KEY`, `TELEGRAM_BOT_TOKEN`, `GBOT_TELEGRAM_*` | The `gbot.config.ts` files run with `serve` | The real channels; see [Running gbot on a server](#running-gbot-on-a-server) |
 
@@ -418,6 +418,22 @@ while it runs, it owns the agents' storage and chat refuses to open it.
 Example: [multi-agent](../examples/multi-agent/src/main.ts) serves two agents, talks to each over HTTP, and emails the
 researcher through the shared Inbound Parse URL. Its [`gbot.config.ts`](../examples/multi-agent/gbot.config.ts) runs
 the same agents with `gbot serve` (`--faux` offline), adding email only when `SENDGRID_API_KEY` is set.
+
+Example: [multi-agent2](../examples/multi-agent2/src/main.ts) is the milestone 4 server, as it runs on nucbox:
+mail-assistant (from email-agent) and the researcher on one server, with email, Telegram for mail-assistant, GitHub's
+read-only MCP server for the researcher and Honeycomb telemetry, each on when its secret is set. To run it on another
+machine, clone the repository, run `pnpm install`, put the secrets in `~/.env`, and:
+
+```bash
+source ~/.env
+export GBOT_TOKEN=... GBOT_EMAIL_FROM=bot@agent.example.com GBOT_RESEARCH_FROM=research@agent.example.com \
+  GBOT_EMAIL_OWNERS=you@example.com GBOT_TELEGRAM_OWNERS=<your user ID> \
+  GBOT_TELEGRAM_WEBHOOK_URL=https://gbot.example.com/v1/telegram/mail-assistant/webhook
+pnpm --filter @gbot/example-multi-agent2 serve
+```
+
+Only one machine at a time should serve the same addresses, bot and tunnel: stop the old server and its `cloudflared`
+before starting the new ones.
 
 ### Users and roles
 
@@ -1159,7 +1175,7 @@ touch ~/.config/gbot/gbot.env ~/.config/gbot/tunnel.env && chmod 600 ~/.config/g
 | `TELEGRAM_BOT_TOKEN`, `GBOT_TELEGRAM_SECRET` | `gbot.env` | [Telegram](#telegram): the bot's token from @BotFather, and the webhook secret (`openssl rand -hex 32`) |
 | `GBOT_TELEGRAM_OWNERS`, `GBOT_TELEGRAM_WEBHOOK_URL` | `gbot.env` | The telegram-agent config: the owners' user IDs separated by commas, and the public webhook URL |
 | `GBOT_VIEW_TOKEN` | `gbot.env` | The live view's link, when `view` is set |
-| `GBOT_RESEARCH_FROM`, `GBOT_RESEARCH_MODEL` | `gbot.env` | The multi-agent config: the researcher's address and model |
+| `GBOT_RESEARCH_FROM`, `GBOT_RESEARCH_MODEL` | `gbot.env` | The multi-agent and multi-agent2 configs: the researcher's address and model (multi-agent2 defaults to `GBOT_MODEL`) |
 | `GBOT_LISTEN` | `gbot.env` | The http-api config: where the API listens, default `127.0.0.1:8080` |
 | `TUNNEL_TOKEN` | `tunnel.env` | The Cloudflare Tunnel connector |
 
