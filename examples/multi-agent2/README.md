@@ -35,25 +35,29 @@ The server will be `https://gbot.example.com`, and the agents' addresses will be
 
 ### 1. Install
 
+Clone it wherever you like, and install:
+
 ```bash
-git clone https://github.com/marcoeg/gbot ~/gbot && cd ~/gbot
+git clone https://github.com/marcoeg/gbot && cd gbot
 pnpm install
 pnpm check
 ```
 
-Keep the config in this directory. It imports `@gbot/server`, which resolves only inside the workspace.
+Keep the config in `examples/multi-agent2`. It imports `@gbot/server`, which resolves only inside the workspace.
 
-The `gbot` command is the CLI in the checkout, run by Node. Define it as an alias, from the top of the checkout, and
-add it to `~/.bashrc` so new shells have it:
+From the top of the checkout, record where it is as `GBOT_REPO`, and define the `gbot` command, the CLI in the
+checkout run by Node, as an alias. Add both to `~/.bashrc` so new shells have them:
 
 ```bash
-alias gbot="node $PWD/packages/server/src/cli.ts"
-echo "alias gbot=\"node $PWD/packages/server/src/cli.ts\"" >> ~/.bashrc
+export GBOT_REPO=$PWD
+alias gbot="node $GBOT_REPO/packages/server/src/cli.ts"
+echo "export GBOT_REPO=$GBOT_REPO" >> ~/.bashrc
+echo "alias gbot=\"node $GBOT_REPO/packages/server/src/cli.ts\"" >> ~/.bashrc
 gbot --help
 ```
 
-`$PWD` is the checkout's directory, wherever you cloned it. The double quotes expand it when the alias is defined,
-so the alias holds the full path and works from any directory.
+The double quotes expand the path when the lines are written, so `~/.bashrc` holds the full path, and the alias works
+from any directory. The steps below use `$GBOT_REPO` wherever they need the checkout.
 
 Check the install before adding any secret. This runs the config offline, on echo models, with a temporary storage
 and a fake SendGrid, and plays the owner over HTTP and email:
@@ -205,7 +209,7 @@ reached, gbot logs it and carries on.
 ### 8. Start it by hand
 
 ```bash
-cd ~/gbot/examples/multi-agent2
+cd "$GBOT_REPO/examples/multi-agent2"
 (set -a; . ~/.config/gbot/gbot.env; gbot serve --data ~/.local/share/gbot/multi-agent2)
 ```
 
@@ -252,29 +256,29 @@ process <pid>`.
 
 Two systemd user services start gbot and the tunnel at boot, and restart them if they fail.
 
-`~/.config/systemd/user/gbot.service`:
+Write them with the commands below. The heredocs fill in the checkout's path and Node's at the time you run them,
+since systemd has neither your shell's variables nor its aliases (so `ExecStart` is `gbot serve` written out).
+`%h` is systemd's own name for your home directory.
 
-```ini
+```bash
+mkdir -p ~/.config/systemd/user
+cat > ~/.config/systemd/user/gbot.service <<EOF
 [Unit]
 Description=gbot multi-agent2
 After=network-online.target
 
 [Service]
-WorkingDirectory=%h/gbot/examples/multi-agent2
+WorkingDirectory=$GBOT_REPO/examples/multi-agent2
 EnvironmentFile=%h/.config/gbot/gbot.env
-# The full path to node: find it with `command -v node`. systemd has no aliases, so this is `gbot serve` written out.
-ExecStart=/usr/bin/node ../../packages/server/src/cli.ts serve --data %h/.local/share/gbot/multi-agent2
+ExecStart=$(command -v node) $GBOT_REPO/packages/server/src/cli.ts serve --data %h/.local/share/gbot/multi-agent2
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=60
 
 [Install]
 WantedBy=default.target
-```
-
-`~/.config/systemd/user/gbot-tunnel.service`:
-
-```ini
+EOF
+cat > ~/.config/systemd/user/gbot-tunnel.service <<EOF
 [Unit]
 Description=Cloudflare Tunnel for gbot
 After=network-online.target
@@ -287,7 +291,13 @@ RestartSec=5
 
 [Install]
 WantedBy=default.target
+EOF
+cat ~/.config/systemd/user/gbot.service    # check the paths it got
 ```
+
+If you later switch Node versions (with nvm, say), write `gbot.service` again: it names one Node binary.
+
+Then start them:
 
 ```bash
 systemctl --user daemon-reload
@@ -299,7 +309,7 @@ journalctl --user -u gbot -f          # gbot's log
 Stop any server you started by hand first: it holds port 8080 and the agents' storage, so the service would fail
 with `EADDRINUSE` or `... is in use by process <pid>`.
 
-To update: `cd ~/gbot && git pull && pnpm install && systemctl --user restart gbot`. The storage stays, and on start
+To update: `cd "$GBOT_REPO" && git pull && pnpm install && systemctl --user restart gbot`. The storage stays, and on start
 gbot finishes whatever the previous process accepted but didn't answer.
 
 ### Moving it to another machine
