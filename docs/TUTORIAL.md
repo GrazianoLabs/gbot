@@ -2429,13 +2429,91 @@ after 200 ms instead of 10 s, so the program doesn't wait.
 
 ### For real
 
-With a SendGrid account and a domain, follow the manual's [Email](PROGRAMMERS_MANUAL.md#email) setup: authenticate
-the domain for sending, make a Mail Send key, add the MX record, and give Inbound Parse your webhook's URL on a public
-host (the Cloudflare Tunnel, a later lesson). Then, compared with Part 1:
+To send real email you need one key, `SENDGRID_API_KEY`. SendGrid sends only from a domain you have proven is yours,
+so the key comes with some DNS records. For the agent to receive mail as well, which is how your emails reach it, it
+also needs a secret of your own and a public URL.
 
-- `SENDGRID_API_KEY` is the real key, and `SENDGRID_API_BASE` is unset.
-- `GBOT_EMAIL_SECRET` is a real secret, `openssl rand -hex 32`, the same as in the Inbound Parse URL.
-- `GBOT_EMAIL_FROM` and `GBOT_EMAIL_OWNERS` are your addresses, and `gbot serve` runs without `--faux`.
+| Variable | What it is | Needed for |
+| --- | --- | --- |
+| `SENDGRID_API_KEY` | A SendGrid API key with only **Mail Send**; it starts with `SG.` | Sending |
+| `GBOT_EMAIL_FROM` | The agent's address, on the domain you authenticated, such as `bot@agent.yourdomain.com` | Sending |
+| `GBOT_EMAIL_OWNERS` | Your addresses, separated by commas | Receiving: who may write to the agent |
+| `GBOT_EMAIL_SECRET` | Not a SendGrid key: a random string you make, which ends the webhook's URL | Receiving |
+| `ANTHROPIC_API_KEY` | Claude, so replies are answers rather than `--faux` echoes | Real answers |
+| `GBOT_TOKEN` | The HTTP API's token (lesson 6) | The API |
+
+`SENDGRID_API_BASE` stays unset, so the server talks to the real SendGrid.
+
+**1. Authenticate the domain.** In SendGrid, **Settings → Sender Authentication → Authenticate Your Domain**:
+
+- Use a subdomain such as `agent.yourdomain.com`, so your normal mail is untouched.
+- Turn link branding off.
+- Add the three CNAME records SendGrid shows to your DNS, as DNS only (on Cloudflare, the grey cloud, not proxied).
+
+**2. Make the key.** In **Settings → API Keys → Create API Key**:
+
+- Choose **Restricted Access**, and give only **Mail Send** Full Access.
+- Copy the key now: SendGrid shows it only once.
+
+A SendGrid account whose free trial ended can't send (`401 Maximum credits exceeded`) until it has a plan.
+
+**3. Put the secrets in an env file**, outside the repository and readable only by you (the manual's "Running gbot on
+a server" uses the same file):
+
+```bash
+mkdir -p ~/.config/gbot && chmod 700 ~/.config/gbot
+touch ~/.config/gbot/gbot.env && chmod 600 ~/.config/gbot/gbot.env
+openssl rand -hex 32     # twice: one for GBOT_TOKEN, one for GBOT_EMAIL_SECRET
+```
+
+`~/.config/gbot/gbot.env` holds `KEY=value` lines, without `export`:
+
+```text
+ANTHROPIC_API_KEY=sk-ant-...
+SENDGRID_API_KEY=SG....
+GBOT_TOKEN=<the first random hex>
+GBOT_EMAIL_SECRET=<the second random hex>
+GBOT_EMAIL_FROM=bot@agent.yourdomain.com
+GBOT_EMAIL_OWNERS=you@yourdomain.com
+```
+
+**4. Check the key, before gbot is involved.** One email straight through SendGrid's Mail Send API, to you:
+
+```bash
+(set -a; . ~/.config/gbot/gbot.env
+ curl -s -w '%{http_code}\n' https://api.sendgrid.com/v3/mail/send \
+   -H "Authorization: Bearer $SENDGRID_API_KEY" -H 'content-type: application/json' \
+   -d "{\"personalizations\":[{\"to\":[{\"email\":\"$GBOT_EMAIL_OWNERS\"}]}],\"from\":{\"email\":\"$GBOT_EMAIL_FROM\"},\"subject\":\"SendGrid test\",\"content\":[{\"type\":\"text/plain\",\"value\":\"It works.\"}]}")
+```
+
+`set -a` exports every variable the file sets, and the parentheses keep them in that subshell, out of your shell. The
+answer:
+
+| Code | Means |
+| --- | --- |
+| `202` | The key and the domain are fine: the email is on its way to your inbox |
+| `401` | A wrong key, or a trial that ended |
+| `403` | A key without Mail Send, or a `from` that is not on the authenticated domain |
+
+**5. Start the server with the file**, in `examples/email-agent`:
+
+```bash
+(set -a; . ~/.config/gbot/gbot.env; exec node ../../packages/server/src/cli.ts serve)
+```
+
+Only this process sees the secrets. It's the `gbot` alias written out, because `exec` doesn't expand aliases. Now the
+agent can send: replies, `send_to_user` notifications, and (with `email.send`, lesson 12) emails to others.
+
+**6. To receive mail**, three more things, all in the manual's [Email](PROGRAMMERS_MANUAL.md#email) section:
+
+- **An MX record** `agent.yourdomain.com → mx.sendgrid.net`, priority 10, DNS only, so mail for the domain goes to
+  SendGrid.
+- **A public URL for the server**, since SendGrid must reach the webhook: the Cloudflare Tunnel, a later lesson.
+- **Inbound Parse**, in **Settings → Inbound Parse → Add Host & URL**: the domain `agent.yourdomain.com`, the URL
+  `https://gbot.yourdomain.com/v1/email/inbound/<GBOT_EMAIL_SECRET>`, spam check off, and "POST the raw, full MIME
+  message" off.
+
+Then email `bot@agent.yourdomain.com` from an owner address, and the reply arrives in your mail client, threaded.
 
 ### Rules
 
