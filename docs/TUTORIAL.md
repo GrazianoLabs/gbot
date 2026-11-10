@@ -813,7 +813,8 @@ catches up on the ones it missed while it was down.
 - See why one process must own a storage. Schedule a reminder 60 s ahead and run `--wake` in two terminals at once.
   Both print `reminder: stand up and stretch`: the side effect runs twice. Whichever commits second fails with
   `SessionFailed: Session failed after a storage error`, caused by `Task 7 is already terminal`. Nothing stops a
-  second process from opening the file; gbot relies on you running one process per storage (one `gbot serve`).
+  second process from opening the file here, because this program opens it with pi-durable directly. gbot's own
+  commands lock the storage (lesson 8), so a second `gbot serve` or `gbot chat` is refused.
 - Look at the tasks of lesson 1's `hello.sqlite` again: `pi.generation` tasks are the same kind of record as this
   reminder.
 
@@ -943,7 +944,8 @@ agent (resumed cli:9b3f0034-012b-44b5-ac43-f1bbca8c0bee)> echo: kill me
 - **`--data <dir>`** keeps the storage elsewhere, for example one directory per experiment.
 - **With a config file** (`gbot chat --config gbot.config.ts`, from lesson 6), chat talks to the config's agent, with
   its model, computer, memory, MCP servers and approvals, and `--agent <name>` picks one of several. While a server
-  is stopped, chat can open its storage; never run both on one storage at once (lesson 4).
+  is stopped, chat can open its storage; while it runs, chat refuses, since one process owns a storage (lessons 4
+  and 8).
 - **Approvals:** when a tool needs approval, chat prints `approval> ...` and you answer `approve <code>` or `deny
   <code>` (lesson 11).
 - **`/compact`** summarizes the conversation so far, with optional instructions (`/compact keep the numbers`); it
@@ -1990,9 +1992,26 @@ gbot chat --faux --agent researcher
 gbot: researcher ready, storage /home/marco/Development/gbot/examples/multi-agent/.data/researcher.sqlite. Type a message; Ctrl-D to quit.
 ```
 
-`--agent` picks one from the config (default: the first). Stop the server first because one process owns a storage:
-`gbot chat` opens the same SQLite file the server has open, and does not check that nobody else has it. Two writers
-on one storage is the one thing pi-durable does not survive.
+`--agent` picks one from the config (default: the first). Stop the server first: one process owns a storage, and
+while the server runs, chat refuses to open it:
+
+```text
+gbot: /home/marco/Development/gbot/examples/multi-agent/.data/researcher.sqlite is in use by process 3658121: one process owns a storage, so stop the other (gbot serve or gbot chat) first
+```
+
+Two writers on one storage is the one thing pi-durable does not survive (lesson 4), and it does no locking across
+processes, so gbot does. While it has a storage open, a file next to it holds its process ID:
+
+```bash
+cat .data/researcher.sqlite.lock     # while the server runs
+```
+
+```text
+3658121
+```
+
+A second `gbot serve` or `gbot chat` finds the file, sees that process is alive, and stops. Ctrl-C removes the file.
+`kill -9` can't, so the file stays, but it names a process that is gone, and the next start takes it over.
 
 ### Part 2: the example, with email
 
@@ -2118,7 +2137,8 @@ went to no one.
 - **One secret for the Inbound Parse URL.** All agents' email channels must share `inboundSecret` (`GBOT_EMAIL_SECRET`).
 - **With several agents, use the names in clients.** The unscoped routes answer 404 as soon as there is a second
   agent. A client that will ever talk to more than one should use `/v1/agents/<name>/` from the start.
-- **One process per storage.** Stop `gbot serve` before `gbot chat` on the same config.
+- **One process per storage.** Stop `gbot serve` before `gbot chat` on the same config; the `.lock` file next to
+  each storage enforces it.
 
 ### Try it
 

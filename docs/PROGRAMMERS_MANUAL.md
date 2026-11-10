@@ -174,8 +174,12 @@ await host.close();
 again with the same ID, even after a restart, returns the same submission instead of a second run. Give every input
 that comes from outside (an HTTP request, an email, a Telegram update) a request ID derived from its source ID.
 
-One process owns a storage at a time. pi-durable does no cross-process locking, so never open the same SQLite file from
-two servers.
+One process owns a storage at a time. pi-durable does no cross-process locking, so gbot does: it opens an agent's SQLite
+file with a lock file next to it, `<name>.sqlite.lock`, holding the process's PID. A second `gbot serve`, `gbot chat`
+or `gbot export` on the same agent fails with `<file> is in use by process <pid>: one process owns a storage, so stop
+the other (gbot serve or gbot chat) first`. The lock goes at `close()` or when the process exits; one left by `kill -9`
+names a process that is gone, and the next open takes it over. A program that opens the file with pi-durable directly
+(`openNodeSqliteStorage`, as the first lessons' examples do) takes no lock, so keep it to one process yourself.
 
 ### After a crash
 
@@ -375,8 +379,8 @@ own: `setup.sh network` makes four (`GBOT_FC_TAPS` changes how many), and each c
 boot and keeps it, and so its guest address, until its `stateDir` is deleted. See
 [Tap devices](#tap-devices).
 
-`gbot chat --config <file> --agent <name>` talks to one of the agents (default: the first). Stop the server first: one
-process owns a storage, and `gbot chat` does not check whether the server has it open.
+`gbot chat --config <file> --agent <name>` talks to one of the agents (default: the first), once the server is stopped:
+while it runs, it owns the agents' storage and chat refuses to open it.
 
 Example: [multi-agent](../examples/multi-agent/src/main.ts) serves two agents, talks to each over HTTP, and emails the
 researcher through the shared Inbound Parse URL. Its [`gbot.config.ts`](../examples/multi-agent/gbot.config.ts) runs
@@ -3200,7 +3204,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `configuredAgent`, `configuredComputer` | `(agentConfig) => AgentDefinition`; `(config, agentConfig?) => env` | The agent with `model` applied; the computer the config names for it |
 | `openPostgres` | `({ url, schema }) => Promise<Storage>` | An agent's storage in a Postgres schema; fails if another process holds it. See [Postgres storage](#postgres-storage) |
 | `agentSchema` | `(agent, prefix = "gbot") => string` | The schema `gbot serve` uses for an agent |
-| `openAgentStorage`, `agentStorageName` | `(config, agent) => Promise<Storage>`, `(config, agent) => string` | An agent's storage as the config says (Postgres or SQLite), and where it is, for messages |
+| `openAgentStorage`, `agentStorageName` | `(config, agent) => Promise<Storage>`, `(config, agent) => string` | An agent's storage as the config says (Postgres or SQLite, locked to this process until `close()`), and where it is, for messages |
 | `PostgresDatabase`, `translate` | | The SQL facade over one `pg` connection, and SQLite-to-Postgres SQL translation |
 | `startGbot` | `(config, { models?, storage?, onReport?, onLog?, now?, setTimer?, retryDelaysMs?, sendgrid?, telegram?, telemetry? }?) => Promise<Gbot>` | What `gbot serve` runs; `Gbot` is `{ agents, agent(name), host, router, routines, approvals, sendEmail?, memory?, compaction?, mcp?, email?, telegram?, usage, telemetry, api, view?, close() }`. With several agents, `storage` is a function of the agent's name. `telemetry` replaces the one `config.telemetry` makes; the caller closes it |
 | `GbotTelemetry` | `new GbotTelemetry({ otlp?, serviceName?, spanIntervalMs?, metricIntervalMs?, maxQueuedSpans?, onLog? })` | gbot's OpenTelemetry adapter: `root`, `forAgent(name)` (the context for `AgentHostOptions.telemetry`), `onMeasure(listener)`, `prometheus()`, `flush()`, `close()`, `droppedSpans`. See [Telemetry, cost and budgets](#telemetry-cost-and-budgets) |

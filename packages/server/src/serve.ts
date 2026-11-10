@@ -1,6 +1,7 @@
 // `gbot serve` as a library: one agent, its router, the HTTP and WebSocket API, and optionally the live view.
+import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createModels, type Models, type Provider } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
@@ -657,8 +658,78 @@ export function agentStorageName(config: ResolvedConfig, agent: string): string 
 		: `Postgres schema ${agentSchema(agent, config.postgres.schemaPrefix)}`;
 }
 
-/** Imported when needed, so that commands without storage do not print Node's warning that SQLite is experimental. */
+/**
+ * Opens SQLite storage that only this process may use: one process owns a storage, and a second writer would corrupt
+ * it. `<path>.lock` holds the owner's PID until `close()`; a lock whose process is gone (after kill -9) is taken over.
+ * pi-durable is imported when needed, so that commands without storage do not print Node's warning that SQLite is
+ * experimental.
+ */
 export async function openSqlite(path: string): Promise<Storage> {
-	const { openNodeSqliteStorage } = await import("@earendil-works/pi-durable/storage/sqlite/node");
-	return await openNodeSqliteStorage(path);
+	await mkdir(dirname(path), { recursive: true });
+	const release = lockStorage(path);
+	try {
+		const { openNodeSqliteStorage } = await import("@earendil-works/pi-durable/storage/sqlite/node");
+		const storage = await openNodeSqliteStorage(path);
+		const close = storage.close.bind(storage);
+		storage.close = async (context) => {
+			try {
+				await close(context);
+			} finally {
+				release();
+			}
+		};
+		return storage;
+	} catch (error) {
+		release();
+		throw error;
+	}
+}
+
+/** Takes `<path>.lock` for this process, or throws if a live process holds it. Returns the release. */
+function lockStorage(path: string): () => void {
+	const lock = `${path}.lock`;
+	for (;;) {
+		try {
+			writeFileSync(lock, `${process.pid}\n`, { flag: "wx" });
+			break;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+		}
+		const pid = Number.parseInt(readFileSync(lock, "utf8"), 10);
+		if (Number.isInteger(pid) && alive(pid)) {
+			throw new Error(
+				`${path} is in use by process ${pid}${pid === process.pid ? " (this one)" : ""}: one process owns a storage, ` +
+					`so stop the other (gbot serve or gbot chat) first`,
+			);
+		}
+		unlinkSync(lock); // its process is gone: take the lock over
+	}
+	if (heldLocks.size === 0) process.once("exit", releaseAll);
+	heldLocks.add(lock);
+	return () => {
+		if (!heldLocks.delete(lock)) return;
+		if (heldLocks.size === 0) process.off("exit", releaseAll);
+		unlinkQuietly(lock);
+	};
+}
+
+// A process that exits without close() leaves no lock behind; kill -9 does, and the next open takes it over.
+const heldLocks = new Set<string>();
+function releaseAll(): void {
+	for (const lock of heldLocks) unlinkQuietly(lock);
+}
+
+function unlinkQuietly(path: string): void {
+	try {
+		unlinkSync(path);
+	} catch {}
+}
+
+function alive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "EPERM";
+	}
 }

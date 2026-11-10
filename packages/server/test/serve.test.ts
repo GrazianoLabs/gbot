@@ -1,5 +1,7 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -23,6 +25,7 @@ import {
 	resolveConfig,
 	startGbot,
 } from "../src/index.ts";
+import { openSqlite } from "../src/serve.ts";
 
 const agent = defineAgent({ name: "api", model: { provider: "faux", modelId: "faux-1" } });
 const TOKEN = "test-token-0123456789";
@@ -297,5 +300,28 @@ describe("gbot server", () => {
 		expect(config.file).toBe(file);
 		expect(() => defineConfig({ agent, router: { batchMs: -1 } })).toThrow(/batchMs/);
 		await expect(loadConfig(join(dir, "missing.ts"))).rejects.toThrow(/no config file/);
+	});
+});
+
+describe("storage lock", () => {
+	it("lets one process at a time open a SQLite storage, and takes over a lock its process left", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "gbot-lock-"));
+		const path = join(dir, "agent.sqlite");
+		try {
+			const storage = await openSqlite(path);
+			expect((await readFile(`${path}.lock`, "utf8")).trim()).toBe(String(process.pid));
+			await expect(openSqlite(path)).rejects.toThrow(`is in use by process ${process.pid} (this one)`);
+			await storage.close(BACKGROUND_CONTEXT);
+			expect(existsSync(`${path}.lock`)).toBe(false);
+
+			// A process killed with -9 leaves its lock: the next open takes it over.
+			const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+			await writeFile(`${path}.lock`, `${gone}\n`);
+			const again = await openSqlite(path);
+			expect((await readFile(`${path}.lock`, "utf8")).trim()).toBe(String(process.pid));
+			await again.close(BACKGROUND_CONTEXT);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
 	});
 });
