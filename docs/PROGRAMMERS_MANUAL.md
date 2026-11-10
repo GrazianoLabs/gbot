@@ -64,6 +64,36 @@ pnpm gbot view                                                            # watc
 pnpm --filter @gbot/example-http-api serve:faux                          # the HTTP and WebSocket API (section 6)
 ```
 
+<a id="running-the-examples"></a>**Running the examples.** Each of the 50 programs under `examples/` is listed, with
+what it shows and how to run it, in [examples/README.md](../examples/README.md), and has an `Example:` link in the
+section of this manual it illustrates. All of them follow the same rules:
+
+- **Offline by default.** Without `ANTHROPIC_API_KEY` an example runs on pi-ai's faux provider with a scripted model,
+  so it needs no network and no key. `test/examples.test.ts` runs every example this way and checks its output.
+- **Live with a key.** With `ANTHROPIC_API_KEY` set, the model-backed examples call Claude. They default to
+  **Claude Haiku 5.5** (`claude-haiku-5-5`), which keeps a live run cheap; `GBOT_MODEL` picks another, such as
+  `claude-sonnet-5-5` (or `claude-opus-5-5` for a verification run). A few examples fix their models in code because
+  the model is the point of the example: providers-agent, feedback-agent, gym-endpoint, live-training-data,
+  model-sweep, traffic-replay and the judges in eval-judge (Sonnet 5.5) and reviewed-shell (Haiku 5.5).
+- **On a microVM with `GBOT_FC=1`.** Examples that use a computer run on `testVm()`, `fakeDesktop()` or
+  `fakeBrowser()` unless `GBOT_FC=1` is set on a [prepared KVM host](#setting-up-the-firecracker-host).
+
+| Variable | Used by | What it does |
+| --- | --- | --- |
+| `ANTHROPIC_API_KEY` | Every model-backed example | Runs it live on Claude instead of the scripted model (reviewed-shell: only its reviewer) |
+| `GBOT_MODEL` | Most model-backed examples and their configs | The Claude model; default `claude-haiku-5-5` |
+| `OPENAI_API_KEY`, `XAI_API_KEY` | providers-agent (both), traffic-replay (`OPENAI_API_KEY`) | Also ask GPT and Grok |
+| `GBOT_COMPAT_URL`, `GBOT_COMPAT_MODEL`, `GBOT_COMPAT_KEY` | providers-agent, training-export | An OpenAI-compatible server (llama.cpp, vLLM, Ollama) and its model, instead of the stand-in the program plays |
+| `GBOT_COMPAT_URL`, `GBOT_COMPAT_BASE`, `GBOT_COMPAT_TUNED` | model-sweep | The server and the base and fine-tuned models to sweep |
+| `GBOT_LOCAL_URL`, `LLAMA_API_KEY` | live-agent-evals (`sweep.config.ts`) | The llama.cpp server the sweep's `local/` models are on, and its key |
+| `GBOT_FC=1` | vm-computer, coding-agent, computer-use, browser-use, live-view, desktop-agent, vm-mcp, user-computers, eval-vm and the three real agents (bugfix-agent, research-agent, signup-agent) | A Firecracker microVM instead of `testVm()` |
+| `GBOT_FC_IMAGE=desktop`, `GBOT_FC_JAILER=1` | `GBOT_FC_IMAGE`: vm-computer; `GBOT_FC_JAILER`: vm-computer, coding-agent, desktop-agent, eval-vm and the three real agents | The desktop image; run Firecracker under its [jailer](#running-firecracker-under-its-jailer) |
+| `GBOT_CDP` | browser-use | Drive a Chrome you started with remote debugging |
+| `GBOT_DATABASE_URL` | postgres-agent | Postgres instead of SQLite |
+| `GITHUB_TOKEN` | mcp-agent (`gbot.config.ts`) | Adds GitHub's MCP server, read-only |
+| `GBOT_CHAOS_SEED` | eval-chaos | Another seed for the kill points (default 12) |
+| `GBOT_TOKEN`, `GBOT_EMAIL_*`, `SENDGRID_API_KEY`, `TELEGRAM_BOT_TOKEN`, `GBOT_TELEGRAM_*` | The `gbot.config.ts` files run with `serve` | The real channels; see [Running gbot on a server](#running-gbot-on-a-server) |
+
 What runs where:
 
 | Platform | Runs |
@@ -136,6 +166,9 @@ export const assistant = defineAgent({
 (`agentChoices()`) and installs its extensions (`agentExtensions()`) when the agent is hosted. The stored conversation
 keeps only names; the code is resolved from the definition the current process loaded, so redeploying new tool code
 takes effect on the next turn.
+
+Example: [hello-agent](../examples/hello-agent/src/main.ts) defines an agent, hosts it on SQLite and asks it twice
+with the same request ID, which returns the stored answer instead of running the turn again.
 
 ## 5. Hosting an agent
 
@@ -2314,10 +2347,12 @@ examples. `omit` leaves members out, such as `["zoom"]`, and the request then tu
 Give each instance its own `name`.
 
 Treat everything on the screen as untrusted input, as with web pages fetched any other way. The VM holds no
-credentials. Approval gates for consequential actions, such as purchases or sending messages, come in milestone 5.
+credentials. Mark consequential actions, such as purchases or sending messages, with `requireApproval()` so the owner
+approves each call; see [Approvals](#approvals).
 
 Example: [computer-use](../examples/computer-use/src/main.ts). It runs a scripted model on `fakeDesktop()` offline,
-and Claude Opus 5.5 on the desktop image with `GBOT_FC=1` and `ANTHROPIC_API_KEY`.
+and Claude on the desktop image with `GBOT_FC=1` and `ANTHROPIC_API_KEY` (Haiku 5.5 unless `GBOT_MODEL` names
+another).
 
 ### Browser use
 
@@ -2401,7 +2436,7 @@ and the VM holds no credentials.
 the elements out in a column, so clicks by coordinate land too, and records each action in `actions`.
 
 Example: [browser-use](../examples/browser-use/src/main.ts). It runs a scripted model on `fakeBrowser()` offline, and
-Claude Opus 5.5 with `ANTHROPIC_API_KEY`: on the desktop image with `GBOT_FC=1`, or on a Chrome you started with
+Claude (Haiku 5.5 unless `GBOT_MODEL` names another) with `ANTHROPIC_API_KEY`: on the desktop image with `GBOT_FC=1`, or on a Chrome you started with
 `GBOT_CDP`.
 
 ### Watching the agent's screen
@@ -3059,6 +3094,10 @@ gbot eval chaos src/suite.ts --kills 3 --seed 12 --faux
 - Cases send `input` messages (not `steps` or a `user`); suites with `world`, `machine` or `computer` are not supported
   yet. The suite module must export the suite (default or `suite`), and `fauxModels()` for `faux`.
 
+Example: [eval-chaos](../examples/eval-chaos/src/suite.ts) kills a billing agent's samples at seeded points:
+`effectsOnce()` catches `send_invoice`, wrongly marked replay-safe, sending twice, while `charge`, which checks the
+ledger by its task's ID, passes. `pnpm chaos:faux` in its directory runs it with `gbot eval chaos`.
+
 **Baselines and variants.** Gate a suite on a saved run, and compare versions of the agent side by side:
 
 ```bash
@@ -3080,6 +3119,11 @@ gbot eval run src/suite.ts --variants default,terse,claude-sonnet-5-5
   per variant. A name that is not a variant is a model: `claude-sonnet-5-5` (Anthropic) or `<provider>/<model>`, so a
   comparison may use another provider. `runSuite(suite, { variant: { name, ...changes } })` runs one; the summary
   names it in `variant`.
+
+Example: [eval-compare](../examples/eval-compare/src/suite.ts) gates a travel assistant on its committed
+[baseline.json](../examples/eval-compare/baseline.json), then runs the `default` and `terse` variants side by side;
+terse breaks the JSON case and fails the gate. `pnpm gate` in its directory is the CLI gate, and `pnpm variants` adds
+Sonnet 5.5 to the matrix (live).
 
 <a id="comparing-models-across-suites"></a>**Comparing models across suites.** `gbot eval sweep` runs several suites on the same variants and
 writes one report, `sweep.md`, with each suite's mean reward, pass rate (and pass^k), cost and errors per variant:
@@ -3355,3 +3399,4 @@ Everything designed in [ARCHITECTURE.md](ARCHITECTURE.md) is built and documente
 | Stub MCP servers in a simulated world, and durability evals for suites with a world or a machine | [Evaluating agents](#evaluating-agents) |
 | The OAuth device flow, and a route to sign a user out of an MCP server | [OAuth sign-in](#oauth-sign-in) |
 | A remote computer host, so gbot can run on a machine without KVM | [ARCHITECTURE.md, open questions](ARCHITECTURE.md#open-questions) |
+| Agent-to-agent messaging (a `message_agent` tool) and NeMo Gym episode sessions | [TODO.md](TODO.md) |

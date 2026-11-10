@@ -33,8 +33,10 @@ The system has three parts:
 > shell-command review, secrets, helpers and Postgres; evaluation (suites, graders, clean machines per sample, a
 > simulated world, an LLM judge, baselines, durability evals, feedback as rewards, a NeMo Gym endpoint); and several
 > users with roles, models beyond Anthropic (OpenAI, xAI's Grok, OpenRouter and your own OpenAI-compatible server), a
-> model per job, a computer per user, MCP servers inside the VM and OAuth sign-in to MCP servers. The API can still
-> change.
+> model per job, a computer per user, MCP servers inside the VM and OAuth sign-in to MCP servers; and training an
+> open-weights model on the agent's own traffic (SFT and DPO data from evals and live turns, replay to teacher models,
+> supervised and GRPO fine-tuning rounds with `training/round.sh`, and model sweeps gated on the base model). The API
+> can still change.
 
 ## Layout
 
@@ -45,6 +47,7 @@ The system has three parts:
 | `packages/server` | `@gbot/server` | `AgentHost`: one agent on one Harness, with recovery on open; `startGbot()`: one or more agents with their users, router, routines, email and Telegram channels, MCP servers and the HTTP API; model providers and the model per job; evals; `startViewServer()`; the `gbot serve`, `gbot chat`, `gbot view`, `gbot export` and `gbot eval` CLI |
 | `examples/` | | Runnable examples; see [examples/README.md](examples/README.md) |
 | `infra/firecracker` | | `setup.sh` prepares a KVM host to run the agent's microVMs; `gbot-jail`, the jailer's root helper |
+| `training/` | | The fine-tuning trainer for open-weights models (Qwen 3.5, Nemotron 3 Nano): `round.sh` and the Python prep, SFT and GRPO scripts; see [training/README.md](training/README.md) |
 
 ## Getting started
 
@@ -61,6 +64,24 @@ pnpm --filter @gbot/example-http-api serve:faux                  # gbot serve: t
 
 Every example runs offline. To run an agent around the clock, reachable over HTTP, email and Telegram through a
 Cloudflare Tunnel, follow [Running gbot on a server](docs/PROGRAMMERS_MANUAL.md#running-gbot-on-a-server).
+
+## Examples
+
+[examples/README.md](examples/README.md) lists all 50 examples with what each shows and its run command. Each runs
+offline on a scripted model; with `ANTHROPIC_API_KEY` set the model-backed ones call Claude Haiku 5.5, and
+`GBOT_MODEL` picks another model, such as `claude-sonnet-5-5`. The other variables they read are in
+[Running the examples](docs/PROGRAMMERS_MANUAL.md#running-the-examples). Where to start:
+
+| Area | Examples |
+| --- | --- |
+| Real agents on a microVM | [bugfix-agent](examples/bugfix-agent/src/main.ts), [research-agent](examples/research-agent/src/main.ts), [signup-agent](examples/signup-agent/src/main.ts) |
+| Defining and hosting an agent | [hello-agent](examples/hello-agent/src/main.ts), [custom-tool](examples/custom-tool/src/main.ts), [durable-reminder](examples/durable-reminder/src/main.ts), [crash-recovery](examples/crash-recovery/src/main.ts), [cli-chat](examples/cli-chat/src/agent.ts) |
+| The server and its channels | [http-api](examples/http-api/src/main.ts), [routines](examples/routines/src/main.ts), [email-agent](examples/email-agent/src/main.ts), [telegram-agent](examples/telegram-agent/src/main.ts), [multi-agent](examples/multi-agent/src/main.ts), [users-agent](examples/users-agent/src/main.ts), [postgres-agent](examples/postgres-agent/src/main.ts), [telemetry](examples/telemetry/src/main.ts) |
+| Tools, safety and context | [approval-agent](examples/approval-agent/src/main.ts), [outreach-agent](examples/outreach-agent/src/main.ts), [reviewed-shell](examples/reviewed-shell/src/main.ts), [secrets-agent](examples/secrets-agent/src/main.ts), [helpers-agent](examples/helpers-agent/src/main.ts), [memory-agent](examples/memory-agent/src/main.ts), [context-agent](examples/context-agent/src/main.ts) |
+| MCP | [mcp-agent](examples/mcp-agent/src/main.ts), [mcp-oauth](examples/mcp-oauth/src/main.ts), [vm-mcp](examples/vm-mcp/src/main.ts) |
+| The agent's computer | [vm-computer](examples/vm-computer/src/main.ts), [coding-agent](examples/coding-agent/src/main.ts), [user-computers](examples/user-computers/src/main.ts), [computer-use](examples/computer-use/src/main.ts), [browser-use](examples/browser-use/src/main.ts), [live-view](examples/live-view/src/main.ts), [desktop-agent](examples/desktop-agent/src/main.ts) |
+| Evaluation | [eval-basics](examples/eval-basics/src/suite.ts), [eval-vm](examples/eval-vm/src/suite.ts), [eval-world](examples/eval-world/src/suite.ts), [eval-judge](examples/eval-judge/src/suite.ts), [eval-compare](examples/eval-compare/src/suite.ts), [eval-chaos](examples/eval-chaos/src/suite.ts), [live-agent-evals](examples/live-agent-evals/src/main.ts), [feedback-agent](examples/feedback-agent/src/main.ts), [gym-endpoint](examples/gym-endpoint/src/main.ts), [rollout-export](examples/rollout-export/src/main.ts) |
+| Other models and training | [providers-agent](examples/providers-agent/src/main.ts), [training-export](examples/training-export/src/main.ts), [live-training-data](examples/live-training-data/src/main.ts), [traffic-replay](examples/traffic-replay/src/main.ts), [model-sweep](examples/model-sweep/src/main.ts), [training-round](examples/training-round/src/main.ts), [rlvr-round](examples/rlvr-round/src/main.ts) |
 
 ## Keeping gbot running after a reboot
 

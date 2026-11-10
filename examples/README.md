@@ -5,6 +5,10 @@ scripted model, so they run offline and in CI. With the key set, the model-backe
 [providers-agent](providers-agent/src/main.ts) also uses `OPENAI_API_KEY` and `XAI_API_KEY` when they are set. Offline, every
 example runs on Linux or macOS; the `GBOT_FC=1` paths need a Linux x86_64 host with KVM.
 
+Live, the model-backed examples use Claude Haiku 5.5 unless `GBOT_MODEL` names another model, such as
+`claude-sonnet-5-5`; the few that fix their models in code, and every other variable the examples read, are listed in
+[Running the examples](../docs/PROGRAMMERS_MANUAL.md#running-the-examples).
+
 The three **real agents** (`bugfix-agent`, `research-agent`, `signup-agent`) are the place to start for what gbot is
 for: Claude does an open-ended task on its own Firecracker microVM, and the program then checks the outcome itself
 instead of trusting the agent's answer. They use Claude Haiku 5.5 unless `GBOT_MODEL` names another. Run them on a
