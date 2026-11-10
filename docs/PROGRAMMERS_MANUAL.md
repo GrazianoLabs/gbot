@@ -421,8 +421,9 @@ the same agents with `gbot serve` (`--faux` offline), adding email only when `SE
 
 Example: [multi-agent2](../examples/multi-agent2/src/main.ts) is the milestone 4 server, as it runs on nucbox:
 mail-assistant (from email-agent) and the researcher on one server, with email, Telegram for mail-assistant, GitHub's
-read-only MCP server for the researcher and Honeycomb telemetry, each on when its secret is set. To run it on another
-machine, clone the repository, run `pnpm install`, put the secrets in `~/.env`, and:
+read-only MCP server for the researcher and Honeycomb telemetry, each on when its secret is set. Its
+[README](../examples/multi-agent2/README.md) walks through it offline and then sets it up on a server. To run it on
+another machine, clone the repository, run `pnpm install`, put the secrets in `~/.env`, and:
 
 ```bash
 source ~/.env
