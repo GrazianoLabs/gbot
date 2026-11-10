@@ -508,6 +508,15 @@ importers:
         specifier: workspace:*
         version: link:../../packages/server
 
+  examples/multi-agent2:
+    dependencies:
+      '@gbot/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+      '@gbot/server':
+        specifier: workspace:*
+        version: link:../../packages/server
+
   examples/outreach-agent:
     dependencies:
       '@earendil-works/pi-ai':

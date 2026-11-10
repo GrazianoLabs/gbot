@@ -363,6 +363,16 @@ describe("examples", () => {
 		expect(out).toContain("replies sent: 1");
 	});
 
+	it("multi-agent2 serves mail-assistant and researcher and routes email to each", async () => {
+		const out = await example("multi-agent2");
+		expect(out).toContain('agents: ["mail-assistant","researcher"]');
+		expect(out).toContain('http mail-assistant: "echo: Hello mail-assistant"');
+		expect(out).toContain('http researcher: "echo: Hello researcher"');
+		expect(out).toContain('sendgrid: from gbot-assistant <bot@agent.example.com>, "Re: A question"');
+		expect(out).toContain('sendgrid: from gbot-researcher <research@agent.example.com>, "Re: A question"');
+		expect(out).toContain("replies sent: 2");
+	});
+
 	it("approval-agent runs a gated tool only after the owner approves, and tells the agent when denied", async () => {
 		const out = await example("approval-agent");
 		expect(out).toContain("blog-assistant asks to run publish_post.");
