@@ -12,118 +12,20 @@ One gbot server that hosts two always-on agents, reachable from anywhere:
 Both agents share one process, one port, one Cloudflare Tunnel, one SendGrid domain and one Inbound Parse URL. Each
 keeps its own SQLite storage, transcript and memory. This is the setup that runs on nucbox.
 
+This README sets it up for real, on a machine that stays on, reachable from anywhere. The
+[Programmer's Manual](../../docs/PROGRAMMERS_MANUAL.md) has the full reference for each piece.
+
 | File | What it is |
 | --- | --- |
 | [`gbot.config.ts`](gbot.config.ts) | The server's config, read by `gbot serve` |
-| [`src/main.ts`](src/main.ts) | The same config run offline, as a test you can read |
+| [`src/main.ts`](src/main.ts) | The same config run offline with a fake SendGrid: the check in step 1, and the example's test |
 | [`package.json`](package.json) | `start` runs `src/main.ts`, and `serve` runs `gbot serve` in this directory |
 
-The first part of this README is a tutorial that runs everything on your laptop, offline. The second part puts the
-agents on a server, on the internet. The [Programmer's Manual](../../docs/PROGRAMMERS_MANUAL.md) has the full
-reference for each piece.
+## Set it up
 
----
+### What you need
 
-## Part 1: Tutorial
-
-You need Node.js 22.19 or later and pnpm 10. Clone the repository and install once:
-
-```bash
-git clone https://github.com/marcoeg/gbot ~/gbot
-cd ~/gbot
-pnpm install
-```
-
-### Step 1: Run the example offline
-
-```bash
-pnpm --filter @gbot/example-multi-agent2 start
-```
-
-Without `ANTHROPIC_API_KEY`, both agents run on an echo model that repeats what it is given. That way you can watch
-the plumbing without spending anything. The program starts the server from `gbot.config.ts` with a temporary storage
-and a fake SendGrid. Then it plays the owner. You should see:
-
-```text
-agents: ["mail-assistant","researcher"]
-http mail-assistant: "echo: Hello mail-assistant"
-http researcher: "echo: Hello researcher"
-webhook 200: email to mail-assistant
-webhook 200: email to the researcher
-sendgrid: from gbot-assistant <bot@agent.example.com>, "Re: A question": "echo: Subject: A question\n\nWhat do you do?"
-sendgrid: from gbot-researcher <research@agent.example.com>, "Re: A question": "echo: Subject: A question\n\nWhat do you do?"
-replies sent: 2
-```
-
-Line by line:
-
-1. `GET /v1/agents` lists the agents this server hosts.
-2. Each agent has its own API under `/v1/agents/<name>/`. A `POST .../messages` with `"wait": true` returns the answer.
-3. Two emails arrive at the **same** Inbound Parse URL, one addressed to `bot@`, the other to `research@`. gbot sends
-   each email to the agent whose address it was sent to.
-4. Each agent replies as `Re: <subject>` from its own address, with its own display name. Here the fake SendGrid
-   prints the reply instead of sending it.
-
-Set `ANTHROPIC_API_KEY` and run it again, and Claude Haiku 5.5 writes the answers instead.
-
-### Step 2: Run the real server, still on your machine
-
-`src/main.ts` is a test. The real thing is `gbot serve`, which reads `gbot.config.ts` and runs until you stop it:
-
-```bash
-cd ~/gbot/examples/multi-agent2
-export GBOT_TOKEN=$(openssl rand -hex 32)
-node ../../packages/server/src/cli.ts serve --faux
-```
-
-`--faux` uses echo models, so you don't need any keys. `pnpm serve` runs the same command. The server prints:
-
-```text
-gbot: mail-assistant, researcher serving on http://127.0.0.1:8080, storage .../examples/multi-agent2/.data
-```
-
-In a second terminal, use the same `GBOT_TOKEN`:
-
-```bash
-curl -s localhost:8080/v1/health
-curl -s localhost:8080/v1/agents/researcher/messages \
-  -H "Authorization: Bearer $GBOT_TOKEN" -H 'content-type: application/json' \
-  -d '{"text":"What can you do?","wait":true}'
-```
-
-While the server is stopped, you can also talk to one agent in the terminal:
-`node ../../packages/server/src/cli.ts chat --config gbot.config.ts --agent mail-assistant --faux`.
-
-Stop the server with Ctrl-C and start it again. Nothing is lost: the storage in `.data/` holds one SQLite file per
-agent (`mail-assistant.sqlite`, `researcher.sqlite`) with its transcript, memory and pending work.
-
-### Step 3: Read the config
-
-[`gbot.config.ts`](gbot.config.ts) is short. These are the ideas in it:
-
-- **`agents: [...]`** lists the agents one server hosts. Each entry has its own `agent`, `model` and channels.
-- **Every secret comes from the environment.** Nothing in the file is specific to one machine, so the same file
-  runs on your laptop, on nucbox, or anywhere else.
-- **Each channel turns on only when its secret is set:**
-
-  | Set this | And you get |
-  | --- | --- |
-  | `ANTHROPIC_API_KEY` | Claude answers (without it, `gbot serve` needs `--faux`) |
-  | `SENDGRID_API_KEY` | Email for both agents, from `GBOT_EMAIL_FROM` and `GBOT_RESEARCH_FROM` |
-  | `TELEGRAM_BOT_TOKEN` | Telegram for mail-assistant |
-  | `GITHUB_TOKEN` | GitHub's MCP server for the researcher, read-only (`x-mcp-readonly`) |
-  | `HONEYCOMB_API_KEY` | Traces and metrics sent to Honeycomb |
-
-- **The model** is `GBOT_MODEL` for both agents (default `claude-haiku-5-5`). `GBOT_RESEARCH_MODEL` gives the
-  researcher another model, such as `claude-sonnet-5-5`.
-
----
-
-## Part 2: Set it up for real
-
-What you need:
-
-- A Linux machine that stays on. It needs no open port and no root.
+- A Linux machine that stays on, with Node.js 22.19 or later and pnpm 10. It needs no open port and no root.
 - A domain whose DNS is on Cloudflare (the free plan is enough). Below, `example.com` stands for it.
 - An Anthropic API key.
 - For email, a SendGrid account. For Telegram, a Telegram account. For GitHub lookups, a GitHub account.
@@ -141,6 +43,27 @@ pnpm check
 
 Keep the config in this directory. It imports `@gbot/server`, which resolves only inside the workspace.
 
+Check the install before adding any secret. This runs the config offline, on echo models, with a temporary storage
+and a fake SendGrid, and plays the owner over HTTP and email:
+
+```bash
+pnpm --filter @gbot/example-multi-agent2 start
+```
+
+```text
+agents: ["mail-assistant","researcher"]
+http mail-assistant: "echo: Hello mail-assistant"
+http researcher: "echo: Hello researcher"
+webhook 200: email to mail-assistant
+webhook 200: email to the researcher
+sendgrid: from gbot-assistant <bot@agent.example.com>, "Re: A question": "echo: Subject: A question\n\nWhat do you do?"
+sendgrid: from gbot-researcher <research@agent.example.com>, "Re: A question": "echo: Subject: A question\n\nWhat do you do?"
+replies sent: 2
+```
+
+Each agent answers under its own `/v1/agents/<name>/`, and two emails to the same Inbound Parse URL reach the agent
+each was addressed to, which replies from its own address. If you see this, Node, pnpm and the workspace are right.
+
 ### 2. Make the secrets file
 
 Keep the secrets outside the repository, readable only by you:
@@ -149,6 +72,20 @@ Keep the secrets outside the repository, readable only by you:
 mkdir -p ~/.config/gbot && chmod 700 ~/.config/gbot
 touch ~/.config/gbot/gbot.env ~/.config/gbot/tunnel.env && chmod 600 ~/.config/gbot/*.env
 ```
+
+`gbot.config.ts` reads every secret and address from the environment, so nothing in it is specific to one machine.
+Each channel turns on only when its secret is set:
+
+| Set this | And you get |
+| --- | --- |
+| `ANTHROPIC_API_KEY` | Claude answers (without it, `gbot serve` needs `--faux`) |
+| `SENDGRID_API_KEY` | Email for both agents, from `GBOT_EMAIL_FROM` and `GBOT_RESEARCH_FROM` |
+| `TELEGRAM_BOT_TOKEN` | Telegram for mail-assistant |
+| `GITHUB_TOKEN` | GitHub's MCP server for the researcher, read-only (`x-mcp-readonly`) |
+| `HONEYCOMB_API_KEY` | Traces and metrics sent to Honeycomb |
+
+The model is `GBOT_MODEL` for both agents (default `claude-haiku-5-5`); `GBOT_RESEARCH_MODEL` gives the researcher
+another, such as `claude-sonnet-5-5`.
 
 `~/.config/gbot/gbot.env` holds `KEY=value` lines, with no `export`. These are all the variables this config reads:
 
@@ -269,11 +206,34 @@ curl -s localhost:8080/v1/health                  # gbot: {"ok":true,"agents":["
 curl -s https://gbot.example.com/v1/health        # the tunnel, from any network
 ```
 
+Then ask an agent over the API, through the tunnel, with the token from `gbot.env`:
+
+```bash
+(set -a; . ~/.config/gbot/gbot.env
+ curl -s https://gbot.example.com/v1/agents/researcher/messages \
+   -H "Authorization: Bearer $GBOT_TOKEN" -H 'content-type: application/json' \
+   -d '{"text":"What can you do?","wait":true}')
+```
+
 Then try each channel:
 
 - Email `bot@agent.example.com` from your owner address, and wait for a reply in the same thread.
 - Email `research@agent.example.com` and ask about a GitHub repository.
 - Open your bot in Telegram, press **Start**, and send it a message.
+
+Stop the server with Ctrl-C and start it again: nothing is lost. The `--data` directory holds one SQLite file per
+agent (`mail-assistant.sqlite`, `researcher.sqlite`) with its transcript, memory and pending work, and on start gbot
+finishes whatever it had accepted but not answered.
+
+While the server is stopped, you can also talk to one agent in the terminal, on the same storage:
+
+```bash
+(set -a; . ~/.config/gbot/gbot.env; exec node ../../packages/server/src/cli.ts chat --config gbot.config.ts \
+  --agent mail-assistant --data ~/.local/share/gbot/multi-agent2)
+```
+
+Only while it is stopped: one process owns a storage, and while the server runs, chat refuses with `... is in use by
+process <pid>`.
 
 ### 9. Keep it running
 
@@ -323,7 +283,8 @@ loginctl enable-linger "$USER"        # start them at boot, before anyone logs i
 journalctl --user -u gbot -f          # gbot's log
 ```
 
-Stop any servers you started by hand first, or the service can't take port 8080.
+Stop any server you started by hand first: it holds port 8080 and the agents' storage, so the service would fail
+with `EADDRINUSE` or `... is in use by process <pid>`.
 
 To update: `cd ~/gbot && git pull && pnpm install && systemctl --user restart gbot`. The storage stays, and on start
 gbot finishes whatever the previous process accepted but didn't answer.
@@ -348,6 +309,7 @@ is split between them. To move the server:
 | The public health check gets `502` | `cloudflared` runs, but gbot doesn't, or it listens on another port |
 | The public health check gets `530` (error 1033) | `cloudflared` is not running |
 | `401` from the API | The client's token is not `GBOT_TOKEN` |
+| `... .sqlite is in use by process <pid>` | Another `gbot serve` or `gbot chat` has the agent's storage open: the service, or one started by hand |
 | An email gets no reply, and the log says `email: dropped` | The sender is not in `GBOT_EMAIL_OWNERS`, or it failed DKIM and SPF |
 | `email: dropped: no agent has the address ...` | The email went to an address that is neither `GBOT_EMAIL_FROM` nor `GBOT_RESEARCH_FROM` |
 | The start stops with a Telegram error | A wrong `TELEGRAM_BOT_TOKEN`, or `GBOT_TELEGRAM_WEBHOOK_URL` is not reachable through the tunnel |
