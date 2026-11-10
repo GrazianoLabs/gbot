@@ -43,6 +43,15 @@ pnpm check
 
 Keep the config in this directory. It imports `@gbot/server`, which resolves only inside the workspace.
 
+The `gbot` command is the CLI in the checkout, run by Node. Define it as an alias, and add the same line to
+`~/.bashrc` so new shells have it:
+
+```bash
+alias gbot="node ~/gbot/packages/server/src/cli.ts"
+echo 'alias gbot="node ~/gbot/packages/server/src/cli.ts"' >> ~/.bashrc
+gbot --help
+```
+
 Check the install before adding any secret. This runs the config offline, on echo models, with a temporary storage
 and a fake SendGrid, and plays the owner over HTTP and email:
 
@@ -194,9 +203,11 @@ reached, gbot logs it and carries on.
 
 ```bash
 cd ~/gbot/examples/multi-agent2
-(set -a; . ~/.config/gbot/gbot.env; exec node ../../packages/server/src/cli.ts serve \
-  --data ~/.local/share/gbot/multi-agent2)
+(set -a; . ~/.config/gbot/gbot.env; gbot serve --data ~/.local/share/gbot/multi-agent2)
 ```
+
+The parentheses run it in a subshell, and `set -a` exports what the file sets, so only this server sees the secrets,
+not your shell. Don't add `exec` before `gbot`: `exec` doesn't expand aliases.
 
 `--data` keeps the storage out of the checkout. Without it, the storage goes to `examples/multi-agent2/.data`. Then
 check each link of the chain, in a second terminal:
@@ -228,8 +239,7 @@ finishes whatever it had accepted but not answered.
 While the server is stopped, you can also talk to one agent in the terminal, on the same storage:
 
 ```bash
-(set -a; . ~/.config/gbot/gbot.env; exec node ../../packages/server/src/cli.ts chat --config gbot.config.ts \
-  --agent mail-assistant --data ~/.local/share/gbot/multi-agent2)
+(set -a; . ~/.config/gbot/gbot.env; gbot chat --agent mail-assistant --data ~/.local/share/gbot/multi-agent2)
 ```
 
 Only while it is stopped: one process owns a storage, and while the server runs, chat refuses with `... is in use by
@@ -249,7 +259,7 @@ After=network-online.target
 [Service]
 WorkingDirectory=%h/gbot/examples/multi-agent2
 EnvironmentFile=%h/.config/gbot/gbot.env
-# The full path to node: find it with `command -v node`.
+# The full path to node: find it with `command -v node`. systemd has no aliases, so this is `gbot serve` written out.
 ExecStart=/usr/bin/node ../../packages/server/src/cli.ts serve --data %h/.local/share/gbot/multi-agent2
 Restart=on-failure
 RestartSec=5
