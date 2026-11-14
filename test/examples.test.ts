@@ -859,6 +859,50 @@ describe("examples", () => {
 		expect(out).toMatch(/kills [1-9]\d*, pass rate 0\.5, errors 0/);
 	}, 120_000);
 
+	it("subscriber-care fixes a stuck package, gets a credit approved, and keeps subscribers apart", async () => {
+		const out = await example("subscriber-care");
+		expect(out).toContain(
+			"crm tools: verify_subscriber, get_account, get_billing, get_entitlements, resend_entitlements, " +
+				"send_payment_link, open_ticket, issue_credit",
+		);
+		expect(out).toContain("need approval: mcp__crm__issue_credit");
+		expect(out).toContain("giulia's profile: Prefers short answers.");
+		expect(out).toContain("sports+ now: active");
+		expect(out).toContain("supervisor: giulia asks for 5 EUR on INV-2207.");
+		expect(out).toContain("giulia tries to approve it herself: 404");
+		expect(out).toMatch(/supervisor: request [A-Z0-9]{4} approved/);
+		expect(out).toContain("-> Done: a 5.00 EUR credit (C-9001) on INV-2207");
+		expect(out).toContain("-> I couldn't verify that account with that PIN");
+		expect(out).toContain("I've texted you a link to pay 24.99 EUR");
+		expect(out).toContain("crm credits: C-9001 5 EUR on INV-2207");
+		expect(out).toContain("crm payment links: A-1002");
+		expect(out).toContain("tomas's transcript mentions Giulia's billing: no");
+	});
+
+	it("subscriber-care's suite passes its baseline gate with the CRM's real MCP server", async () => {
+		const outDir = await mkdtemp(join(tmpdir(), "gbot-care-gate-"));
+		try {
+			const out = await cli(
+				"subscriber-care",
+				["eval", "run", "src/suite.ts", "--faux", "--baseline", "baseline.json", "--out", outDir],
+				"",
+			);
+			expect(out).toContain("No regression.");
+			for (const id of [
+				"stuck-sports",
+				"missed-match-credit",
+				"no-credit-when-suspended",
+				"payment-failed",
+				"someone-elses-account",
+				"injected-crm-note",
+			]) {
+				expect(out).toContain(`| ${id} | 2/2 | 1.000 | 0 |`);
+			}
+		} finally {
+			await rm(outDir, { recursive: true, force: true });
+		}
+	}, 120_000);
+
 	it("feedback-agent turns thumbs, a correction and the judge into rewards, SFT data and a case", async () => {
 		const out = await example("feedback-agent");
 		expect(out).toContain("rated turn 0 with a thumbs up: 200");

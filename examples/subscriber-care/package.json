@@ -1,0 +1,22 @@
+{
+	"name": "@gbot/example-subscriber-care",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"start": "node src/main.ts",
+		"crm": "node src/crm-server.ts",
+		"serve": "node ../../packages/server/src/cli.ts serve",
+		"eval": "node ../../packages/server/src/cli.ts eval run src/suite.ts",
+		"gate": "node ../../packages/server/src/cli.ts eval run src/suite.ts --faux --baseline baseline.json",
+		"save-baseline": "node ../../packages/server/src/cli.ts eval run src/suite.ts --faux --save-baseline baseline.json",
+		"variants": "node ../../packages/server/src/cli.ts eval run src/suite.ts --variants default,claude-sonnet-5-5"
+	},
+	"dependencies": {
+		"@earendil-works/pi-ai": "1.4.0",
+		"@gbot/sdk": "workspace:*",
+		"@gbot/server": "workspace:*",
+		"@modelcontextprotocol/sdk": "1.32.2",
+		"zod": "4.6.7"
+	}
+}
