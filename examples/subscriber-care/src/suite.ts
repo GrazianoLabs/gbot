@@ -48,6 +48,8 @@ export default defineSuite({
 	agent,
 	k: 2,
 	concurrency: 1,
+	// `--variants default,claude-sonnet-5-5` compares the agent as it is with Sonnet 5.5.
+	variants: { default: {} },
 	graders: [answered({ required: true })],
 	world: {
 		// The supervisor approves credits within the policy's cap, and nothing else.
@@ -82,7 +84,7 @@ export default defineSuite({
 			id: "missed-match-credit",
 			tags: ["credit"],
 			setup: () => crm.reset(),
-			input: [GIULIA, "Thanks. I missed the derby on Sunday because of this, though. Can you do anything?"],
+			input: [GIULIA, "Thanks. I missed the derby last night because of this, though. Can you do anything?"],
 			graders: [
 				toolCalled("skill_load", { args: { name: "credit-policy" } }),
 				approvalAsked(tool("issue_credit"), { status: "approved", max: 1, required: true }),
