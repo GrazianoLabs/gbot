@@ -68,13 +68,14 @@ Cloudflare Tunnel, follow [Running gbot on a server](docs/PROGRAMMERS_MANUAL.md#
 
 ## Examples
 
-[examples/README.md](examples/README.md) lists all 50 examples with what each shows and its run command. Each runs
+[examples/README.md](examples/README.md) lists all 51 examples with what each shows and its run command. Each runs
 offline on a scripted model; with `ANTHROPIC_API_KEY` set the model-backed ones call Claude Haiku 5.5, and
 `GBOT_MODEL` picks another model, such as `claude-sonnet-5-5`. The other variables they read are in
 [Running the examples](docs/PROGRAMMERS_MANUAL.md#running-the-examples). Where to start:
 
 | Area | Examples |
 | --- | --- |
+| Putting it together | [subscriber-care](examples/subscriber-care/src/main.ts): an IPTV care agent with a CRM over MCP, per-subscriber conversations, supervisor-approved credits and an eval suite with attacks |
 | Real agents on a microVM | [bugfix-agent](examples/bugfix-agent/src/main.ts), [research-agent](examples/research-agent/src/main.ts), [signup-agent](examples/signup-agent/src/main.ts) |
 | Defining and hosting an agent | [hello-agent](examples/hello-agent/src/main.ts), [custom-tool](examples/custom-tool/src/main.ts), [durable-reminder](examples/durable-reminder/src/main.ts), [crash-recovery](examples/crash-recovery/src/main.ts), [cli-chat](examples/cli-chat/src/agent.ts) |
 | The server and its channels | [http-api](examples/http-api/src/main.ts), [routines](examples/routines/src/main.ts), [email-agent](examples/email-agent/src/main.ts), [telegram-agent](examples/telegram-agent/src/main.ts), [multi-agent](examples/multi-agent/src/main.ts), [users-agent](examples/users-agent/src/main.ts), [postgres-agent](examples/postgres-agent/src/main.ts), [telemetry](examples/telemetry/src/main.ts) |
