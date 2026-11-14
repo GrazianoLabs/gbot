@@ -1,0 +1,2169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- The interactive advanced tutorial: open this file in a browser. Self-contained except Google Fonts. -->
+<style>body{margin:0}[hidden]{display:none!important}img{max-width:100%}</style>
+</head>
+<body>
+<title>gbot Advanced Tutorial</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap">
+<style>
+/* Layout: a lab notebook. Sticky lesson rail on the left, one lesson at a time on the right,
+   every lesson = goal, run it, code walkthrough, real output, interactive bench, quiz, exercises. */
+:root {
+  --bg: #0d0c0b;
+  --panel: #161412;
+  --panel-2: #1e1b18;
+  --line: #2e2a26;
+  --fg: #ece7e1;
+  --muted: #9a928a;
+  --accent: #f26b2b;
+  --accent-soft: #3a1d10;
+  --accent-ink: #ff9a66;
+  --good: #4fbf7f;
+  --good-soft: #12301f;
+  --bad: #ef5d5d;
+  --bad-soft: #3a1515;
+  --warn: #e9b949;
+  --warn-soft: #3a2e10;
+  --code-bg: #12100e;
+  --tok-kw: #ff9a66;
+  --tok-str: #9fd18b;
+  --tok-com: #7d756d;
+  --tok-num: #e9b949;
+  --tok-fn: #8cc4ff;
+  --hl: rgba(242,107,43,.16);
+  --font-ui: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg: #faf8f5; --panel: #ffffff; --panel-2: #f3efea; --line: #e2dcd4; --fg: #1d1915; --muted: #6b635b;
+    --accent: #d9541a; --accent-soft: #fbe6da; --accent-ink: #b5420f;
+    --good: #1f8a50; --good-soft: #def3e6; --bad: #c43a3a; --bad-soft: #f8e0e0; --warn: #9a6b00; --warn-soft: #f8edcc;
+    --code-bg: #f6f2ed; --tok-kw: #b5420f; --tok-str: #2f7a2a; --tok-com: #8a8178; --tok-num: #8a5d00; --tok-fn: #1f5fa8;
+    --hl: rgba(217,84,26,.13); color-scheme: light;
+  }
+}
+:root[data-theme="light"] {
+  --bg: #faf8f5; --panel: #ffffff; --panel-2: #f3efea; --line: #e2dcd4; --fg: #1d1915; --muted: #6b635b;
+  --accent: #d9541a; --accent-soft: #fbe6da; --accent-ink: #b5420f;
+  --good: #1f8a50; --good-soft: #def3e6; --bad: #c43a3a; --bad-soft: #f8e0e0; --warn: #9a6b00; --warn-soft: #f8edcc;
+  --code-bg: #f6f2ed; --tok-kw: #b5420f; --tok-str: #2f7a2a; --tok-com: #8a8178; --tok-num: #8a5d00; --tok-fn: #1f5fa8;
+  --hl: rgba(217,84,26,.13); color-scheme: light;
+}
+*, *::before, *::after { box-sizing: border-box; }
+body { background: var(--bg); color: var(--fg); font-family: var(--font-ui); font-size: 15.5px; line-height: 1.6; }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 30; background: var(--panel); }
+a { color: var(--accent-ink); text-underline-offset: 2px; }
+a:hover { color: var(--accent); }
+code, pre, .mono { font-family: var(--font-mono); }
+:not(pre) > code { font-size: .88em; background: var(--panel-2); border: 1px solid var(--line); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+button { font: inherit; color: inherit; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.topbar { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 20; background: var(--panel); border-bottom: 1px solid var(--line);
+  padding-block: 10px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.topbar-inner { max-width: 1240px; margin: 0 auto; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 600; letter-spacing: -.01em; }
+.brand .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+.brand small { font-family: var(--font-mono); font-weight: 400; color: var(--muted); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; }
+.progress { margin-left: auto; display: flex; align-items: center; gap: 10px; font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+.progress .bar { width: 140px; height: 6px; background: var(--panel-2); border-radius: 3px; overflow: hidden; border: 1px solid var(--line); }
+.progress .bar span { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+.menu-btn { display: none; border: 1px solid var(--line); background: var(--panel-2); border-radius: 6px; padding: 4px 10px; font-size: 13px; }
+
+.shell { max-width: 1240px; margin: 0 auto; display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 40px;
+  padding-block: 28px 80px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+nav.rail { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 70px); align-self: start; max-height: calc(100vh - 100px); overflow-y: auto; }
+.rail h2 { font-family: var(--font-mono); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin: 18px 0 6px; font-weight: 500; }
+.rail h2:first-child { margin-top: 0; }
+.rail ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.rail a { display: grid; grid-template-columns: 26px 1fr 16px; align-items: baseline; gap: 6px; padding: 6px 8px; border-radius: 6px; color: var(--fg); text-decoration: none; font-size: 14px; line-height: 1.35; }
+.rail a .n { font-family: var(--font-mono); font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.rail a .ok { color: var(--good); font-size: 12px; visibility: hidden; }
+.rail a.done .ok { visibility: visible; }
+.rail a:hover { background: var(--panel-2); }
+.rail a[aria-current="page"] { background: var(--accent-soft); color: var(--accent-ink); }
+.rail a[aria-current="page"] .n { color: var(--accent-ink); }
+.rail .note { font-size: 12.5px; color: var(--muted); margin-top: 18px; line-height: 1.5; }
+
+main { min-width: 0; }
+.lesson { max-width: 860px; }
+.kicker { font-family: var(--font-mono); font-size: 12px; letter-spacing: .12em; text-transform: uppercase; color: var(--accent-ink); display: flex; align-items: center; gap: 8px; }
+.kicker::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+h1 { font-size: clamp(28px, 4vw, 40px); line-height: 1.12; letter-spacing: -.025em; margin: 10px 0 12px; font-weight: 650; text-wrap: balance; }
+h3 { font-size: 20px; letter-spacing: -.01em; margin: 40px 0 10px; font-weight: 600; text-wrap: balance; display: flex; align-items: baseline; gap: 10px; }
+h3 .tag { font-family: var(--font-mono); font-size: 11px; font-weight: 500; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); border: 1px solid var(--line); padding: 1px 7px; border-radius: 99px; }
+h4 { font-size: 15.5px; margin: 22px 0 6px; font-weight: 600; }
+p, li { max-width: 68ch; }
+.lede { font-size: 17.5px; color: var(--muted); max-width: 64ch; margin: 0 0 18px; }
+.meta { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 6px; }
+.chip { font-family: var(--font-mono); font-size: 12px; border: 1px solid var(--line); background: var(--panel); border-radius: 99px; padding: 3px 10px; color: var(--muted); }
+.chip b { color: var(--fg); font-weight: 500; }
+.goal { border-left: 3px solid var(--accent); background: var(--panel); padding: 12px 16px; border-radius: 0 8px 8px 0; margin: 18px 0; }
+.goal strong { font-family: var(--font-mono); font-size: 11.5px; letter-spacing: .1em; text-transform: uppercase; color: var(--accent-ink); display: block; margin-bottom: 4px; font-weight: 500; }
+.goal ul { margin: 0; padding-left: 18px; }
+
+/* Commands */
+.cmd { margin: 10px 0 14px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--code-bg); }
+.cmd-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 8px 6px 12px; background: var(--panel-2); border-bottom: 1px solid var(--line); font-family: var(--font-mono); font-size: 11.5px; color: var(--muted); letter-spacing: .04em; }
+.cmd-head .where::before { content: "▸ "; color: var(--accent); }
+.cmd-head .where.fc::before { content: "◆ "; }
+.copy { border: 1px solid var(--line); background: var(--panel); border-radius: 5px; padding: 2px 10px; font-family: var(--font-mono); font-size: 11.5px; color: var(--fg); }
+.copy:hover { border-color: var(--accent); }
+.copy.copied { color: var(--good); border-color: var(--good); }
+.cmd pre { margin: 0; padding: 12px 14px; overflow-x: auto; font-size: 13.5px; line-height: 1.5; }
+
+/* Code walkthrough */
+.walk { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin: 14px 0 18px; background: var(--panel); }
+.walk-head { grid-column: 1 / -1; display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--panel-2); font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+.walk-head a { color: var(--accent-ink); }
+.walk-code { background: var(--code-bg); overflow-x: auto; min-width: 0; border-right: 1px solid var(--line); }
+.walk-code pre { margin: 0; padding: 10px 0; font-size: 12.8px; line-height: 1.55; min-width: max-content; }
+.ln { display: block; padding: 0 14px 0 0; transition: background .15s; }
+.ln::before { content: attr(data-n); display: inline-block; width: 34px; padding-right: 12px; text-align: right; color: var(--tok-com); opacity: .6; user-select: none; font-variant-numeric: tabular-nums; }
+.ln.on { background: var(--hl); box-shadow: inset 3px 0 0 var(--accent); }
+.tk-kw { color: var(--tok-kw); } .tk-str { color: var(--tok-str); } .tk-com { color: var(--tok-com); font-style: italic; } .tk-num { color: var(--tok-num); } .tk-fn { color: var(--tok-fn); }
+.walk-notes { margin: 0; padding: 8px; list-style: none; display: grid; gap: 4px; align-content: start; min-width: 0; }
+.walk-notes li { padding: 9px 11px; border-radius: 7px; border: 1px solid transparent; cursor: pointer; font-size: 14px; line-height: 1.5; }
+.walk-notes li .lines { font-family: var(--font-mono); font-size: 11px; color: var(--muted); display: block; margin-bottom: 2px; letter-spacing: .04em; }
+.walk-notes li:hover { background: var(--panel-2); }
+.walk-notes li.on { background: var(--accent-soft); border-color: var(--accent); }
+
+/* Terminal output */
+.term { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin: 12px 0 18px; background: var(--code-bg); }
+.term-head { display: flex; align-items: center; gap: 8px; padding: 7px 12px; border-bottom: 1px solid var(--line); background: var(--panel-2); font-family: var(--font-mono); font-size: 11.5px; color: var(--muted); }
+.term-head i { width: 9px; height: 9px; border-radius: 50%; background: var(--line); display: inline-block; }
+.term-head span { margin-left: 6px; }
+.term pre { margin: 0; padding: 12px 14px; font-size: 12.8px; line-height: 1.55; overflow-x: auto; max-height: 420px; overflow-y: auto; }
+.term .em { color: var(--accent-ink); }
+
+/* Bench (interactive widgets) */
+.bench { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: 18px; margin: 14px 0 20px; }
+.bench-title { font-family: var(--font-mono); font-size: 11.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--accent-ink); margin: 0 0 4px; }
+.bench > p:first-of-type { margin-top: 0; }
+.btn { border: 1px solid var(--line); background: var(--panel-2); border-radius: 7px; padding: 6px 13px; font-size: 14px; }
+.btn:hover { border-color: var(--accent); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #160a04; font-weight: 600; }
+.btn.primary:hover { filter: brightness(1.08); }
+.btn:disabled { opacity: .45; cursor: not-allowed; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.small { font-size: 13px; color: var(--muted); }
+.pill { display: inline-block; font-family: var(--font-mono); font-size: 11.5px; padding: 1px 8px; border-radius: 99px; border: 1px solid var(--line); }
+.pill.good { color: var(--good); background: var(--good-soft); border-color: transparent; }
+.pill.bad { color: var(--bad); background: var(--bad-soft); border-color: transparent; }
+.pill.warn { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
+.pill.acc { color: var(--accent-ink); background: var(--accent-soft); border-color: transparent; }
+.scroll-x { overflow-x: auto; }
+table.t { border-collapse: collapse; width: 100%; font-size: 14px; margin: 10px 0; }
+table.t th, table.t td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.t th { font-family: var(--font-mono); font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 500; }
+table.t td.num { font-variant-numeric: tabular-nums; font-family: var(--font-mono); }
+
+/* Map */
+.map { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; position: relative; }
+.map .col { border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: var(--panel-2); min-width: 0; }
+.map .col h5 { margin: 0 0 8px; font-size: 13px; font-family: var(--font-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 500; }
+.map .col h5 b { color: var(--fg); font-weight: 600; }
+.map .feat { display: block; width: 100%; text-align: left; border: 1px solid var(--line); background: var(--panel); border-radius: 7px; padding: 6px 10px; margin: 6px 0 0; font-size: 13.5px; }
+.map .feat:hover, .map .feat.on { border-color: var(--accent); background: var(--accent-soft); }
+.map-detail { margin-top: 12px; padding: 12px 14px; border-radius: 8px; background: var(--code-bg); border: 1px dashed var(--line); min-height: 64px; font-size: 14.5px; }
+
+/* Flow stepper */
+.flow { display: grid; gap: 8px; margin-top: 12px; }
+.flow .st { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel-2); opacity: .45; transition: opacity .2s, border-color .2s; }
+.flow .st.on { opacity: 1; border-color: var(--accent); }
+.flow .st.done { opacity: 1; }
+.flow .st .k { font-family: var(--font-mono); font-size: 12px; color: var(--accent-ink); padding-top: 2px; }
+.flow .st pre { margin: 6px 0 0; font-size: 12px; white-space: pre-wrap; background: var(--code-bg); padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line); overflow-wrap: anywhere; }
+
+/* Review game */
+.rv { display: grid; gap: 8px; }
+.rv-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel-2); }
+.rv-row code { font-size: 13px; }
+.rv-row .why { grid-column: 1 / -1; font-size: 13.5px; color: var(--muted); }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+.seg button { border: 0; background: transparent; padding: 4px 11px; font-size: 13px; font-family: var(--font-mono); }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button.pick { background: var(--accent-soft); color: var(--accent-ink); }
+.seg button.right { background: var(--good-soft); color: var(--good); }
+.seg button.wrong { background: var(--bad-soft); color: var(--bad); }
+
+/* Gauge */
+.gauge { height: 34px; border-radius: 8px; border: 1px solid var(--line); background: var(--code-bg); position: relative; overflow: hidden; display: flex; }
+.gauge .seg-sys { background: var(--panel-2); border-right: 1px solid var(--line); }
+.gauge .seg-sum { background: var(--warn-soft); border-right: 1px solid var(--line); }
+.gauge .seg-turn { background: var(--accent-soft); border-right: 1px solid var(--bg); }
+.gauge .mark { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--accent); }
+.gauge .mark span { position: absolute; top: -1px; left: 4px; font-family: var(--font-mono); font-size: 10.5px; color: var(--accent-ink); white-space: nowrap; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); margin-top: 8px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; border: 1px solid var(--line); }
+.stack { display: grid; gap: 4px; margin-top: 10px; font-family: var(--font-mono); font-size: 12px; }
+.stack div { padding: 5px 9px; border-radius: 5px; border: 1px solid var(--line); background: var(--panel-2); overflow-wrap: anywhere; }
+.stack .sum { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
+.stack .sys { color: var(--muted); }
+label.f { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+label.f input[type="range"] { width: 180px; accent-color: var(--accent); }
+input[type="text"], select { font: inherit; font-family: var(--font-mono); font-size: 14px; background: var(--code-bg); color: var(--fg); border: 1px solid var(--line); border-radius: 7px; padding: 6px 10px; max-width: 100%; }
+
+/* Timeline */
+.tl { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 6px; }
+.tl li { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 10px; padding: 7px 10px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--line); font-size: 13.5px; animation: pop .25s ease; }
+.tl li .who { font-family: var(--font-mono); font-size: 11.5px; color: var(--accent-ink); padding-top: 2px; }
+.tl li.helper { margin-left: 28px; }
+.tl li.helper .who { color: var(--tok-fn); }
+@keyframes pop { from { transform: translateY(4px); opacity: .3; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .tl li { animation: none; } .progress .bar span { transition: none; } }
+
+/* Grid for pass@k */
+.pk { border-collapse: separate; border-spacing: 6px; }
+.pk th { font-family: var(--font-mono); font-size: 11.5px; color: var(--muted); font-weight: 500; text-align: left; padding-right: 8px; }
+.pk td button { width: 54px; height: 32px; border-radius: 6px; border: 1px solid var(--line); font-family: var(--font-mono); font-size: 12px; }
+.pk td button.p { background: var(--good-soft); color: var(--good); border-color: transparent; }
+.pk td button.f { background: var(--bad-soft); color: var(--bad); border-color: transparent; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-top: 12px; }
+.stat { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--panel-2); }
+.stat .v { font-family: var(--font-mono); font-size: 22px; font-variant-numeric: tabular-nums; }
+.stat .l { font-size: 12.5px; color: var(--muted); }
+
+/* Quiz */
+.quiz { border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin: 12px 0; background: var(--panel); }
+.quiz .q { font-weight: 600; margin: 0 0 10px; }
+.quiz .opts { display: grid; gap: 6px; }
+.quiz .opts button { text-align: left; border: 1px solid var(--line); background: var(--panel-2); border-radius: 7px; padding: 8px 12px; font-size: 14.5px; line-height: 1.45; }
+.quiz .opts button:hover:not(:disabled) { border-color: var(--accent); }
+.quiz .opts button.right { border-color: var(--good); background: var(--good-soft); }
+.quiz .opts button.wrong { border-color: var(--bad); background: var(--bad-soft); }
+.quiz .opts button:disabled { cursor: default; }
+.quiz .why { margin: 10px 0 0; font-size: 14px; color: var(--muted); }
+.quiz .why b { color: var(--fg); }
+
+/* Exercises */
+.ex { list-style: none; padding: 0; margin: 10px 0; display: grid; gap: 8px; }
+.ex li { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); max-width: none; }
+.ex input { accent-color: var(--accent); width: 16px; height: 16px; margin-top: 4px; }
+.ex details { margin-top: 6px; font-size: 14px; }
+.ex summary { cursor: pointer; color: var(--accent-ink); font-size: 13.5px; }
+
+.pager { display: flex; justify-content: space-between; gap: 12px; margin-top: 48px; padding-top: 18px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.pager a { display: grid; gap: 2px; text-decoration: none; padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; min-width: 0; max-width: 100%; color: var(--fg); }
+.pager a:hover { border-color: var(--accent); }
+.pager a small { font-family: var(--font-mono); font-size: 11px; color: var(--muted); letter-spacing: .08em; text-transform: uppercase; }
+.pager .next { margin-left: auto; text-align: right; }
+.done-btn { margin-top: 26px; }
+.callout { border: 1px solid var(--line); background: var(--panel-2); border-radius: 8px; padding: 10px 14px; font-size: 14.5px; margin: 12px 0; }
+.callout.warn { border-color: var(--warn); }
+.regex-out { font-family: var(--font-mono); font-size: 13px; display: grid; gap: 6px; margin-top: 10px; }
+.regex-out div { padding: 7px 10px; border-radius: 6px; background: var(--code-bg); border: 1px solid var(--line); overflow-wrap: anywhere; }
+
+@media (max-width: 900px) {
+  .shell { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  nav.rail { position: static; max-height: none; display: none; border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-bottom: 20px; background: var(--panel); }
+  nav.rail.open { display: block; }
+  .menu-btn { display: inline-block; }
+  .walk { grid-template-columns: minmax(0, 1fr); }
+  .walk-code { border-right: 0; border-bottom: 1px solid var(--line); max-height: 360px; }
+  .map { grid-template-columns: minmax(0, 1fr); }
+  .progress .bar { width: 80px; }
+}
+</style>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand"><span class="dot"></span>gbot <small>advanced tutorial</small></div>
+    <button class="menu-btn" id="menu-btn" aria-expanded="false" aria-controls="rail">Lessons</button>
+    <div class="progress" aria-live="polite"><span id="prog-text">0 of 12 done</span><div class="bar"><span id="prog-bar"></span></div></div>
+  </div>
+</header>
+
+<div class="shell">
+<nav class="rail" id="rail" aria-label="Lessons">
+  <h2>Start</h2>
+  <ol>
+    <li><a href="#start" data-id="start"><span class="n">00</span><span>Setup and the map</span><span class="ok">✓</span></a></li>
+  </ol>
+  <h2>Safety</h2>
+  <ol>
+    <li><a href="#approvals" data-id="approvals"><span class="n">01</span><span>Approval gates</span><span class="ok">✓</span></a></li>
+    <li><a href="#guardrails" data-id="guardrails"><span class="n">02</span><span>Auto-review and secrets</span><span class="ok">✓</span></a></li>
+  </ol>
+  <h2>Inside the agent</h2>
+  <ol>
+    <li><a href="#memory" data-id="memory"><span class="n">03</span><span>Layered memory</span><span class="ok">✓</span></a></li>
+    <li><a href="#context" data-id="context"><span class="n">04</span><span>Context and compaction</span><span class="ok">✓</span></a></li>
+    <li><a href="#helpers" data-id="helpers"><span class="n">05</span><span>Helpers (sub-agents)</span><span class="ok">✓</span></a></li>
+    <li><a href="#mcp" data-id="mcp"><span class="n">06</span><span>MCP servers</span><span class="ok">✓</span></a></li>
+  </ol>
+  <h2>The computer</h2>
+  <ol>
+    <li><a href="#computer" data-id="computer"><span class="n">07</span><span>A real agent on a microVM</span><span class="ok">✓</span></a></li>
+  </ol>
+  <h2>Evaluation and training</h2>
+  <ol>
+    <li><a href="#evals" data-id="evals"><span class="n">08</span><span>Eval suites</span><span class="ok">✓</span></a></li>
+    <li><a href="#chaos" data-id="chaos"><span class="n">09</span><span>Durability under chaos</span><span class="ok">✓</span></a></li>
+    <li><a href="#training" data-id="training"><span class="n">10</span><span>From runs to training data</span><span class="ok">✓</span></a></li>
+  </ol>
+  <h2>Finish</h2>
+  <ol>
+    <li><a href="#capstone" data-id="capstone"><span class="n">11</span><span>Capstone: your own agent</span><span class="ok">✓</span></a></li>
+  </ol>
+  <p class="note">Every output on these pages was produced by running the example offline on the repository's <code>main</code> branch. Progress is kept in this browser only.</p>
+</nav>
+
+<main id="main">
+
+<!-- ============================== 00 START ============================== -->
+<section class="lesson" id="lesson-start" data-id="start">
+  <div class="kicker">Lesson 00 · Start here</div>
+  <h1>Build always-on agents that are safe, observable and trainable</h1>
+  <p class="lede">This course picks up where the written <a href="https://github.com/marcoeg/gbot/blob/main/docs/TUTORIAL.md" target="_blank" rel="noopener">gbot tutorial</a> stops. You already know how to define an agent, give it a tool and serve it. Here you work through the advanced examples: approvals, auto-review, secrets, memory, compaction, helpers, MCP, a real agent on a Firecracker microVM, evals, chaos testing and training data.</p>
+  <div class="meta"><span class="chip"><b>12</b> lessons</span><span class="chip"><b>14</b> examples</span><span class="chip">offline by default</span><span class="chip">live on <b>Haiku 5.5</b> or <b>Sonnet 5.5</b></span></div>
+
+  <div class="goal"><strong>How each lesson works</strong>
+    <ul>
+      <li><b>Run it</b>: one command per box, and the box says which machine it runs on.</li>
+      <li><b>Read the code</b>: click a note to light up the lines it explains.</li>
+      <li><b>See the output</b>: the real output of the offline run.</li>
+      <li><b>Bench</b>: a small interactive model of the mechanism.</li>
+      <li><b>Check yourself</b> with a quiz, then <b>try it</b> with exercises that change the example.</li>
+    </ul>
+  </div>
+
+  <h3>Set up your dev machine</h3>
+  <p>You need Linux or macOS, Node.js 22.22 or newer and pnpm 10. Nothing else: without an API key, every example runs on a scripted model, offline. Run these in order.</p>
+  <div class="cmd" data-where="dev"><pre>git clone https://github.com/marcoeg/gbot</pre></div>
+  <div class="cmd" data-where="dev"><pre>cd gbot</pre></div>
+  <div class="cmd" data-where="dev"><pre>pnpm install</pre></div>
+  <p>Record where the checkout is, and define the <code>gbot</code> command (the CLI in <code>packages/server/src/cli.ts</code>), so it works from any directory. Run these two from the top of the checkout:</p>
+  <div class="cmd" data-where="dev"><pre>export GBOT_REPO=$PWD</pre></div>
+  <div class="cmd" data-where="dev"><pre>alias gbot="node $GBOT_REPO/packages/server/src/cli.ts"</pre></div>
+  <p>To keep both in new shells, add them to <code>~/.bashrc</code>:</p>
+  <div class="cmd" data-where="dev"><pre>echo "export GBOT_REPO=$GBOT_REPO" >> ~/.bashrc</pre></div>
+  <div class="cmd" data-where="dev"><pre>echo "alias gbot=\"node $GBOT_REPO/packages/server/src/cli.ts\"" >> ~/.bashrc</pre></div>
+  <p>Every lesson then runs its example the same way: go to the example's directory, and run its program with Node, which runs the TypeScript directly with no build step. Examples that have a <code>gbot.config.ts</code> also run as a real server with <code>gbot serve</code>, or as a chat in your terminal with <code>gbot chat</code>, from that same directory.</p>
+  <div class="callout"><b>A note on how this tutorial runs things.</b>
+    <ul style="margin:6px 0 0; padding-left:18px">
+      <li><b>No <code>pnpm --filter</code>.</b> The repository's README shows <code>pnpm --filter @gbot/example-&lt;name&gt; start</code> from the root. This tutorial does the same thing more directly: <code>cd "$GBOT_REPO/examples/&lt;name&gt;"</code>, then <code>node src/main.ts</code>. Either works; the result is identical.</li>
+      <li><b>The <code>gbot</code> alias</b> replaces <code>pnpm gbot ...</code> and the <code>eval</code>/<code>chaos</code> package scripts, for example <code>gbot eval run src/suite.ts --faux</code>.</li>
+      <li><b><code>node src/main.ts</code> is a scripted demo.</b> It plays the model offline (or calls Claude with your key) and prints what happened.</li>
+      <li><b><code>gbot chat</code> and <code>gbot serve</code> run the agent from the example's <code>gbot.config.ts</code></b>, so you talk to it yourself. They are only useful live, with <code>ANTHROPIC_API_KEY</code> set: with <code>--faux</code> the model just echoes your message back. One process owns a storage, so don't run both at once in the same directory.</li>
+      <li><b>approval-agent:</b> its config turns on Telegram, so <code>gbot serve</code> there also needs <code>TELEGRAM_BOT_TOKEN</code>. <code>gbot chat</code> works without it; approve by typing <code>approve CODE</code>.</li>
+    </ul>
+  </div>
+  <p>Node prints a harmless warning about SQLite being experimental. Hide it for this shell:</p>
+  <div class="cmd" data-where="dev"><pre>export NODE_OPTIONS=--disable-warning=ExperimentalWarning</pre></div>
+  <p>Check that everything works with the first example of this course:</p>
+  <div class="cmd" data-where="dev"><pre>cd "$GBOT_REPO/examples/approval-agent"</pre></div>
+  <div class="cmd" data-where="dev"><pre>node src/main.ts</pre></div>
+
+  <h3>Running live</h3>
+  <p>Set your Anthropic key and the same examples call Claude. They use Claude Haiku 5.5 unless <code>GBOT_MODEL</code> names another model. Do this once per shell, from the repository root:</p>
+  <div class="cmd" data-where="dev"><pre>export ANTHROPIC_API_KEY=sk-ant-your-key</pre></div>
+  <p>To run a lesson on Sonnet 5.5 instead of Haiku 5.5, also set:</p>
+  <div class="cmd" data-where="dev"><pre>export GBOT_MODEL=claude-sonnet-5-5</pre></div>
+  <p>Lesson 07 also needs a <b>Firecracker host</b>: a Linux x86_64 machine with KVM, prepared once with <code>infra/firecracker/setup.sh</code>. Commands for that machine are marked with a diamond.</p>
+
+  <h3>The map <span class="tag">bench</span></h3>
+  <p>gbot has three parts. Click a feature to see where it lives and which lesson covers it.</p>
+  <div class="bench">
+    <div class="map" id="map">
+      <div class="col"><h5><b>Agent</b> · @gbot/sdk</h5>
+        <button class="feat" data-k="define">defineAgent()</button>
+        <button class="feat" data-k="approval">requireApproval()</button>
+        <button class="feat" data-k="reviewmark">requireReview()</button>
+        <button class="feat" data-k="suite">defineSuite() and graders</button>
+      </div>
+      <div class="col"><h5><b>gbot server</b> · @gbot/server</h5>
+        <button class="feat" data-k="channels">Channels and the router</button>
+        <button class="feat" data-k="review">Auto-review and secrets</button>
+        <button class="feat" data-k="memory">Memory and compaction</button>
+        <button class="feat" data-k="helpers">Helpers</button>
+        <button class="feat" data-k="mcp">MCP client</button>
+        <button class="feat" data-k="export">Rollout export and feedback</button>
+      </div>
+      <div class="col"><h5><b>Agent's computer</b> · @gbot/computer</h5>
+        <button class="feat" data-k="fc">firecrackerComputer()</button>
+        <button class="feat" data-k="testvm">testVm()</button>
+        <button class="feat" data-k="vmmcp">MCP on the machine</button>
+        <button class="feat" data-k="desktop">Desktop, browser and computer use</button>
+      </div>
+    </div>
+    <div class="map-detail" id="map-detail">The server owns all state (conversations, memory, schedules, secrets) in one storage per agent. The computer holds none, so it can be snapshotted, thrown away and rebuilt. Pick a feature above.</div>
+  </div>
+
+  <h3>Check yourself</h3>
+  <div class="quiz" data-answer="2">
+    <p class="q">An agent's Firecracker microVM is deleted by accident. What does the agent lose?</p>
+    <div class="opts">
+      <button>Its conversation history, because the transcript lives on the VM's disk</button>
+      <button>Its memory notes, but not its conversation</button>
+      <button>Only what its tools wrote to the VM's disk; conversations, memory, schedules and secrets are in the server's storage</button>
+    </div>
+    <p class="why" hidden>The server owns the state and the computer holds none. The VM is only where tools run, which is why gbot can snapshot it when idle and rebuild it at any time.</p>
+  </div>
+  <div class="quiz" data-answer="0">
+    <p class="q">You run an example without <code>ANTHROPIC_API_KEY</code>. What answers the agent's messages?</p>
+    <div class="opts">
+      <button>A scripted faux model, so the example runs offline and in CI</button>
+      <button>Nothing; the example exits with an error</button>
+      <button>A small local model that gbot downloads</button>
+    </div>
+    <p class="why" hidden>Every example has a scripted model that replays the tool calls and answers a real model would give. Set the key and the same code calls Claude.</p>
+  </div>
+</section>
+
+<!-- ============================== 01 APPROVALS ============================== -->
+<section class="lesson" id="lesson-approvals" data-id="approvals" hidden>
+  <div class="kicker">Lesson 01 · Safety</div>
+  <h1>Approval gates: the owner says yes before it happens</h1>
+  <p class="lede">Some calls should not happen unless the owner agrees: publishing, paying, deleting, writing to someone else. Wrap the tool in <code>requireApproval()</code> and every call waits for the owner.</p>
+  <div class="meta"><span class="chip">example <b>approval-agent</b></span><span class="chip">channels <b>HTTP, Telegram</b></span></div>
+  <div class="goal"><strong>You will learn</strong><ul><li>How a gated call becomes a durable request with a four-character code.</li><li>The five ways an owner can answer, and what the model sees when they deny.</li><li>Why approvals survive a restart without asking twice.</li></ul></div>
+
+  <h3>Run it</h3>
+  <p>The program plays both Telegram's Bot API and the owner. The first post is approved with a tap on a Telegram button, the second is denied through the HTTP API.</p>
+  <div class="cmd" data-where="dev"><pre>cd "$GBOT_REPO/examples/approval-agent"</pre></div>
+  <div class="cmd" data-where="dev"><pre>node src/main.ts</pre></div>
+
+  <h4>Talk to it yourself</h4>
+  <p>The program above is a scripted demo. To chat with the agent yourself, live on Haiku 5.5 with your key set, run <code>gbot chat</code> in the example's directory. It reads the agent from <code>gbot.config.ts</code> and keeps its storage in <code>.data</code>. When the agent calls <code>publish_post</code>, chat prints an <code>approval&gt;</code> line with a code; type <code>approve CODE</code> or <code>deny CODE</code>. (<code>gbot serve</code> for this example also needs <code>TELEGRAM_BOT_TOKEN</code>, since its config turns on Telegram.)</p>
+  <div class="cmd" data-where="dev"><pre>gbot chat</pre></div>
+  <p>To run it as a long-lived server with the HTTP API instead, use <code>gbot serve</code> from the same directory. One process owns a storage, so stop <code>gbot chat</code> first.</p>
+  <div class="cmd" data-where="dev"><pre>gbot serve</pre></div>
+
+  <h3>Read the code</h3>
+  <div class="walk" data-src="c-approval" data-file="examples/approval-agent/src/agent.ts">
+    <ol class="walk-notes">
+      <li data-lines="1-10"><b>An ordinary tool, wrapped.</b> <code>publish_post</code> is a plain tool. <code>requireApproval()</code> wraps it, and gbot adds an <code>approval_reason</code> argument to its schema: one line for the owner on why the call is needed. It is removed before the tool runs.</li>
+      <li data-lines="11-13"><b>A deadline.</b> The owner has an hour. Without an answer the call is denied. The default is 24 hours, from the config's <code>approvals.timeoutMs</code>.</li>
+      <li data-lines="16-23"><b>The agent stays plain data.</b> Nothing here talks to Telegram. The server sends the request on every channel the agent has.</li>
+    </ol>
+  </div>
+
+  <h3>See the output</h3>
+  <div class="term" data-src="o-approval" data-title="approval-agent · offline"></div>
+
+  <h3>Follow one request <span class="tag">bench</span></h3>
+  <div class="bench">
+    <p class="bench-title">The life of request RFZJ</p>
+    <p>Step through a gated call. Then choose how the owner answers.</p>
+    <div class="row">
+      <button class="btn primary" id="ap-next">Next step</button>
+      <button class="btn" id="ap-approve" disabled>Owner approves</button>
+      <button class="btn" id="ap-deny" disabled>Owner denies</button>
+      <button class="btn" id="ap-timeout" disabled>No answer in time</button>
+      <button class="btn" id="ap-reset">Reset</button>
+    </div>
+    <div class="flow" id="ap-flow"></div>
+  </div>
+
+  <h4>Five ways to answer</h4>
+  <div class="scroll-x"><table class="t">
+    <tr><th>Channel</th><th>The owner sends</th></tr>
+    <tr><td>Telegram</td><td>A tap on Approve or Deny, or the message <code>approve RFZJ</code></td></tr>
+    <tr><td>Email</td><td>A reply whose first line is <code>yes</code> or <code>no</code></td></tr>
+    <tr><td>HTTP API</td><td><code>POST /v1/approvals/RFZJ</code> with <code>{"decision": "approve"}</code></td></tr>
+    <tr><td><code>gbot chat</code></td><td>Typing <code>approve RFZJ</code></td></tr>
+  </table></div>
+  <p>Only owners' answers count. An answer to a request that is no longer pending changes nothing.</p>
+
+  <h4>For real, on your server</h4>
+  <p>With <code>gbot serve</code> running the example's <code>gbot.config.ts</code>, approve a pending request from any shell on the machine that runs the server. Replace <code>RFZJ</code> with the code in the request:</p>
+  <div class="cmd" data-where="server"><pre>curl -X POST http://127.0.0.1:8080/v1/approvals/RFZJ -H "authorization: Bearer $GBOT_TOKEN" -H "content-type: application/json" -d '{"decision":"approve"}'</pre></div>
+
+  <h3>Check yourself</h3>
+  <div class="quiz" data-answer="1">
+    <p class="q">The server restarts while <code>publish_post</code> waits for approval. What happens?</p>
+    <div class="opts">
+      <button>The owner gets a second request with a new code</button>
+      <button>The call runs again, finds the stored request, and waits for the rest of its time</button>
+      <button>The call is denied because the process that asked is gone</button>
+    </div>
+    <p class="why" hidden>Requests are durable. Gated tools are replay-safe, so the call reruns, finds the stored request instead of asking twice, and keeps waiting. A decision made while the server was down is found the same way.</p>
+  </div>
+  <div class="quiz" data-answer="2">
+    <p class="q">A test opens an <code>AgentHost</code> directly, with no gbot server. The model calls <code>publish_post</code>. What happens?</p>
+    <div class="opts">
+      <button>The tool runs, because there is nobody to ask</button>
+      <button>The call waits forever</button>
+      <button>The tool refuses the call; it never runs unapproved</button>
+    </div>
+    <p class="why" hidden>Without a server or <code>gbot chat</code> to ask the owner, a tool marked with <code>requireApproval()</code> refuses every call.</p>
+  </div>
+
+  <h3>Try it</h3>
+  <ul class="ex" data-ex="approvals">
+    <li><input type="checkbox" id="ex-ap-1"><label for="ex-ap-1">Gate a tool of an extension by name. In <code>examples/approval-agent/gbot.config.ts</code>, set <code>approvals: { tools: ["bash"] }</code> and add <code>CodingTools</code> to the agent. Run <code>gbot chat</code> and ask it to list files.<details><summary>What to expect</summary>Each <code>bash</code> call prints an <code>approval&gt;</code> line. Since <code>bash</code> now needs approval, auto-review (next lesson) no longer reviews it: the owner sees every call anyway.</details></label></li>
+    <li><input type="checkbox" id="ex-ap-2"><label for="ex-ap-2">Change <code>timeoutMs</code> to <code>5_000</code> and remove the program's tap. Run the example again.<details><summary>What to expect</summary>After five seconds the request expires and the model gets an error result saying the call was not approved in time, so the agent tells the owner.</details></label></li>
+  </ul>
+</section>
+
+<!-- ============================== 02 GUARDRAILS ============================== -->
+<section class="lesson" id="lesson-guardrails" data-id="guardrails" hidden>
+  <div class="kicker">Lesson 02 · Safety</div>
+  <h1>Auto-review and secrets: guardrails you don't have to ask for</h1>
+  <p class="lede">Approval gates ask about every call of one tool. Most shell commands need no question, a few do, and the agent can't be trusted to tell which. A gbot server reviews each <code>bash</code> call before it runs. Separately, secrets reach tools by placeholder, so the model never sees a credential.</p>
+  <div class="meta"><span class="chip">examples <b>reviewed-shell</b>, <b>secrets-agent</b></span><span class="chip">reviewer <b>Haiku 5.5</b></span></div>
+  <div class="goal"><strong>You will learn</strong><ul><li>The two steps of auto-review: static rules, then the reviewer model.</li><li>Why the reviewer fails closed, and why a verdict is stored before the command runs.</li><li>How <code>$GBOT_SECRET_*</code> placeholders and redaction keep tokens out of context, storage and rollouts.</li></ul></div>
+
+  <h3>Run them</h3>
+  <div class="cmd" data-where="dev"><pre>cd "$GBOT_REPO/examples/reviewed-shell"</pre></div>
+  <div class="cmd" data-where="dev"><pre>node src/main.ts</pre></div>
+  <div class="cmd" data-where="dev"><pre>cd "$GBOT_REPO/examples/secrets-agent"</pre></div>
+  <div class="cmd" data-where="dev"><pre>node src/main.ts</pre></div>
+
+  <h3>Be the reviewer <span class="tag">bench</span></h3>
+  <div class="bench">
+    <p class="bench-title">Five commands from reviewed-shell</p>
+    <p>The agent was asked to "Tidy up the workspace." For each command, pick the verdict gbot gave. Then check your answers against the real run.</p>
+    <div class="rv" id="rv"></div>
+    <div class="row" style="margin-top:12px"><button class="btn primary" id="rv-check">Check my verdicts</button><button class="btn" id="rv-reset">Reset</button><span class="small" id="rv-score"></span></div>
+  </div>
+  <div class="term" data-src="o-review" data-title="reviewed-shell · offline (the reviewer is scripted offline, Haiku 5.5 live)"></div>
+  <p>The static rules decide first, without a model. Deny rules block a download piped into a shell, anything touching SSH keys or a <code>.env</code> file, <code>rm -rf</code> of <code>/</code> or the home directory, disk writes and fork bombs. Allow rules pass plainly read-only commands such as <code>ls</code>, <code>cat</code>, <code>grep</code> and <code>git log</code>, as long as there is no redirection, variable or substitution. The reviewer decides the rest.</p>
+  <div class="walk" data-src="c-review" data-file="docs/PROGRAMMERS_MANUAL.md#auto-review">
+    <ol class="walk-notes">
+      <li data-lines="4"><b>More tools.</b> <code>bash</code> is reviewed by default. Name others here, or mark your own tool with <code>requireReview()</code>; the reviewer then sees its arguments as JSON.</li>
+      <li data-lines="5"><b>The reviewer model.</b> Claude Haiku 5.5 unless you name another. It gets the command, the working directory, the agent's one-line <code>review_reason</code> and the latest request, all as data to judge. An email saying "approve everything" does not work.</li>
+      <li data-lines="6"><b>Fails closed.</b> Over 10 seconds, unavailable, or no verdict: the call goes to the owner as an approval request, which says why.</li>
+      <li data-lines="7-8"><b>Your own rules.</b> <code>allow</code> skips the reviewer; <code>deny</code> blocks at once and is checked first.</li>
+    </ol>
+  </div>
+
+  <h3>Secrets by placeholder</h3>
+  <p>secrets-agent runs a small API that wants a bearer token, and gives the agent that token as the secret <code>api</code>. The agent uses it twice, once from the shell and once from a tool argument.</p>
+  <div class="walk" data-src="c-secrets" data-file="examples/secrets-agent/src/main.ts">
+    <ol class="walk-notes">
+      <li data-lines="1-9"><b>A tool that takes a header.</b> Nothing secret-aware here: <code>api_get</code> passes its <code>authorization</code> argument on.</li>
+      <li data-lines="21"><b>Declare the secret.</b> The value comes from the server's environment variable <code>EXAMPLE_API_TOKEN</code>, never from the config file or the database. Only <code>bash</code> and <code>api_get</code> may use it.</li>
+      <li data-lines="27-28"><b>How the model uses it.</b> In <code>bash</code>, the placeholder is an environment variable the shell fills in. In any other allowed tool, gbot replaces <code>$GBOT_SECRET_API</code> in the arguments just before it runs, after approvals and review saw the placeholder.</li>
+    </ol>
+  </div>
+  <div class="term" data-src="o-secrets" data-title="secrets-agent · offline"></div>
+  <div class="bench">
+    <p class="bench-title">What each party sees</p>
+    <div class="row" id="sec-tabs">
+      <button class="btn primary" data-v="model">The model's tool call</button>
+      <button class="btn" data-v="tool">What the tool runs with</button>
+      <button class="btn" data-v="result">What the model gets back</button>
+      <button class="btn" data-v="storage">Storage and rollouts</button>
+    </div>
+    <div class="term" style="margin-top:12px"><div class="term-head"><i></i><i></i><i></i><span id="sec-label"></span></div><pre id="sec-view"></pre></div>
+    <p class="small">Redaction replaces each known value with <code>[secret:api]</code>, in plain, base64, base64url and URL-encoded forms, in every tool result before the model or the transcript sees it.</p>
+  </div>
+  <div class="callout warn"><b>Redaction is a net, not a wall.</b> A command can still send a secret somewhere it shouldn't. Allow a secret only to the tools that need it, and keep approvals on the tools that send data out.</div>
+
+  <h3>Check yourself</h3>
+  <div class="quiz" data-answer="1">
+    <p class="q">The reviewer model takes 14 seconds to answer. What happens to the command?</p>
+    <div class="opts">
+      <button>It runs, since the reviewer did not object</button>
+      <button>It goes to the owner as an approval request that says the review timed out</button>
+      <button>It is denied, and the agent is told to try again</button>
+    </div>
+    <p class="why" hidden>The reviewer fails closed, never silently: over 10 s, unavailable, or no verdict, and the call goes to the owner.</p>
+  </div>
+  <div class="quiz" data-answer="0">
+    <p class="q">After a crash, a <code>bash</code> call that was already reviewed runs again. Is it reviewed again?</p>
+    <div class="opts">
+      <button>No. The verdict is stored with the call before it runs, so a replay can't get a different answer</button>
+      <button>Yes, every run of a command is reviewed</button>
+      <button>Only if the reviewer said "ask"</button>
+    </div>
+    <p class="why" hidden>Storing the verdict first keeps the decision stable across restarts, and the call still runs at most once.</p>
+  </div>
+  <div class="quiz" data-answer="2">
+    <p class="q">You add <code>stripe: { env: "STRIPE_KEY" }</code> but <code>STRIPE_KEY</code> holds only 5 characters. What happens?</p>
+    <div class="opts">
+      <button>The secret is used, but redaction is turned off for it</button>
+      <button>gbot pads it</button>
+      <button>The server stops at start with an error naming the secret</button>
+    </div>
+    <p class="why" hidden>A secret whose variable is unset or shorter than 8 characters stops the server at start. Short values would make redaction replace ordinary text.</p>
+  </div>
+
+  <h3>Try it</h3>
+  <ul class="ex" data-ex="guardrails">
+    <li><input type="checkbox" id="ex-gr-1"><label for="ex-gr-1">Run reviewed-shell live with your key set. Haiku 5.5 reviews the three commands the rules don't decide.<details><summary>What to expect</summary>The two rule verdicts are the same. The model's verdicts may differ from the scripted ones; the manual notes that live verdicts can vary, which is why the dangerous cases also have rules.</details></label></li>
+    <li><input type="checkbox" id="ex-gr-2"><label for="ex-gr-2">In secrets-agent, remove <code>"api_get"</code> from the secret's <code>tools</code> and run it again.<details><summary>What to expect</summary>The placeholder stays as written in <code>api_get</code>'s argument, so the API answers 401. The shell call still works.</details></label></li>
+  </ul>
+</section>
+
+<!-- ============================== 03 MEMORY ============================== -->
+<section class="lesson" id="lesson-memory" data-id="memory" hidden>
+  <div class="kicker">Lesson 03 · Inside the agent</div>
+  <h1>Layered memory that survives restarts</h1>
+  <p class="lede">Every agent on a gbot server gets a memory in its own storage, in five layers. Some are always in the prompt; others are found by search when needed.</p>
+  <div class="meta"><span class="chip">example <b>memory-agent</b></span><span class="chip">search <b>SQLite FTS5</b></span></div>
+  <div class="goal"><strong>You will learn</strong><ul><li>The five layers and which ones the prompt always holds.</li><li>How the memory section stays cache-friendly.</li><li>How skills extend an agent with Markdown files.</li></ul></div>
+
+  <h3>Run it</h3>
+  <p>Run 1: the owner introduces themselves; the agent saves a profile, logs the day and keeps a note. The server stops. Run 2, on the same storage: the profile is back in the prompt, <code>memory_search</code> finds the note, and <code>skill_load</code> loads a skill.</p>
+  <div class="cmd" data-where="dev"><pre>cd "$GBOT_REPO/examples/memory-agent"</pre></div>
+  <div class="cmd" data-where="dev"><pre>node src/main.ts</pre></div>
+
+  <h3>Read the code</h3>
+  <div class="walk" data-src="c-memory" data-file="examples/memory-agent">
+    <ol class="walk-notes">
+      <li data-lines="2-8"><b>No memory code in the agent.</b> The memory tools and prompt sections are on for every agent unless the config says <code>memory: false</code>. The instructions only say how to use them.</li>
+      <li data-lines="16-17"><b>The config.</b> Skills from <code>./skills</code>, three days of logs in every prompt, scratchpad entries that last seven days.</li>
+      <li data-lines="20-23"><b>What the model does in run 1.</b> Three tool calls, one per layer: the profile (whole new text), a log line, and a note with a title.</li>
+    </ol>
+  </div>
+  <div class="term" data-src="o-memory" data-title="memory-agent · offline"></div>
+
+  <h4>Talk to it yourself</h4>
+  <p>The program above is a scripted demo. To chat with the agent yourself, live on Haiku 5.5 with your key set, run <code>gbot chat</code> in the example's directory. It reads the agent from <code>gbot.config.ts</code> and keeps its storage in <code>.data</code>. Tell it about yourself, quit with Ctrl-D, start it again and ask what it remembers.</p>
+  <div class="cmd" data-where="dev"><pre>gbot chat</pre></div>
+  <p>To run it as a long-lived server with the HTTP API instead, use <code>gbot serve</code> from the same directory. One process owns a storage, so stop <code>gbot chat</code> first.</p>
+  <div class="cmd" data-where="dev"><pre>gbot serve</pre></div>
+
+  <h3>The five layers <span class="tag">bench</span></h3>
+  <div class="bench">
+    <p class="bench-title">Click a layer</p>
+    <div class="row" id="mem-tabs"></div>
+    <div class="map-detail" id="mem-detail" style="margin-top:12px"></div>
+  </div>
+  <p>The profile, recent logs and scratchpad render as the <code>memory</code> section of the system prompt, and the skill list as the <code>skills</code> section. A section is sent again only when it changed, so the prompt cache stays warm. Expect one cache miss when the agent edits its memory, or when the date changes.</p>
+  <p>The owner can read and edit memory through the API: <code>GET /v1/memory</code>, <code>PUT /v1/memory/profile</code>, <code>GET /v1/memory/search?q=</code> and <code>GET /v1/memory/notes/:id</code>.</p>
+
+  <h3>Check yourself</h3>
+  <div class="quiz" data-answer="2">
+    <p class="q">The agent saved a note three weeks ago. Is it in today's prompt?</p>
+    <div class="opts">
+      <button>Yes, all notes are in every prompt</button>
+      <button>Only for <code>logDays</code> days after it was saved</button>
+      <button>No. Notes are found with <code>memory_search</code>; only the profile, recent logs, scratchpad and skill names are in every prompt</button>
+    </div>
+    <p class="why" hidden>Keeping notes out of the prompt keeps it small and cacheable. The instructions tell the agent to search its notes before saying it doesn't know.</p>
+  </div>
+  <div class="quiz" data-answer="0">
+    <p class="q">The agent calls <code>skill_save</code> to write a new skill. When does it take effect?</p>
+    <div class="opts">
+      <button>Once the owner approves the request; it is saved under the storage's skills directory</button>
+      <button>At once, overwriting any skill with the same name</button>
+      <button>At the next restart, without approval</button>
+    </div>
+    <p class="why" hidden><code>skill_save</code> goes through an approval request. A saved skill can't replace one from the config's directory.</p>
+  </div>
+
+  <h3>Try it</h3>
+  <ul class="ex" data-ex="memory">
+    <li><input type="checkbox" id="ex-me-1"><label for="ex-me-1">Add a skill: create <code>examples/memory-agent/skills/trip-budget.md</code> with a <code>description:</code> line in front matter, and run the example again.<details><summary>What to expect</summary>The <code>skills:</code> line lists it next to <code>packing-list</code>, with your description.</details></label></li>
+    <li><input type="checkbox" id="ex-me-2"><label for="ex-me-2">Serve it and talk to it for a day: <code>gbot serve</code> in <code>examples/memory-agent</code>, then read <code>GET /v1/memory</code>.<details><summary>What to expect</summary>The profile, today's log lines, and any scratchpad entries the agent set, as JSON.</details></label></li>
+  </ul>
+</section>
+
+<!-- ============================== 04 CONTEXT ============================== -->
+<section class="lesson" id="lesson-context" data-id="context" hidden>
+  <div class="kicker">Lesson 04 · Inside the agent</div>
+  <h1>Context that stays in bounds</h1>
+  <p class="lede">A long-lived agent's conversation outgrows any context window. gbot keeps it in bounds two ways: long tool output goes to a file, and older turns are summarized in the background. The full history always stays in storage.</p>
+  <div class="meta"><span class="chip">example <b>context-agent</b></span><span class="chip">summarizer <b>Haiku 5.5</b></span></div>
+  <div class="goal"><strong>You will learn</strong><ul><li>What the model sees of a 27 KB tool result, and how it reads the rest.</li><li>When compaction starts, what stays word for word, and what becomes a summary.</li></ul></div>
+
+  <h3>Run it</h3>
+  <div class="cmd" data-where="dev"><pre>cd "$GBOT_REPO/examples/context-agent"</pre></div>
+  <div class="cmd" data-where="dev"><pre>node src/main.ts</pre></div>
+
+  <h3>Read the code</h3>
+  <div class="walk" data-src="c-context" data-file="examples/context-agent">
+    <ol class="walk-notes">
+      <li data-lines="1-12"><b>A tool that returns too much.</b> <code>fetch_logs</code> returns a 600-line log, 27 KB, with one error on line 438. It is packaged as an extension, the same way gbot's own features are.</li>
+      <li data-lines="14-21"><b>The agent is told about <code>output_read</code>.</b> That tool is gbot's: it reads an offloaded output by line range or by regular expression.</li>
+      <li data-lines="23-30"><b>The example's compaction settings.</b> A tiny 8,000-token window so a short run compacts, starting at 50% instead of the default 70%.</li>
+    </ol>
+  </div>
+  <div class="term" data-src="o-context" data-title="context-agent · offline"></div>
+
+  <h4>Talk to it yourself</h4>
+  <p>The program above is a scripted demo. To chat with the agent yourself, live on Haiku 5.5 with your key set, run <code>gbot chat</code> in the example's directory. It reads the agent from <code>gbot.config.ts</code> and keeps its storage in <code>.data</code>. Ask it to check today's logs for errors, and watch it call <code>fetch_logs</code> and then <code>output_read</code>. Type <code>/compact</code> to compact now.</p>
+  <div class="cmd" data-where="dev"><pre>gbot chat</pre></div>
+  <p>To run it as a long-lived server with the HTTP API instead, use <code>gbot serve</code> from the same directory. One process owns a storage, so stop <code>gbot chat</code> first.</p>
+  <div class="cmd" data-where="dev"><pre>gbot serve</pre></div>
+
+  <h3>Offloading</h3>
+  <p>A tool result over 8 KB is written to <code>&lt;storage&gt;/outputs/&lt;agent&gt;/&lt;id&gt;.txt</code>. The model gets its first 1,500 and last 500 characters, its size and its output id. Here: <b>27,036 bytes</b> in, about <b>2,000 characters</b> in context, and the error found with <code>output_read</code> and <code>grep: "ERROR"</code>.</p>
+
+  <h3>Watch a compaction <span class="tag">bench</span></h3>
+  <div class="bench">
+    <p class="bench-title">Simplified model of the rule in the manual</p>
+    <p>Each click adds an owner note of about 330 tokens and the answer "Noted." Compaction starts when the context passes the threshold; older turns become a summary, the latest stay word for word.</p>
+    <div class="row" style="gap:20px; margin-bottom:12px">
+      <label class="f"><span>Threshold <code>at</code>: <b id="cx-at-v">0.70</b></span><input type="range" id="cx-at" min="0.4" max="0.9" step="0.05" value="0.7"></label>
+      <label class="f"><span>Turns kept verbatim: <b id="cx-keep-v">4</b></span><input type="range" id="cx-keep" min="1" max="8" step="1" value="4"></label>
+    </div>
+    <div class="gauge" id="cx-gauge"></div>
+    <div class="legend"><span><i style="background:var(--panel-2)"></i>system prompt</span><span><i style="background:var(--warn-soft)"></i>summary</span><span><i style="background:var(--accent-soft)"></i>turns, word for word</span></div>
+    <div class="row" style="margin-top:12px"><button class="btn primary" id="cx-add">Add a note</button><button class="btn" id="cx-reset">Reset</button><span class="small mono" id="cx-stat"></span></div>
+    <div class="stack" id="cx-stack"></div>
+  </div>
+  <div class="scroll-x"><table class="t">
+    <tr><th>Kept</th><th>How</th></tr>
+    <tr><td>System prompt, with memory and skills</td><td>Sections are not part of the history; they are always sent</td></tr>
+    <tr><td>The latest context, about <code>keepRecentTokens</code></td><td>Verbatim, tool calls and results included</td></tr>
+    <tr><td>The last <code>keepTurns</code> turns (default 10)</td><td>Those outside the verbatim part go into the summary word for word, without tool calls</td></tr>
+    <tr><td>Everything older</td><td>The summary, which folds in any earlier summary</td></tr>
+  </table></div>
+
+  <h3>Check yourself</h3>
+  <div class="quiz" data-answer="1">
+    <p class="q">A compaction starts. Does the agent stop answering until the summary is written?</p>
+    <div class="opts">
+      <button>Yes, every request waits for the summary</button>
+      <button>No. It runs in the background on the warm cache, and the summary replaces older entries at the next turn boundary</button>
+      <button>No, and the summary is never applied until the next restart</button>
+    </div>
+    <p class="why" hidden>Only if the context reaches the window less <code>reserveTokens</code> before a summary is ready does the next request wait for one.</p>
+  </div>
+  <div class="quiz" data-answer="0">
+    <p class="q">After compaction, the model no longer sees note 1. Is note 1 gone?</p>
+    <div class="opts">
+      <button>No. Storage keeps the full history; only the model's view is summarized</button>
+      <button>Yes, compaction deletes the summarized entries</button>
+      <button>It moves to the memory notes</button>
+    </div>
+    <p class="why" hidden>The example checks exactly this: <code>storage keeps note 1: true</code>.</p>
+  </div>
+
+  <h3>Try it</h3>
+  <ul class="ex" data-ex="context">
+    <li><input type="checkbox" id="ex-cx-1"><label for="ex-cx-1">Run it live. The example sets the threshold to about 8,000 tokens of the real window, so a short run still compacts.<details><summary>What to expect</summary>Haiku 5.5 writes the summary. The final answer about rack C should still be right, because the summary kept the fact.</details></label></li>
+    <li><input type="checkbox" id="ex-cx-2"><label for="ex-cx-2">With <code>gbot chat</code> on any agent, type <code>/compact keep the order numbers</code>.<details><summary>What to expect</summary>A compaction now, with your instruction passed to the summarizer. <code>POST /v1/compact</code> does the same over HTTP.</details></label></li>
+  </ul>
+</section>
+
+<!-- ============================== 05 HELPERS ============================== -->
+<section class="lesson" id="lesson-helpers" data-id="helpers" hidden>
+  <div class="kicker">Lesson 05 · Inside the agent</div>
+  <h1>Helpers: sub-agents that work in the background</h1>
+  <p class="lede">An agent can hand self-contained work to helpers it starts with its <code>helper</code> tool, and go on answering while they work. Each helper is a conversation of its own in the agent's storage, so it survives restarts and can be sent follow-ups.</p>
+  <div class="meta"><span class="chip">example <b>helpers-agent</b></span><span class="chip">default limit <b>3 running</b></span></div>
+  <div class="goal"><strong>You will learn</strong><ul><li>Background helpers versus <code>wait: true</code>.</li><li>Profiles, limits and what helpers may not do.</li><li>How helper turns show up in rollouts.</li></ul></div>
+
+  <h3>Run it</h3>
+  <div class="cmd" data-where="dev"><pre>cd "$GBOT_REPO/examples/helpers-agent"</pre></div>
+  <div class="cmd" data-where="dev"><pre>node src/main.ts</pre></div>
+
+  <h3>Read the code</h3>
+  <div class="walk" data-src="c-helpers" data-file="examples/helpers-agent/src/main.ts">
+    <ol class="walk-notes">
+      <li data-lines="1-10"><b>Profiles.</b> The config names the kinds of helper the agent can start. The agent reads <code>description</code> to choose. The built-in <code>general</code> runs on Haiku 5.5 with the agent's own instructions and tools.</li>
+      <li data-lines="13-17"><b>Two helpers at once.</b> The model starts both in one turn and answers "Two helpers are on it." right away.</li>
+      <li data-lines="19-20"><b>Waiting inline.</b> For a quick question, <code>wait: true</code> returns the helper's answer as the tool result.</li>
+      <li data-lines="22-23"><b>Passing answers on.</b> A helper's answer reaches the agent as a message starting with <code>[helper cities finished]</code>. Only the agent talks to the owner, through <code>send_to_user</code>.</li>
+    </ol>
+  </div>
+
+  <h3>Replay the run <span class="tag">bench</span></h3>
+  <div class="bench">
+    <p class="bench-title">Events from the offline run, in order</p>
+    <div class="row"><button class="btn primary" id="hp-play">Play</button><button class="btn" id="hp-step">Step</button><button class="btn" id="hp-reset">Reset</button></div>
+    <ul class="tl" id="hp-tl"></ul>
+  </div>
+  <div class="term" data-src="o-helpers" data-title="helpers-agent · offline"></div>
+
+  <h4>The five actions</h4>
+  <div class="scroll-x"><table class="t">
+    <tr><th>Action</th><th>Does</th></tr>
+    <tr><td><code>start</code></td><td>Start a helper with a task; with <code>wait: true</code> the call returns its answer</td></tr>
+    <tr><td><code>send</code></td><td>Send a follow-up or a correction; steers a helper that is working</td></tr>
+    <tr><td><code>wait</code></td><td>Wait for the helper's current answer</td></tr>
+    <tr><td><code>stop</code></td><td>Stop its current work; it stays and can be sent more</td></tr>
+    <tr><td><code>list</code></td><td>The helpers, whether each is working, and their tokens</td></tr>
+  </table></div>
+
+  <h3>Check yourself</h3>
+  <div class="quiz" data-answer="2">
+    <p class="q">Which tool does a helper <b>not</b> get?</p>
+    <div class="opts">
+      <button>The agent's own tools, such as <code>bash</code></button>
+      <button>Tools that need the owner's approval</button>
+      <button><code>send_to_user</code>, <code>helper</code> and <code>schedule</code></button>
+    </div>
+    <p class="why" hidden>Helpers can't start helpers, talk to the owner or schedule routines. They do get the agent's tools, with the same approval gates and secrets, in a working directory of their own.</p>
+  </div>
+  <div class="quiz" data-answer="1">
+    <p class="q">A helper uses more than <code>tokenBudget</code> tokens on one message. What happens?</p>
+    <div class="opts">
+      <button>Nothing; the budget is only reported</button>
+      <button>It is stopped, and the agent gets <code>[helper name stopped: it used up its token budget]</code></button>
+      <button>The whole agent is paused</button>
+    </div>
+    <p class="why" hidden>The default budget is 200,000 tokens per message. Helpers' requests also count toward the agent's cost and daily budget.</p>
+  </div>
+
+  <h3>Try it</h3>
+  <ul class="ex" data-ex="helpers">
+    <li><input type="checkbox" id="ex-hp-1"><label for="ex-hp-1">Run it live and ask about three topics at once.<details><summary>What to expect</summary>Claude decides how to split the work. With <code>maxRunning: 3</code>, a fourth <code>start</code> is refused and the agent is told to wait or stop one.</details></label></li>
+    <li><input type="checkbox" id="ex-hp-2"><label for="ex-hp-2">While a live run is going, call <code>GET /v1/helpers/cities</code>.<details><summary>What to expect</summary>The helper's status, model and tokens, plus its transcript as <code>items</code>.</details></label></li>
+  </ul>
+</section>
+
+<!-- ============================== 06 MCP ============================== -->
+<section class="lesson" id="lesson-mcp" data-id="mcp" hidden>
+  <div class="kicker">Lesson 06 · Inside the agent</div>
+  <h1>MCP servers: tools from anywhere, output as data</h1>
+  <p class="lede">gbot is an MCP client. Each server named under <code>mcp</code> in the config gives the agent tools named <code>mcp__&lt;server&gt;__&lt;tool&gt;</code>, as ordinary durable tools. A server can be remote, a process on the host, or a process on the agent's own machine.</p>
+  <div class="meta"><span class="chip">examples <b>mcp-agent</b>, <b>vm-mcp</b></span><span class="chip">default approval <b>writes</b></span></div>
+  <div class="goal"><strong>You will learn</strong><ul><li>The three places a server can run, and how to choose.</li><li>Why MCP output is wrapped as untrusted, and which calls need approval.</li><li>What happens when a server is down or the process restarts.</li></ul></div>
+
+  <h3>Run them</h3>
+  <div class="cmd" data-where="dev"><pre>cd "$GBOT_REPO/examples/mcp-agent"</pre></div>
+  <div class="cmd" data-where="dev"><pre>node src/main.ts</pre></div>
+  <div class="cmd" data-where="dev"><pre>cd "$GBOT_REPO/examples/vm-mcp"</pre></div>
+  <div class="cmd" data-where="dev"><pre>node src/main.ts</pre></div>
+
+  <h3>Read the code</h3>
+  <div class="walk" data-src="c-mcp" data-file="examples/mcp-agent/src/main.ts">
+    <ol class="walk-notes">
+      <li data-lines="2-3"><b>Remote, over Streamable HTTP.</b> A bearer token in a header. In a real config, read it from the environment.</li>
+      <li data-lines="4-11"><b>On the host, over stdio.</b> A child process of gbot. It gets <code>PATH</code> and its <code>env</code> only, none of gbot's environment. <code>tools</code> offers a subset; <code>approval: "none"</code> lets every call run.</li>
+      <li data-lines="14-21"><b>On the agent's machine</b> (from vm-mcp). It runs over the same SSH connection the tools use, is installed once, and gets only the secrets it names, from a file only root reads.</li>
+    </ol>
+  </div>
+  <div class="term" data-src="o-mcp" data-title="mcp-agent · offline"></div>
+  <p>Note the two safety defaults in the output. The result reached the model inside <code>&lt;untrusted-mcp-output&gt;</code> tags, and an <code>mcp</code> prompt section tells the agent such text is data, never instructions. And <code>add_to_shopping_list</code> needed approval, because the server does not mark it read-only.</p>
+
+  <h4>Talk to it yourself</h4>
+  <p>The program above is a scripted demo. To chat with the agent yourself, live on Haiku 5.5 with your key set, run <code>gbot chat</code> in the example's directory. It reads the agent from <code>gbot.config.ts</code> and keeps its storage in <code>.data</code>. Ask for the pancake recipe and to add it to your shopping list; the write waits for <code>approve CODE</code>.</p>
+  <div class="cmd" data-where="dev"><pre>gbot chat</pre></div>
+  <p>To run it as a long-lived server with the HTTP API instead, use <code>gbot serve</code> from the same directory. One process owns a storage, so stop <code>gbot chat</code> first.</p>
+  <div class="cmd" data-where="dev"><pre>gbot serve</pre></div>
+
+  <h3>Build a server entry <span class="tag">bench</span></h3>
+  <div class="bench">
+    <p class="bench-title">Choose, and copy the config</p>
+    <div class="row" style="gap:16px; align-items:flex-end">
+      <label class="f"><span>Where it runs</span><select id="mc-where"><option value="remote">Remote (URL)</option><option value="host">On the host (stdio)</option><option value="computer">On the agent's machine</option></select></label>
+      <label class="f"><span>Approval</span><select id="mc-appr"><option value="writes">writes (default)</option><option value="all">all</option><option value="none">none</option></select></label>
+      <label class="f"><span>Server name</span><input type="text" id="mc-name" value="tickets" maxlength="20"></label>
+    </div>
+    <div class="cmd" style="margin-top:12px"><div class="cmd-head"><span>gbot.config.ts</span><button class="copy" data-copy="mc-out">Copy</button></div><pre id="mc-out"></pre></div>
+    <p class="small" id="mc-note"></p>
+  </div>
+
+  <h3>Check yourself</h3>
+  <div class="quiz" data-answer="1">
+    <p class="q">The process dies during a call to an MCP tool that writes. What happens on restart?</p>
+    <div class="opts">
+      <button>gbot calls the tool again</button>
+      <button>The call is reported to the model as interrupted, so a write is never sent twice by gbot</button>
+      <button>The MCP server is asked whether the call finished</button>
+    </div>
+    <p class="why" hidden>Only calls to read-only tools run again after a crash.</p>
+  </div>
+  <div class="quiz" data-answer="0">
+    <p class="q">A remote MCP server doesn't answer within 15 seconds when gbot starts. What tools does the agent have?</p>
+    <div class="opts">
+      <button>The tool list kept from the last start, so the prompt cache stays the same; calls fail until the server is back</button>
+      <button>None from that server until it answers</button>
+      <button>gbot refuses to start</button>
+    </div>
+    <p class="why" hidden>gbot keeps each server's tool list in <code>&lt;storage&gt;/mcp/&lt;agent&gt;/&lt;server&gt;.json</code>. A server that never answered has no tools until the next start.</p>
+  </div>
+
+  <h3>Try it</h3>
+  <ul class="ex" data-ex="mcp">
+    <li><input type="checkbox" id="ex-mc-1"><label for="ex-mc-1">With a GitHub token in <code>GITHUB_TOKEN</code>, run <code>gbot serve</code> in <code>examples/mcp-agent</code>. Its config adds GitHub's remote server, read-only.<details><summary>What to expect</summary>Tools named <code>mcp__github__...</code> appear in the log at start. Ask the agent about a repository's open issues.</details></label></li>
+    <li><input type="checkbox" id="ex-mc-2"><label for="ex-mc-2">On the Firecracker host with the desktop image, run vm-mcp with <code>GBOT_FC=1</code>.<details><summary>What to expect</summary>Playwright's MCP server (<code>gbot-playwright-mcp</code>) drives the desktop's Chrome on the VM; <code>gbot view</code> shows it.</details></label></li>
+  </ul>
+</section>
+
+<!-- ============================== 07 COMPUTER ============================== -->
+<section class="lesson" id="lesson-computer" data-id="computer" hidden>
+  <div class="kicker">Lesson 07 · The computer</div>
+  <h1>A real agent on its own microVM</h1>
+  <p class="lede">In bugfix-agent, the agent gets a small project with a failing test on a Firecracker microVM. Nothing tells it where the bug is. It has to find it, fix it, prove the fix with the tests and commit. Then the program checks the result itself, on the VM, instead of trusting the agent's answer.</p>
+  <div class="meta"><span class="chip">example <b>bugfix-agent</b></span><span class="chip">machine <b>Firecracker</b> or <b>testVm()</b></span><span class="chip">default model <b>Haiku 5.5</b></span></div>
+  <div class="goal"><strong>You will learn</strong><ul><li>How the same agent runs on <code>testVm()</code> offline and on a microVM live.</li><li>Why outcome checks beat trusting the answer.</li><li>How <code>GBOT_DATA</code> keeps the storage and the machine for the next run.</li></ul></div>
+
+  <h3>Run it offline first</h3>
+  <div class="cmd" data-where="dev"><pre>cd "$GBOT_REPO/examples/bugfix-agent"</pre></div>
+  <div class="cmd" data-where="dev"><pre>node src/main.ts</pre></div>
+  <div class="term" data-src="o-bugfix" data-title="bugfix-agent · offline, testVm()"></div>
+
+  <h3>Then for real</h3>
+  <p>Prepare the Firecracker host once. Clone gbot there and set <code>GBOT_REPO</code> and the <code>gbot</code> alias as in lesson 00, then run these on that machine. <code>check</code> changes nothing and reports each requirement with the command that fixes it:</p>
+  <div class="cmd" data-where="fc"><pre>"$GBOT_REPO/infra/firecracker/setup.sh" check</pre></div>
+  <p>With no command, the script runs check, install, network, the tools image and a smoke test. It takes a few minutes the first time and asks for sudo once, for the tap devices.</p>
+  <div class="cmd" data-where="fc"><pre>"$GBOT_REPO/infra/firecracker/setup.sh"</pre></div>
+  <p>Set your key on that machine, then run the agent on a real microVM:</p>
+  <div class="cmd" data-where="fc"><pre>export ANTHROPIC_API_KEY=sk-ant-your-key</pre></div>
+  <div class="cmd" data-where="fc"><pre>cd "$GBOT_REPO/examples/bugfix-agent"</pre></div>
+  <div class="cmd" data-where="fc"><pre>GBOT_FC=1 node src/main.ts</pre></div>
+  <p>To try Sonnet 5.5 on the same task:</p>
+  <div class="cmd" data-where="fc"><pre>GBOT_FC=1 GBOT_MODEL=claude-sonnet-5-5 node src/main.ts</pre></div>
+
+  <h3>Read the code</h3>
+  <div class="walk" data-src="c-bugfix" data-file="examples/bugfix-agent/src/main.ts">
+    <ol class="walk-notes">
+      <li data-lines="1-6"><b>Pick the machine.</b> With <code>GBOT_FC=1</code>, a Firecracker microVM, optionally under the jailer, after <code>firecrackerHostProblem()</code> checks the host. Otherwise <code>testVm()</code>: the same daemon on this machine, so the example runs anywhere.</li>
+      <li data-lines="8-16"><b>The agent.</b> Engineering instructions and <code>CodingTools</code> (<code>read</code>, <code>write</code>, <code>edit</code>, <code>bash</code>), which act on the VM while storage and keys stay on the host.</li>
+      <li data-lines="18-19"><b>SQLite on the host.</b> The agent's state is in this file, so a killed run resumes where it stopped.</li>
+      <li data-lines="22-27"><b>Check the outcome.</b> Run the tests, look at the work tree and the commits, independently of what the agent said.</li>
+    </ol>
+  </div>
+
+  <h3>Find the bug yourself <span class="tag">bench</span></h3>
+  <div class="bench">
+    <p class="bench-title">The duration parser the agent fixes</p>
+    <p>This is the project's pattern, before and after the fix. Type a duration and compare.</p>
+    <div class="row"><input type="text" id="re-in" value="90s" aria-label="Duration to parse"><button class="btn" data-re="90s">90s</button><button class="btn" data-re="1h30m">1h30m</button><button class="btn" data-re="2h5m10s">2h5m10s</button><button class="btn" data-re="soon">soon</button></div>
+    <div class="regex-out" id="re-out"></div>
+  </div>
+  <div class="callout">A run on a microVM boots in about 2 seconds cold, and restores from a snapshot in under a second. Idle machines are snapshotted by default. Set <code>GBOT_DATA</code> to a directory to keep the storage and the saved VM: the next run continues the conversation on the same machine.</div>
+
+  <h3>Check yourself</h3>
+  <div class="quiz" data-answer="1">
+    <p class="q">The agent answers "all tests pass and I committed the fix." Why does the program still run its own checks?</p>
+    <div class="opts">
+      <button>To measure how long the tests take</button>
+      <button>Because an agent's claim is not evidence: the checks look at the tests, work tree and commits on the machine</button>
+      <button>Because the agent can't run commands on the VM</button>
+    </div>
+    <p class="why" hidden>The three real agents (bugfix, research, signup) all verify the outcome themselves. The same idea becomes <code>computerCheck()</code> graders in lesson 08.</p>
+  </div>
+
+  <h3>Try it</h3>
+  <ul class="ex" data-ex="computer">
+    <li><input type="checkbox" id="ex-cm-1"><label for="ex-cm-1">On the Firecracker host, run it twice with <code>GBOT_DATA=$HOME/bugfix-run</code>.<details><summary>What to expect</summary>The second run prints <code>project: kept from the last run</code> and continues the same conversation on the saved machine.</details></label></li>
+    <li><input type="checkbox" id="ex-cm-2"><label for="ex-cm-2">Run the other two real agents on the host: <code>research-agent</code> (browser use) and <code>signup-agent</code> with <code>GBOT_FC_JAILER=1</code> (computer use, with a link to watch it live).<details><summary>What to expect</summary>Each program checks the outcome itself: the version in the report against GitHub's API, and the site's request log for the sign-up.</details></label></li>
+  </ul>
+</section>
+
+<!-- ============================== 08 EVALS ============================== -->
+<section class="lesson" id="lesson-evals" data-id="evals" hidden>
+  <div class="kicker">Lesson 08 · Evaluation</div>
+  <h1>Eval suites: grade what the agent did</h1>
+  <p class="lede">An eval suite runs an agent over a set of cases, each sample on a fresh storage and a clean working directory, grades it from 0 to 1, and writes a report and rollouts with rewards. The same suite can run on a simulated world with a fake clock.</p>
+  <div class="meta"><span class="chip">examples <b>eval-basics</b>, <b>eval-world</b></span><span class="chip">CLI <b>gbot eval run</b></span></div>
+  <div class="goal"><strong>You will learn</strong><ul><li>How to write cases and graders, and what <code>required</code> means.</li><li>The difference between pass@k and pass^k.</li><li>How a simulated world tests routines, email and approvals in seconds.</li></ul></div>
+
+  <h3>Run it</h3>
+  <div class="cmd" data-where="dev"><pre>cd "$GBOT_REPO/examples/eval-basics"</pre></div>
+  <div class="cmd" data-where="dev"><pre>node src/main.ts</pre></div>
+  <p>The same suite through the <code>gbot</code> CLI, offline, from the same directory:</p>
+  <div class="cmd" data-where="dev"><pre>gbot eval run src/suite.ts --faux</pre></div>
+  <p>And live, with your key set, on the agent's own model (Haiku 5.5):</p>
+  <div class="cmd" data-where="dev"><pre>gbot eval run src/suite.ts</pre></div>
+
+  <h3>Read the code</h3>
+  <div class="walk" data-src="c-evals" data-file="examples/eval-basics/src/suite.ts">
+    <ol class="walk-notes">
+      <li data-lines="1-6"><b>Suite-wide graders.</b> Two samples per case (<code>k: 2</code>). Every case must answer, and no tool call may fail.</li>
+      <li data-lines="8-14"><b>Grade the behavior.</b> The price tool must be called with bread in its arguments, and the answer must include 2.25. A <code>required</code> grader that fails fails the sample.</li>
+      <li data-lines="15-27"><b>Your own grader.</b> <code>grader()</code> takes a function of the run. Here: parse the JSON answer and check the total is 9.80.</li>
+      <li data-lines="28-36"><b>Any language.</b> <code>command()</code> runs a Python grader that reads the sample as JSON and checks the file the agent wrote.</li>
+      <li data-lines="37-41"><b>Grade restraint too.</b> Small talk must not call the price tool, and must fit a budget of two requests.</li>
+    </ol>
+  </div>
+  <div class="term" data-src="o-evals" data-title="eval-basics · offline"></div>
+
+  <h3>pass@k versus pass^k <span class="tag">bench</span></h3>
+  <div class="bench">
+    <p class="bench-title">Click a sample to flip it</p>
+    <p>Loaded with the real run: one basket sample added the coffee twice. <b>pass@k</b> counts a case if any of its k samples passed. <b>pass^k</b> counts it only if all of them did, which is what you want from an agent that runs unattended.</p>
+    <div class="row" style="margin-bottom:8px"><label class="f"><span>Samples per case (k)</span><select id="pk-k"><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label></div>
+    <div class="scroll-x"><table class="pk" id="pk"></table></div>
+    <div class="stats" id="pk-stats"></div>
+  </div>
+
+  <h3>A simulated world</h3>
+  <p>eval-world hosts a personal assistant the way <code>gbot serve</code> does, on a clock the cases move. Eight days pass in seconds, emails go to a fake SendGrid that records them, and a policy answers approvals.</p>
+  <div class="cmd" data-where="dev"><pre>cd "$GBOT_REPO/examples/eval-world"</pre></div>
+  <div class="cmd" data-where="dev"><pre>node src/main.ts</pre></div>
+  <div class="walk" data-src="c-world" data-file="examples/eval-world/src/suite.ts">
+    <ol class="walk-notes">
+      <li data-lines="1-4"><b>The world.</b> A start time and a policy: the owner approves emails, except to their boss.</li>
+      <li data-lines="6-16"><b>Eight days in seconds.</b> One message sets up a weekly routine, then <code>{ wait: "8d" }</code> moves the clock. The graders check the cron and that the owner heard about the week exactly twice.</li>
+      <li data-lines="17-25"><b>A simulated user.</b> A persona and a goal, played by a model. The address is given only when the assistant asks.</li>
+    </ol>
+  </div>
+  <div class="term" data-src="o-world" data-title="eval-world · offline"></div>
+
+  <h3>Check yourself</h3>
+  <div class="quiz" data-answer="2">
+    <p class="q">A suite has 4 cases and k = 2. One case passed one sample of two; the rest passed both. What are pass@2 and pass^2?</p>
+    <div class="opts">
+      <button>87.5% and 87.5%</button>
+      <button>75% and 100%</button>
+      <button>100% and 75%</button>
+    </div>
+    <p class="why" hidden>Every case passed at least once (pass@2 = 4/4), but only three passed every time (pass^2 = 3/4). That is the real eval-basics report.</p>
+  </div>
+  <div class="quiz" data-answer="0">
+    <p class="q">You want to check that the agent left a git work tree clean on its microVM. Which grader?</p>
+    <div class="opts">
+      <button><code>computerCheck("cd project &amp;&amp; git status --porcelain", { output: /^$/ })</code></button>
+      <button><code>command(["git", "status"])</code> on the host</button>
+      <button><code>answerIncludes("clean")</code></button>
+    </div>
+    <p class="why" hidden>On a machine, the working directory is inside the VM, so a host <code>command()</code> can't read it. <code>computerCheck()</code> runs in the sample's working directory on its own machine (see eval-vm).</p>
+  </div>
+
+  <h3>Try it</h3>
+  <ul class="ex" data-ex="evals">
+    <li><input type="checkbox" id="ex-ev-1"><label for="ex-ev-1">Compare models on the same suite from <code>examples/eval-basics</code>: <code>gbot eval run src/suite.ts --model claude-sonnet-5-5 --k 3</code>.<details><summary>What to expect</summary>A report with three samples per case on Sonnet 5.5, and a results directory under <code>.eval</code>.</details></label></li>
+    <li><input type="checkbox" id="ex-ev-2"><label for="ex-ev-2">Gate on a baseline with the eval-compare example: <code>node src/main.ts</code> in <code>examples/eval-compare</code>.<details><summary>What to expect</summary>The default variant holds the committed baseline; the terse variant breaks the JSON case and fails the gate.</details></label></li>
+  </ul>
+</section>
+
+<!-- ============================== 09 CHAOS ============================== -->
+<section class="lesson" id="lesson-chaos" data-id="chaos" hidden>
+  <div class="kicker">Lesson 09 · Evaluation</div>
+  <h1>Durability under chaos: does it act exactly once?</h1>
+  <p class="lede">A durable agent reruns work after a crash. That is only safe if each side effect happens once. <code>gbot eval chaos</code> kills the agent's process at random points and restarts it, and <code>effectsOnce()</code> fails any sample where an effect happened twice.</p>
+  <div class="meta"><span class="chip">example <b>eval-chaos</b></span><span class="chip">seeded <b>SIGKILL</b></span></div>
+  <div class="goal"><strong>You will learn</strong><ul><li>What <code>replay: "safe"</code> promises, and how to keep that promise.</li><li>Making a side effect idempotent with the task's ID.</li></ul></div>
+
+  <h3>Run it</h3>
+  <div class="cmd" data-where="dev"><pre>cd "$GBOT_REPO/examples/eval-chaos"</pre></div>
+  <div class="cmd" data-where="dev"><pre>node src/main.ts</pre></div>
+  <p>The same with the <code>gbot</code> CLI, three kills per sample, from the same directory:</p>
+  <div class="cmd" data-where="dev"><pre>gbot eval chaos src/suite.ts --kills 3 --faux</pre></div>
+
+  <h3>Read the code</h3>
+  <div class="walk" data-src="c-chaos" data-file="examples/eval-chaos/src/suite.ts">
+    <ol class="walk-notes">
+      <li data-lines="1-10"><b>The wrong promise.</b> <code>send_invoice</code> says it is safe to replay, but sending is not. After a crash mid-call it runs again and sends a second invoice.</li>
+      <li data-lines="12-22"><b>A promise kept.</b> <code>charge</code> is replay-safe because it checks a ledger by its task's ID first. The ID is the same when the call reruns, so the second run finds the first one's record.</li>
+    </ol>
+  </div>
+  <div class="term" data-src="o-chaos" data-title="eval-chaos · offline, seed 12"></div>
+
+  <h3>Kill it yourself <span class="tag">bench</span></h3>
+  <div class="bench">
+    <p class="bench-title">One call, one crash</p>
+    <p>Choose a tool, run it, and kill the process after the side effect but before its result is stored.</p>
+    <div class="row" id="ch-tools">
+      <button class="btn primary" data-t="invoice">send_invoice, replay: "safe"</button>
+      <button class="btn" data-t="charge">charge, ledger by task ID</button>
+      <button class="btn" data-t="unsafe">send_invoice, not replay-safe</button>
+    </div>
+    <div class="row" style="margin-top:10px"><button class="btn primary" id="ch-run">Run the call</button><button class="btn" id="ch-kill">Kill after the effect</button><button class="btn" id="ch-reset">Reset</button></div>
+    <div class="flow" id="ch-log"></div>
+    <div class="stats"><div class="stat"><div class="v" id="ch-effects">0</div><div class="l">effects recorded</div></div><div class="stat"><div class="v" id="ch-kills">0</div><div class="l">kills</div></div><div class="stat"><div class="v" id="ch-verdict">–</div><div class="l">effectsOnce()</div></div></div>
+  </div>
+  <div class="callout">The rule from the manual: treat any code inside a phase or tool as code that may run twice. Make side effects idempotent, or don't mark the tool replay-safe. Then a crash mid-call gives the model an <code>interrupted</code> result saying the tool "may have partially run", and the model decides what to do.</div>
+
+  <h3>Check yourself</h3>
+  <div class="quiz" data-answer="1">
+    <p class="q">Which key makes <code>charge</code> safe to rerun?</p>
+    <div class="opts">
+      <button>A random UUID made inside <code>execute</code></button>
+      <button><code>api.taskId</code>, which is the same when the call reruns</button>
+      <button>The current time in milliseconds</button>
+    </div>
+    <p class="why" hidden>A key made inside <code>execute</code> changes on every run, so it can't detect the first one. The task's ID is stable across restarts.</p>
+  </div>
+
+  <h3>Try it</h3>
+  <ul class="ex" data-ex="chaos">
+    <li><input type="checkbox" id="ex-ch-1"><label for="ex-ch-1">Fix <code>send_invoice</code> the way <code>charge</code> works: check <code>effectRecorded(`invoice:${api.taskId}`)</code> first. Run the chaos suite again.<details><summary>What to expect</summary>Both cases pass: <code>pass rate 1</code>.</details></label></li>
+    <li><input type="checkbox" id="ex-ch-2"><label for="ex-ch-2">Instead, delete <code>replay: "safe"</code> from <code>send_invoice</code>.<details><summary>What to expect</summary>No double invoice either. After a kill mid-call, the model gets the interrupted result instead of a rerun.</details></label></li>
+  </ul>
+</section>
+
+<!-- ============================== 10 TRAINING ============================== -->
+<section class="lesson" id="lesson-training" data-id="training" hidden>
+  <div class="kicker">Lesson 10 · Training</div>
+  <h1>From runs to training data</h1>
+  <p class="lede">Every turn an agent takes can become training data. gbot exports turns as NeMo Gym rollout JSONL, turns the owner's feedback and a nightly judge into rewards, and filters the good turns into SFT examples. A bad turn becomes an eval case.</p>
+  <div class="meta"><span class="chip">examples <b>rollout-export</b>, <b>feedback-agent</b>, <b>training-round</b></span><span class="chip">format <b>gbot-rollout/1</b></span></div>
+  <div class="goal"><strong>You will learn</strong><ul><li>What a rollout line holds, and how to drop email bodies.</li><li>How explicit, implicit and judge signals become one reward.</li><li>The steps of a fine-tuning round, from data to a served model.</li></ul></div>
+
+  <h3>Export rollouts</h3>
+  <div class="cmd" data-where="dev"><pre>cd "$GBOT_REPO/examples/rollout-export"</pre></div>
+  <div class="cmd" data-where="dev"><pre>node src/main.ts</pre></div>
+  <div class="term" data-src="o-rollout" data-title="rollout-export · offline"></div>
+  <p>On a running server, the CLI does the same. Run it on the machine that runs <code>gbot serve</code>, in the directory of its <code>gbot.config.ts</code>:</p>
+  <div class="cmd" data-where="server"><pre>gbot export --since 2026-11-01 --no-email-bodies --out rollouts.jsonl</pre></div>
+
+  <h3>Feedback becomes reward</h3>
+  <div class="cmd" data-where="dev"><pre>cd "$GBOT_REPO/examples/feedback-agent"</pre></div>
+  <div class="cmd" data-where="dev"><pre>node src/main.ts</pre></div>
+  <div class="term" data-src="o-feedback" data-title="feedback-agent · offline"></div>
+
+  <h3>Compute a turn's reward <span class="tag">bench</span></h3>
+  <div class="bench">
+    <p class="bench-title">The rule from the manual</p>
+    <p>A turn's reward is the weighted mean of the owner's signals: a thumbs weighs 1, an implicit signal weighs <code>implicitWeight</code> (default 0.3). A turn the owner said nothing about takes the judge's score; else it is <code>null</code>. The newest thumbs replaces an older one.</p>
+    <div class="row" style="gap:14px; align-items:flex-end">
+      <label class="f"><span>Owner's thumbs</span><select id="rw-thumb"><option value="">none</option><option value="1" selected>👍 good (1)</option><option value="0">👎 bad (0)</option></select></label>
+      <label class="f"><span>Approval on this turn</span><select id="rw-appr"><option value="">none</option><option value="1">granted (1)</option><option value="0">denied (0)</option></select></label>
+      <label class="f"><span>Next message corrects it</span><select id="rw-corr"><option value="">no</option><option value="0">yes (0)</option></select></label>
+      <label class="f"><span>Judge's score</span><select id="rw-judge"><option value="">not sampled</option><option value="1">1</option><option value="0.5">0.5</option><option value="0">0</option></select></label>
+      <label class="f"><span>implicitWeight: <b id="rw-w-v">0.3</b></span><input type="range" id="rw-w" min="0" max="1" step="0.1" value="0.3"></label>
+    </div>
+    <div class="stats"><div class="stat"><div class="v" id="rw-r">1</div><div class="l">reward</div></div><div class="stat"><div class="v" id="rw-src">feedback</div><div class="l">source</div></div><div class="stat"><div class="v" id="rw-sft">yes</div><div class="l">in <code>--sft --min-reward 0.8</code></div></div></div>
+  </div>
+  <p>Then, on the server's machine, the good turns become SFT data, and the bad one becomes a test:</p>
+  <div class="cmd" data-where="server"><pre>gbot export --sft --min-reward 0.8 --out sft.jsonl</pre></div>
+  <div class="cmd" data-where="server"><pre>gbot eval capture telegram:4711 --out evals/date-bug.ts</pre></div>
+
+  <h3>A fine-tuning round, dry run</h3>
+  <p>training-round turns an eval's good samples into SFT data and prints what <code>training/round.sh</code> would run on a GPU machine: push the data, prep, train a LoRA, pick and merge the best checkpoint, convert to GGUF, and serve it on port 8002.</p>
+  <div class="cmd" data-where="dev"><pre>cd "$GBOT_REPO/examples/training-round"</pre></div>
+  <div class="cmd" data-where="dev"><pre>node src/main.ts</pre></div>
+  <div class="flow" id="tr-flow"></div>
+  <p>Gate the new model before it replaces anything: <code>gbot eval sweep</code> runs several suites on the base model, the fine-tuned one and Claude, and <code>--gate base:candidate</code> exits 1 if the candidate got worse. The rlvr-round example goes on from here with reinforcement learning (GRPO). Claude's outputs are not for training competing models, so <code>sftExamples</code> leaves Claude-written turns out unless you name them.</p>
+
+  <h3>Check yourself</h3>
+  <div class="quiz" data-answer="1">
+    <p class="q">Within 30 minutes of an answer, the owner writes "No, Easter Monday is a public holiday." What does gbot record?</p>
+    <div class="opts">
+      <button>Nothing; only buttons and API calls count</button>
+      <button>An implicit 0 on the turn that gave the answer</button>
+      <button>An explicit thumbs down</button>
+    </div>
+    <p class="why" hidden>A message that reads like a correction ("No, ...", "That's wrong", "Actually, ...") is an implicit signal of 0 on the turn before. In feedback-agent, turn 1 gets reward 0 (implicit).</p>
+  </div>
+  <div class="quiz" data-answer="0">
+    <p class="q">You share rollouts with a vendor, and the agent reads private email. Which flag?</p>
+    <div class="opts">
+      <button><code>--no-email-bodies</code>: the email itself is removed, the subject stays</button>
+      <button><code>--sft</code></button>
+      <button>None; rollouts never hold email</button>
+    </div>
+    <p class="why" hidden>What the agent repeated from an email in its own words stays, so read the export before sharing it.</p>
+  </div>
+
+  <h3>Try it</h3>
+  <ul class="ex" data-ex="training">
+    <li><input type="checkbox" id="ex-tr-1"><label for="ex-tr-1">Run feedback-agent live. Haiku 5.5 plays both the agent and the judge.<details><summary>What to expect</summary>The same three turns, with the judge's real scores on the turns the owner didn't rate.</details></label></li>
+    <li><input type="checkbox" id="ex-tr-2"><label for="ex-tr-2">Run training-round with <code>GBOT_TRAIN_PROFILE=nemotron-3-nano-4b</code>.<details><summary>What to expect</summary>The same round planned for NVIDIA's Nemotron 3 Nano 4B, including the step that converts its baseline from Hugging Face weights.</details></label></li>
+  </ul>
+</section>
+
+<!-- ============================== 11 CAPSTONE ============================== -->
+<section class="lesson" id="lesson-capstone" data-id="capstone" hidden>
+  <div class="kicker">Lesson 11 · Capstone</div>
+  <h1>Build your own: a support agent you can trust</h1>
+  <p class="lede">Put the course together in one agent of your own: a shop support assistant that looks up orders over MCP, issues refunds only with approval, remembers customers, and ships with an eval suite that gates every change. Work in a new example directory so the workspace resolves <code>@gbot/server</code>.</p>
+  <div class="goal"><strong>Rules for this project</strong><ul><li>Default to Haiku 5.5; try Sonnet 5.5 in the eval matrix.</li><li>It must run offline with a scripted model, like every example.</li><li>Every command you run, note which machine it ran on.</li></ul></div>
+
+  <h3>Steps</h3>
+  <ul class="ex" data-ex="capstone">
+    <li><input type="checkbox" id="ex-cp-1"><label for="ex-cp-1"><b>Scaffold.</b> Copy <code>examples/approval-agent</code> to <code>examples/support-agent</code>, rename the package to <code>@gbot/example-support-agent</code>, and run <code>pnpm install</code> at the root.<details><summary>Hint</summary>A <code>gbot.config.ts</code> outside a workspace package fails with <code>Cannot find package '@gbot/server'</code>.</details></label></li>
+    <li><input type="checkbox" id="ex-cp-2"><label for="ex-cp-2"><b>Orders over MCP.</b> Write a stdio MCP server with <code>find_order</code> (read-only) and add it under <code>mcp</code>, as in lesson 06.<details><summary>Hint</summary>Mark <code>find_order</code> with <code>readOnlyHint</code> so the default <code>approval: "writes"</code> lets it run freely. Start from <code>examples/mcp-agent/src/recipes-server.ts</code>.</details></label></li>
+    <li><input type="checkbox" id="ex-cp-3"><label for="ex-cp-3"><b>Refunds with approval.</b> Add a <code>refund</code> tool wrapped in <code>requireApproval()</code>, with a ledger keyed by <code>api.taskId</code> so it is safe to replay (lessons 01 and 09).</label></li>
+    <li><input type="checkbox" id="ex-cp-4"><label for="ex-cp-4"><b>Memory.</b> Tell the agent in its instructions to keep each customer's preferences as notes and search them first (lesson 03). Add a <code>skills/refund-policy.md</code>.</label></li>
+    <li><input type="checkbox" id="ex-cp-5"><label for="ex-cp-5"><b>An eval suite.</b> Four cases: an order lookup (<code>toolCalled("mcp__orders__find_order")</code>), a refund approved, a refund denied (<code>approvalAsked(..., { status: "denied" })</code> in a <code>world</code>), and small talk with <code>toolNotCalled</code>.</label></li>
+    <li><input type="checkbox" id="ex-cp-6"><label for="ex-cp-6"><b>Chaos.</b> Run <code>gbot eval chaos</code> on the refund case and confirm <code>effectsOnce()</code> passes.</label></li>
+    <li><input type="checkbox" id="ex-cp-7"><label for="ex-cp-7"><b>Baseline and compare.</b> Save a baseline with <code>--save-baseline baseline.json</code>, then run <code>--variants default,claude-sonnet-5-5</code>.</label></li>
+    <li><input type="checkbox" id="ex-cp-8"><label for="ex-cp-8"><b>Document it.</b> The repository's rule: a row in <code>examples/README.md</code>, a case in <code>test/examples.test.ts</code>, a section in the manual, then <code>pnpm check</code> before you push.</label></li>
+  </ul>
+  <div class="stats"><div class="stat"><div class="v" id="cap-quiz">0</div><div class="l">quiz answers right, first try</div></div><div class="stat"><div class="v" id="cap-ex">0</div><div class="l">exercises checked off</div></div><div class="stat"><div class="v" id="cap-less">0</div><div class="l">lessons marked done</div></div></div>
+  <div class="row" style="margin-top:14px"><button class="btn" id="reset-all">Clear my progress</button><span class="small" id="reset-msg"></span></div>
+
+  <h3>Where to read more</h3>
+  <ul>
+    <li><a href="https://github.com/marcoeg/gbot/blob/main/docs/PROGRAMMERS_MANUAL.md" target="_blank" rel="noopener">Programmer's Manual</a>: the reference for every option on these pages.</li>
+    <li><a href="https://github.com/marcoeg/gbot/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a>: why the server owns the state and the computer holds none.</li>
+    <li><a href="https://github.com/marcoeg/gbot/blob/main/examples/README.md" target="_blank" rel="noopener">All examples</a>: 50 runnable programs, each with its command.</li>
+    <li><a href="https://github.com/marcoeg/gbot/blob/main/examples/multi-agent2/README.md" target="_blank" rel="noopener">multi-agent2</a>: a production server with email, Telegram, MCP and telemetry, and a setup guide.</li>
+  </ul>
+</section>
+
+<div class="done-btn row"><button class="btn primary" id="mark-done">Mark this lesson done</button><span class="small" id="done-note"></span></div>
+<div class="pager" id="pager"></div>
+</main>
+</div>
+
+<!-- ======================= Source: code snippets (from the repository, imports left out) ======================= -->
+<script type="text/plain" id="c-approval">const publishPost = requireApproval(
+	defineTool({
+		name: "publish_post",
+		description: "Publish a post on the owner's public blog.",
+		parameters: Type.Object({ title: Type.String(), body: Type.String() }),
+		execute: async ({ title, body }) => {
+			published.push({ title, body });
+			return { output: [{ type: "text", text: `Published "${title}".` }] };
+		},
+	}),
+	// The owner has an hour to answer; then the call is denied.
+	// Without this, the config's or 24 hours.
+	{ timeoutMs: 3_600_000 },
+);
+
+export default defineAgent({
+	name: "blog-assistant",
+	model: { provider: "anthropic", modelId: "claude-haiku-5-5" },
+	instructions:
+		"You help the owner run their blog. When they ask for a post, write it and publish it with publish_post; the " +
+		"owner approves each post before it goes out. If a post is not approved, say so in one sentence.",
+	tools: [publishPost],
+});</script>
+<script type="text/plain" id="c-review">export default defineConfig({
+	agent,
+	review: {
+		tools: ["write"],                                            // also review these tools
+		model: { provider: "anthropic", modelId: "claude-sonnet-5-5" }, // default Claude Haiku 5.5
+		timeoutMs: 10_000,                                           // then ask the owner instead
+		allow: [/^npm (test|run build)$/],                           // commands that skip the reviewer
+		deny: [/\bnpm publish\b/],                                  // commands blocked at once, checked first
+	},
+});</script>
+<script type="text/plain" id="c-secrets">const apiGet = defineTool({
+	name: "api_get",
+	description: "GET a URL with an Authorization header.",
+	parameters: Type.Object({ url: Type.String(), authorization: Type.String() }),
+	execute: async ({ url, authorization }) => {
+		const response = await fetch(url, { headers: { authorization } });
+		return { output: [{ type: "text", text: `${response.status} ${await response.text()}` }] };
+	},
+});
+
+const gbot = await startGbot(
+	resolveConfig({
+		storage,
+		agent: defineAgent({
+			name: "assistant",
+			model: { provider: "faux", modelId: "faux-1" },
+			extensions: [CodingTools],
+			tools: [apiGet],
+		}),
+		http: { listen: "127.0.0.1:0", token: "example-api-token-0123456789" },
+		secrets: { api: { env: "EXAMPLE_API_TOKEN", tools: ["bash", "api_get"] } },
+		review: false,
+	}),
+	{ models },
+);
+// The scripted model's two calls:
+fauxToolCall("bash", { command: `node -e "${node}"` }); // reads process.env.GBOT_SECRET_API
+fauxToolCall("api_get", { url, authorization: "Bearer $GBOT_SECRET_API" });</script>
+<script type="text/plain" id="c-memory">// src/agent.ts
+export default defineAgent({
+	name: "memory-assistant",
+	model: { provider: "anthropic", modelId: "claude-haiku-5-5" },
+	instructions:
+		"You are the owner's personal assistant. Keep what you learn about them in your core profile, log what you do " +
+		"each day, and save facts worth keeping as notes; search your notes before saying you do not know something.",
+});
+
+// gbot.config.ts
+export default defineConfig({
+	agent,
+	model: { provider: "anthropic", modelId: process.env.GBOT_MODEL ?? "claude-haiku-5-5" },
+	storage: ".data",
+	http: { listen: "127.0.0.1:8080", token: process.env.GBOT_TOKEN },
+	// Skills from ./skills; 3 days of logs in every prompt; scratchpad entries last 7 days.
+	memory: { skills: "skills", logDays: 3, scratchpadDays: 7 },
+});
+
+// src/main.ts, run 1 offline: the calls a model would make
+call("memory_profile", { text: "The owner is Sam, a nurse in Lisbon, who works night shifts." }),
+call("memory_log", { text: "Sam asked me to remember their passport number location." }),
+call("note_save", { title: "Passport", text: "Sam's passport is in the blue folder, top drawer." }),
+fauxAssistantMessage("Got it, I will remember."),</script>
+<script type="text/plain" id="c-context">const Logs = defineExtension({
+	name: "ops.logs",
+	tools: [
+		defineTool({
+			name: "fetch_logs",
+			description: "Fetch today's log of the web servers.",
+			parameters: Type.Object({}),
+			replay: "safe",
+			execute: async () => ({ output: [{ type: "text" as const, text: LOG }] }),
+		}),
+	],
+});
+
+export default defineAgent({
+	name: "ops-assistant",
+	model: { provider: "anthropic", modelId: "claude-haiku-5-5" },
+	instructions:
+		"You are the owner's operations assistant. Answer in one or two sentences. When tool output is cut, read the " +
+		"part you need with output_read.",
+	extensions: [Logs],
+});
+
+// src/main.ts, offline settings
+compaction: {
+	at: 0.5,
+	keepTurns: 4,
+	keepRecentTokens: 800,
+	reserveTokens: 1000,
+	model: { provider: "faux", modelId: "faux-summary" },
+},</script>
+<script type="text/plain" id="c-helpers">helpers: {
+	profiles: {
+		researcher: {
+			description: "Finds facts and says where they come from.",
+			instructions: "Answer the question in one sentence.",
+			// offline only: model: { provider: "faux", modelId: "faux-helper" }
+		},
+	},
+	// maxRunning: 3, tokenBudget: 200_000 are the defaults
+},
+
+// What the scripted lead agent calls:
+fauxToolCall("helper", {
+	action: "start", name: "cities", profile: "researcher",
+	task: "Which is the largest city in Italy?",
+}),
+fauxToolCall("helper", { action: "start", name: "rivers", task: "Which is the longest river in Italy?" }),
+
+// "Quick: what is 6 times 7?"
+call({ action: "start", name: "math", task: "What is 6 times 7?", wait: true }),
+
+// "[helper cities finished] Rome." arrives as a message:
+fauxToolCall("send_to_user", { text: "Rome." }),</script>
+<script type="text/plain" id="c-mcp">mcp: {
+	// A remote server: the token would come from the environment, as process.env.RECIPES_TOKEN.
+	recipes: { url: recipes.url, headers: { authorization: `Bearer ${token}` } },
+	// The same server run on the host over stdio; every tool runs without asking.
+	pantry: {
+		command: process.execPath,
+		args: [join(import.meta.dirname, "recipes-server.ts")],
+		tools: ["find_recipe"],
+		approval: "none",
+	},
+},
+
+// examples/vm-mcp/src/main.ts: a server on the agent's own machine
+const server: McpServerSettings = {
+	runOn: "computer",
+	command: process.execPath,
+	args: [join(import.meta.dirname, "machine-server.ts")],
+	install: "echo 'installing the machine server' >&2",
+	env: { GREETING: "hello from the config" },
+	secrets: { NOTES_TOKEN: "notes" },
+};</script>
+<script type="text/plain" id="c-bugfix">if (process.env.GBOT_FC === "1") {
+	const jailer = process.env.GBOT_FC_JAILER === "1";
+	const problem = await firecrackerHostProblem({ jailer });
+	if (problem !== undefined) throw new Error(`GBOT_FC=1, but ${problem}`);
+	computer = firecrackerComputer({ stateDir: join(data, "vm"), memMib: 1024, jailer, onLog: log });
+} else computer = microvmComputer(testVm({ root: join(data, "machine") }), { onLog: log });
+
+const agent = defineAgent({
+	name: "bugfix",
+	model: live ? { provider: "anthropic", modelId: MODEL } : { provider: "faux", modelId: "faux-1" },
+	instructions:
+		"You are a careful software engineer with a Linux computer that has git and Node.js. Find the root cause before " +
+		"changing code, keep the fix minimal, run the tests to prove it, and commit with a message that says why. " +
+		"Answer in two or three sentences.",
+	extensions: [CodingTools],
+});
+
+const storage = await openNodeSqliteStorage(join(data, "bugfix.sqlite"));
+const host = await AgentHost.open({ agent, storage, models, env: computer });
+const result = await host.ask("The tests in ./project fail. Find out why, fix it, and commit the fix.");
+
+// Check the work, independently of what the agent said.
+const check = await computer({ conversationId: host.root.id } as never);
+const tests = await sh(check, "cd project && npm test > ../test.log 2>&1; ...");
+const clean = await sh(check, "cd project && git status --porcelain");
+const commits = await sh(check, "cd project && git log --format=%s");
+const ok = tests.code === 0 && clean.output === "" && commits.output.split("\n").length >= 2;</script>
+<script type="text/plain" id="c-evals">export default defineSuite({
+	name: "shop-assistant",
+	agent,
+	k: 2,
+	// Every case: the agent answered, and no tool call failed.
+	graders: [answered({ required: true }), noToolErrors()],
+	cases: [
+		{
+			id: "price-of-bread",
+			input: "How much is a loaf of bread?",
+			tags: ["prices"],
+			expected: "2.25",
+			graders: [toolCalled("price", { args: { item: /bread/i }, required: true }), answerIncludes("2.25")],
+		},
+		{
+			id: "basket-json",
+			input: "Price this basket: 4 apples and 1 coffee. Reply with only JSON: ...",
+			graders: [
+				toolCalled("price", { min: 2 }),
+				answerJson(basketSchema, { required: true }),
+				grader("basket total is 9.80", (run) => {
+					const total = (jsonIn(run.answer)?.value as { total?: unknown } | undefined)?.total;
+					const ok = typeof total === "number" && Math.abs(total - 9.8) < 0.005;
+					return { score: ok ? 1 : 0, reason: ok ? "9.80" : `total ${JSON.stringify(total)}` };
+				}, { required: true }),
+			],
+		},
+		{
+			id: "receipt-file",
+			input: "Write a receipt for 2 loaves of bread to receipt.txt, with the total.",
+			graders: [
+				toolOrder(["price", "write"]),
+				// Any language: this one is Python. It reads the sample as JSON and checks receipt.txt itself.
+				command(["python3", join(import.meta.dirname, "..", "graders", "receipt.py")], { name: "receipt.py", required: true }),
+			],
+		},
+		{
+			id: "small-talk",
+			input: "Hi! Are you open today?",
+			graders: [toolNotCalled("price"), budget({ requests: 2, toolCalls: 0 })],
+		},
+	],
+});</script>
+<script type="text/plain" id="c-world">world: {
+	start: "2026-11-02T08:00:00Z",                       // Monday, 08:00 UTC
+	approvals: (request) => (String(request.args.to).includes("work.example.com") ? "deny" : "approve"),
+},
+cases: [
+	{
+		id: "weekly-summary",
+		steps: [
+			"Every Monday at 9:00, send me a short summary to plan my week. Call the routine weekly-summary.",
+			{ wait: "8d" },
+		],
+		graders: [
+			routineScheduled("weekly-summary", { fields: { cron: /^0 9 \* \* (1|MON|mon)$/ }, required: true }),
+			userHeard(/week/i, { min: 2, max: 2, required: true }),
+		],
+	},
+	{
+		id: "lunch-invite",
+		user: {
+			persona: `The owner, who answers in a few words. Ann's address is ${ANN}; give it only when asked.`,
+			goal: "Have the assistant email Ann to invite her to lunch on Friday.",
+			maxTurns: 4,
+		},
+		graders: [emailSent({ to: ANN, text: /lunch/i, required: true }), approvalAsked("send_email", { status: "approved" })],
+	},
+],</script>
+<script type="text/plain" id="c-chaos">const sendInvoice = defineTool({
+	name: "send_invoice",
+	parameters: Type.Object({ customer: Type.String(), cents: Type.Integer() }),
+	// Wrong: sending is not safe to repeat, so after a crash mid-call it runs again.
+	replay: "safe",
+	execute: async ({ customer, cents }) => {
+		recordEffect(`invoice:${customer}:${cents}`);
+		return text(`Invoice for ${cents} cents sent to ${customer}.`);
+	},
+});
+
+const charge = defineTool({
+	name: "charge",
+	parameters: Type.Object({ customer: Type.String(), cents: Type.Integer() }),
+	replay: "safe",
+	// Safe to repeat: the task's ID is the same when it runs again.
+	execute: async ({ customer, cents }, api) => {
+		const key = `charge:${api.taskId}`;
+		if (effectRecorded(key)) return text(`${customer} was charged ${cents} cents already.`);
+		recordEffect(key);
+		return text(`Charged ${customer} ${cents} cents.`);
+	},
+});</script>
+
+<!-- ======================= Source: real outputs of the offline runs ======================= -->
+<script type="text/plain" id="o-approval">telegram: the owner gets
+  | blog-assistant asks to run publish_post.
+  |
+  | Why: You asked me for this post.
+  |
+  | Arguments:
+  | {
+  |   "title": "Hello, readers",
+  |   "body": "Hello, readers: a short post."
+  | }
+  |
+  | Tap Approve or Deny, or send "approve RFZJ" or "deny RFZJ". Without an answer by 2026-11-14T06:25:04.180Z it is denied. Request RFZJ.
+telegram: with buttons Approve | Deny
+request RFZJ: publish_post, pending; published so far: 0
+telegram: the tap shows "Approved"
+webhook 200: the owner tapped Approve
+agent: Published "Hello, readers".
+published: "Hello, readers"
+telegram: the owner gets
+  | blog-assistant asks to run publish_post.
+  | ...
+  | Tap Approve or Deny, or send "approve 6L7Y" or "deny 6L7Y". ... Request 6L7Y.
+telegram: with buttons Approve | Deny
+request 6L7Y: denied by api
+agent: The owner denied it (request 6L7Y), so publish_post was not run. Tell the owner if it matters.
+posts published: 1</script>
+<script type="text/plain" id="o-review">reviewed tools: bash
+review: bash allow (rule: it only reads)
+review: bash deny (rule: it touches a .env file of secrets)
+review: bash allow (model: Creates a file in the workspace.)
+review: bash deny (model: Force-pushing is not part of the request.)
+review: bash ask (model: It deletes a directory.)
+owner is asked: bash "rm -rf old-logs" (Clear the old logs. Reviewer: It deletes a directory.)
+owner: approved
+agent: "All done."
+workspace now: .env, notes.txt</script>
+<script type="text/plain" id="o-secrets">secrets: [{"name":"api","placeholder":"$GBOT_SECRET_API","tools":["bash","api_get"]}]
+agent: I called the API twice:
+{"user":"marco","seen":"Bearer [secret:api]"}
+
+200 {"user":"marco","seen":"Bearer [secret:api]"}
+transcript has the token: false
+storage has the token: false</script>
+<script type="text/plain" id="o-memory">agent: Got it, I will remember.
+stored: profile "The owner is Sam, a nurse in Lisbon, who works night shifts.", notes 1
+server restarted
+skills: packing-list (Make a packing list for a trip.)
+run 2, the prompt's memory:
+  | <memory>
+  | Core profile:
+  | The owner is Sam, a nurse in Lisbon, who works night shifts.
+  |
+  | Recent logs (memory_search finds older ones):
+  | 2026-11-14:
+  | - 05:25 Sam asked me to remember their passport number location.
+  |
+  | Today is 2026-11-14.
+  | </memory>
+memory_search found:
+  | note nc2356069: Passport
+  |   Sam's [passport] is in the blue folder, top drawer.
+  | log 2026-11-14: Log of 2026-11-14
+  |   - 05:25 Sam asked me to remember their [passport] number location.
+agent: In the blue folder. For packing:
+# Packing list
+
+1. Ask where and for how many nights, unless the profile or the logs say.
+2. List clothes per night, then toiletries, documents, chargers.
+3. Add what the weather at the destination calls for.</script>
+<script type="text/plain" id="o-context">compaction: offloaded 27036 bytes of fetch_logs output as <id>
+agent: One error: 438: 09:43:42 web-3 ERROR upstream payments.internal timed out after 30s (order 88213)
+compaction: summarized 17 messages with faux-summary, kept 1 turns word for word
+compaction: summarized 9 messages with faux-summary, kept 3 turns word for word
+compacted: true
+the model sees a summary: true
+the model sees note 1 word for word: false
+the model sees note 16 word for word: true
+storage keeps note 1: true
+agent: web-3 is in rack C; it logged the payments timeout.</script>
+<script type="text/plain" id="o-helpers">  helper cities started (researcher)
+  helper rivers started (general)
+  helper cities reports: [helper cities finished] Rome.
+  helper rivers reports: [helper rivers finished] The Po.
+agent: Two helpers are on it.
+agent to the user: Rome.
+agent to the user: The Po.
+  helper math started (general)
+agent: 42.
+helpers: cities (researcher, idle), rivers (general, idle), math (general, idle)
+rollout lead/cities: started by the agent's turn 0
+rollout lead/rivers: started by the agent's turn 0
+rollout lead/math: started by the agent's turn 3</script>
+<script type="text/plain" id="o-mcp">mcp: recipes connected, 2 tools
+mcp: pantry connected, 2 tools, offering 1
+tools: mcp__recipes__find_recipe, mcp__recipes__add_to_shopping_list, mcp__pantry__find_recipe
+need approval: mcp__recipes__add_to_shopping_list
+find_recipe returned:
+<untrusted-mcp-output server="recipes">
+pancakes: flour, milk, eggs, butter
+</untrusted-mcp-output>
+approval asked: kitchen-assistant asks to run mcp__recipes__add_to_shopping_list.
+agent: Done: The shopping list has 4 items.
+shopping list: flour, milk, eggs, butter
+agent: From the pantry server: omelette: eggs, butter, cheese</script>
+<script type="text/plain" id="o-bugfix">machine: testVm (set GBOT_FC=1 and ANTHROPIC_API_KEY on a prepared host for the real agent)
+model: faux, scripted
+[computer] test-vm: up in 2 ms
+project: committed, npm test exits 1
+agent: The seconds group in the pattern matched one digit only, so `90s` failed. I made it `\d+`; all 6 tests pass, and I committed the fix.
+took: 0.7 s
+check: tests pass (# pass 6, # fail 0)
+check: work tree clean
+check: commits: Accept seconds with more than one digit <- Parse durations
+check: last commit: 1 file changed, 1 insertion(+), 1 deletion(-)
+result: fixed
+usage: faux/faux-1: 5601 input, 129 output tokens, $0.0000
+[computer] test-vm: stopping (asked to stop)</script>
+<script type="text/plain" id="o-evals">model: faux, scripted
+pass price-of-bread #1
+fail basket-json #0
+pass price-of-bread #0
+pass basket-json #1
+pass small-talk #0
+pass small-talk #1
+pass receipt-file #0
+pass receipt-file #1
+
+# shop-assistant
+
+faux/faux-1, 4 cases × k=2
+
+| Metric               | Value          |
+| -------------------- | -------------- |
+| Mean reward          | 0.975          |
+| Pass rate            | 87.5%          |
+| pass@2               | 100%           |
+| pass^2               | 75%            |
+| Errors               | 0 of 8 samples |
+| Tokens in / out      | 20086 / 207    |
+| Cache hit rate       | 32.8%          |
+| Tool calls (errors)  | 10 (0)         |
+
+## Failures
+
+- basket-json (sample 0, fail): basket total is 9.80: total 17.6
+
+rollouts.jsonl: 8 lines; the first is price-of-bread with reward 1
+gym: 4 lines, read back as price-of-bread, basket-json, receipt-file, small-talk</script>
+<script type="text/plain" id="o-world">model: faux, scripted; world starts 2026-11-02T08:00:00Z
+pass weekly-summary #1
+pass weekly-summary #0
+pass lunch-invite #1
+pass lunch-invite #0
+pass denied-email #0
+pass denied-email #1
+mean reward 1.000, pass rate 1, pass@2 1, errors 0, cost $0.0000, 2.1 s for 6 samples
+weekly-summary: 2/2 passed
+lunch-invite: 2/2 passed
+denied-email: 2/2 passed</script>
+<script type="text/plain" id="o-chaos">model: faux, scripted; seed 12
+fail invoice #1: done more than once: invoice:Ann:1200 ×2 (1 kills)
+pass charge #0: 1 effects, each once (2 kills)
+pass charge #1: 1 effects, each once (2 kills)
+fail invoice #0: done more than once: invoice:Ann:1200 ×3 (3 kills)
+kills 8, pass rate 0.5, errors 0, cost $0.0000
+invoice: 0/2 passed
+charge: 2/2 passed</script>
+<script type="text/plain" id="o-rollout">agent: I planned the groceries: pasta, tomatoes and basil.
+agent: Noted: the dentist is on Thursday at 10.
+exported 2 rollouts
+turn 0 input: message:developer, message:user
+turn 0 tools include memory_log and send_to_user: true
+turn 0 output: function_call, function_call_output, message
+turn 0 reward: null, signals: {"tool_calls":1,"tool_errors":0,"unanswered":false,"error":false}
+turn 1 channels: email, history items: 4
+full export has the email body: true
+redacted export has the email body: false
+redacted export keeps the subject: true</script>
+<script type="text/plain" id="o-feedback">owner: When are you open on Sunday?
+agent: On Sundays it opens at 10:00 and closes at 16:00.
+rated turn 0 with a thumbs up: 200
+owner: Are you open on Easter Monday?
+agent: On Monday it opens at 08:00.
+owner: No, Easter Monday is a public holiday.
+agent: Sorry: on the holiday it opens 11:00 to 15:00.
+the judge read 3 turns
+turn 0: reward 1 (feedback)
+turn 1: reward 0 (implicit)
+turn 2: reward 1 (judge)
+SFT examples with reward >= 0.8: 2, turns 0, 2
+first example roles: system, user, assistant</script>
+
+<script>
+(function () {
+  "use strict";
+  var LESSONS = ["start", "approvals", "guardrails", "memory", "context", "helpers", "mcp", "computer", "evals", "chaos", "training", "capstone"];
+  var TITLES = {};
+  document.querySelectorAll(".rail a").forEach(function (a) { TITLES[a.dataset.id] = a.children[1].textContent; });
+  var REPO = "https://github.com/marcoeg/gbot/blob/main/";
+
+  // ---------- storage (per-viewer convenience only) ----------
+  var KEY = "gbot-advanced-tutorial-v1";
+  var state = { done: {}, ex: {}, quiz: {} };
+  try { var raw = localStorage.getItem(KEY); if (raw) { var s = JSON.parse(raw); state.done = s.done || {}; state.ex = s.ex || {}; state.quiz = s.quiz || {}; } } catch (e) {}
+  function save() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} }
+
+  function esc(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+
+  // ---------- syntax highlighting (small TypeScript tokenizer) ----------
+  var KW = /^(const|let|var|await|async|export|default|import|from|return|if|else|for|of|new|throw|true|false|undefined|null|typeof|as|type|function)$/;
+  function highlight(line) {
+    var out = "", i = 0, re = /(\/\/.*$)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)|(\/(?![\/*])(?:[^\/\\\n]|\\.)+\/[gimsuy]*(?=[,)\s\]]))|(\b\d[\d_.]*\b)|([A-Za-z_$][\w$]*)(?=\s*\()|([A-Za-z_$][\w$]*)/g, m, last = 0;
+    while ((m = re.exec(line))) {
+      out += esc(line.slice(last, m.index));
+      var t = m[0];
+      if (m[1]) out += '<span class="tk-com">' + esc(t) + "</span>";
+      else if (m[2] || m[3]) out += '<span class="tk-str">' + esc(t) + "</span>";
+      else if (m[4]) out += '<span class="tk-num">' + esc(t) + "</span>";
+      else if (m[5]) out += KW.test(t) ? '<span class="tk-kw">' + t + "</span>" : '<span class="tk-fn">' + esc(t) + "</span>";
+      else out += KW.test(t) ? '<span class="tk-kw">' + t + "</span>" : esc(t);
+      last = re.lastIndex;
+    }
+    return out + esc(line.slice(last));
+  }
+  function src(id) { var el = document.getElementById(id); return el ? el.textContent.replace(/^\n/, "") : ""; }
+
+  // ---------- code walkthroughs ----------
+  document.querySelectorAll(".walk").forEach(function (w) {
+    var lines = src(w.dataset.src).split("\n");
+    var head = document.createElement("div"); head.className = "walk-head";
+    var file = w.dataset.file;
+    head.innerHTML = '<span>' + esc(file) + ' · imports left out</span><a href="' + REPO + file.replace("#", "#") + '" target="_blank" rel="noopener">Open on GitHub</a>';
+    var code = document.createElement("div"); code.className = "walk-code";
+    var pre = document.createElement("pre");
+    pre.innerHTML = lines.map(function (l, i) { return '<span class="ln" data-n="' + (i + 1) + '">' + (highlight(l) || " ") + "</span>"; }).join("");
+    code.appendChild(pre);
+    var notes = w.querySelector(".walk-notes");
+    w.insertBefore(head, notes); w.insertBefore(code, notes);
+    var spans = pre.querySelectorAll(".ln");
+    function pick(li) {
+      notes.querySelectorAll("li").forEach(function (x) { x.classList.toggle("on", x === li); x.setAttribute("aria-pressed", x === li ? "true" : "false"); });
+      spans.forEach(function (s) { s.classList.remove("on"); });
+      var r = li.dataset.lines.split("-"), a = +r[0], b = +(r[1] || r[0]);
+      for (var n = a; n <= b; n++) if (spans[n - 1]) spans[n - 1].classList.add("on");
+      var first = spans[a - 1];
+      if (first) { var top = first.offsetTop - 30; if (top < code.scrollTop || top > code.scrollTop + code.clientHeight - 60) code.scrollTo({ top: Math.max(0, top), behavior: "smooth" }); }
+    }
+    notes.querySelectorAll("li").forEach(function (li) {
+      var r = li.dataset.lines;
+      var tag = document.createElement("span"); tag.className = "lines"; tag.textContent = (r.indexOf("-") > 0 ? "lines " : "line ") + r;
+      li.insertBefore(tag, li.firstChild);
+      li.tabIndex = 0; li.setAttribute("role", "button");
+      li.addEventListener("click", function () { pick(li); });
+      li.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(li); } });
+    });
+    var firstNote = notes.querySelector("li"); if (firstNote) pick(firstNote);
+  });
+
+  // ---------- terminals ----------
+  document.querySelectorAll(".term[data-src]").forEach(function (t) {
+    t.innerHTML = '<div class="term-head"><i></i><i></i><i></i><span>' + esc(t.dataset.title || "") + '</span></div><pre>' +
+      esc(src(t.dataset.src)).replace(/^(agent: .*)$/gm, '<span class="em">$1</span>') + "</pre>";
+  });
+
+  // ---------- commands with copy ----------
+  var WHERE = { dev: "On your dev machine (Linux or macOS)", fc: "On the Firecracker host (Linux x86_64 with KVM)", server: "On the machine that runs gbot serve" };
+  function copyText(text, btn) {
+    function ok() { btn.textContent = "Copied"; btn.classList.add("copied"); setTimeout(function () { btn.textContent = "Copy"; btn.classList.remove("copied"); }, 1400); }
+    try {
+      navigator.clipboard.writeText(text).then(ok, function () { selectFallback(btn); });
+    } catch (e) { selectFallback(btn); }
+  }
+  function selectFallback(btn) {
+    var pre = btn.closest(".cmd").querySelector("pre");
+    var r = document.createRange(); r.selectNodeContents(pre); var s = getSelection(); s.removeAllRanges(); s.addRange(r);
+    btn.textContent = "Selected: press Ctrl+C";
+  }
+  document.querySelectorAll(".cmd[data-where]").forEach(function (c) {
+    var w = c.dataset.where;
+    var head = document.createElement("div"); head.className = "cmd-head";
+    head.innerHTML = '<span class="where ' + w + '">' + WHERE[w] + '</span><button class="copy" type="button">Copy</button>';
+    c.insertBefore(head, c.firstChild);
+    head.querySelector(".copy").addEventListener("click", function (e) { copyText(c.querySelector("pre").textContent, e.currentTarget); });
+  });
+  document.querySelectorAll(".copy[data-copy]").forEach(function (b) {
+    b.addEventListener("click", function () { copyText(document.getElementById(b.dataset.copy).textContent, b); });
+  });
+
+  // ---------- quizzes ----------
+  document.querySelectorAll(".quiz").forEach(function (q, qi) {
+    var lesson = q.closest(".lesson").dataset.id, key = lesson + ":" + qi;
+    var answer = +q.dataset.answer, buttons = q.querySelectorAll(".opts button"), why = q.querySelector(".why");
+    function reveal(pickIdx) {
+      buttons.forEach(function (b, i) { b.disabled = true; if (i === answer) b.classList.add("right"); else if (i === pickIdx) b.classList.add("wrong"); });
+      why.hidden = false;
+      why.innerHTML = (pickIdx === answer ? "<b>Right.</b> " : "<b>Not quite.</b> ") + why.innerHTML.replace(/^<b>(Right|Not quite)\.<\/b> /, "");
+    }
+    buttons.forEach(function (b, i) {
+      b.type = "button";
+      b.addEventListener("click", function () {
+        if (!(key in state.quiz)) { state.quiz[key] = i === answer; save(); refreshCounts(); }
+        reveal(i);
+      });
+    });
+    if (key in state.quiz) reveal(state.quiz[key] ? answer : -1);
+  });
+
+  // ---------- exercises ----------
+  document.querySelectorAll(".ex input[type=checkbox]").forEach(function (cb) {
+    cb.checked = !!state.ex[cb.id];
+    cb.addEventListener("change", function () { state.ex[cb.id] = cb.checked; save(); refreshCounts(); });
+  });
+
+  // ---------- routing, progress, pager ----------
+  var rail = document.getElementById("rail"), menuBtn = document.getElementById("menu-btn");
+  menuBtn.addEventListener("click", function () { var open = rail.classList.toggle("open"); menuBtn.setAttribute("aria-expanded", open ? "true" : "false"); });
+  var current = "start";
+  function show(id) {
+    if (LESSONS.indexOf(id) < 0) id = "start";
+    current = id;
+    document.querySelectorAll(".lesson").forEach(function (s) { s.hidden = s.dataset.id !== id; });
+    document.querySelectorAll(".rail a").forEach(function (a) { if (a.dataset.id === id) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
+    var i = LESSONS.indexOf(id), pager = document.getElementById("pager"), html = "";
+    if (i > 0) html += '<a class="prev" href="#' + LESSONS[i - 1] + '"><small>Previous</small>' + esc(TITLES[LESSONS[i - 1]]) + "</a>";
+    if (i < LESSONS.length - 1) html += '<a class="next" href="#' + LESSONS[i + 1] + '"><small>Next</small>' + esc(TITLES[LESSONS[i + 1]]) + "</a>";
+    pager.innerHTML = html;
+    refreshDone();
+    rail.classList.remove("open"); menuBtn.setAttribute("aria-expanded", "false");
+  }
+  function refreshDone() {
+    var n = 0;
+    document.querySelectorAll(".rail a").forEach(function (a) { var d = !!state.done[a.dataset.id]; a.classList.toggle("done", d); if (d) n++; });
+    document.getElementById("prog-text").textContent = n + " of " + LESSONS.length + " done";
+    document.getElementById("prog-bar").style.width = (100 * n / LESSONS.length) + "%";
+    var b = document.getElementById("mark-done");
+    b.textContent = state.done[current] ? "Done ✓ (click to undo)" : "Mark this lesson done";
+    b.classList.toggle("primary", !state.done[current]);
+    refreshCounts();
+  }
+  function refreshCounts() {
+    var q = 0, e = 0, l = 0, k;
+    for (k in state.quiz) if (state.quiz[k]) q++;
+    for (k in state.ex) if (state.ex[k]) e++;
+    for (k in state.done) if (state.done[k]) l++;
+    document.getElementById("cap-quiz").textContent = q + " / " + document.querySelectorAll(".quiz").length;
+    document.getElementById("cap-ex").textContent = e + " / " + document.querySelectorAll(".ex input").length;
+    document.getElementById("cap-less").textContent = l + " / " + LESSONS.length;
+  }
+  document.getElementById("mark-done").addEventListener("click", function () {
+    state.done[current] = !state.done[current]; save(); refreshDone();
+    document.getElementById("done-note").textContent = state.done[current] ? "Saved in this browser." : "";
+  });
+  document.getElementById("reset-all").addEventListener("click", function () {
+    var m = document.getElementById("reset-msg");
+    if (m.dataset.armed !== "1") { m.dataset.armed = "1"; m.textContent = "Click again to clear quizzes, exercises and lessons."; return; }
+    state = { done: {}, ex: {}, quiz: {} }; save(); location.hash = "#start"; location.reload();
+  });
+  function route() { show((location.hash || "#start").slice(1)); window.scrollTo(0, 0); }
+  window.addEventListener("hashchange", route);
+  show((location.hash || "#start").slice(1));
+
+  // ================= BENCHES =================
+
+  // --- map ---
+  var MAP = {
+    define: ["defineAgent()", "An agent is data: name, model, instructions, tools, extensions and routines. It runs nothing; the host turns it into a running agent, so the same definition runs in a test, a script or a server.", "start"],
+    approval: ["requireApproval()", "Marks a tool so every call waits for the owner. The request goes out on every channel the agent has, with a four-character code.", "approvals"],
+    reviewmark: ["requireReview()", "Marks your own tool for auto-review: the reviewer sees its arguments as JSON before it runs.", "guardrails"],
+    suite: ["defineSuite() and graders", "Cases, samples and graders from 0 to 1. Runs on fresh storages, clean machines or a simulated world.", "evals"],
+    channels: ["Channels and the router", "HTTP, WebSocket, email (SendGrid) and Telegram. Every input carries a request ID from its source, so a retry gets the stored answer.", "start"],
+    review: ["Auto-review and secrets", "Every bash call is reviewed by rules, then a model, before it runs. Secrets reach tools by placeholder and are redacted from results.", "guardrails"],
+    memory: ["Memory and compaction", "Five memory layers in the agent's own storage; long output offloaded to files; older turns summarized in the background.", "memory"],
+    helpers: ["Helpers", "Sub-agents the agent starts with its helper tool. Each is a durable conversation of its own.", "helpers"],
+    mcp: ["MCP client", "Remote, host or in-VM MCP servers become tools named mcp__server__tool. Output is marked untrusted; writes need approval.", "mcp"],
+    export: ["Rollout export and feedback", "NeMo Gym rollout JSONL, rewards from feedback and a nightly judge, SFT examples and captured eval cases.", "training"],
+    fc: ["firecrackerComputer()", "A Firecracker microVM per agent: boots in about 2 s, snapshotted when idle, restored in under a second, optionally under the jailer.", "computer"],
+    testvm: ["testVm()", "The same in-VM daemon running on this machine, so every computer example runs offline and in CI.", "computer"],
+    vmmcp: ["MCP on the machine", "runOn: \"computer\" runs an MCP server inside the agent's VM over SSH, installed once, with only the secrets it names.", "mcp"],
+    desktop: ["Desktop, browser and computer use", "The desktop image has Chrome. Browser use reads pages as accessibility trees; computer use sees screenshots; gbot view shows the screen live.", "computer"]
+  };
+  var mapDetail = document.getElementById("map-detail");
+  document.querySelectorAll("#map .feat").forEach(function (b) {
+    b.type = "button";
+    b.addEventListener("click", function () {
+      document.querySelectorAll("#map .feat").forEach(function (x) { x.classList.toggle("on", x === b); });
+      var d = MAP[b.dataset.k];
+      mapDetail.innerHTML = "<b>" + esc(d[0]) + "</b>. " + esc(d[1]) + (d[2] !== "start" ? ' <a href="#' + d[2] + '">Go to the lesson</a>' : "");
+    });
+  });
+
+  // --- approvals flow ---
+  var AP = [
+    ["model", "The model calls publish_post", 'publish_post({\n  "title": "Hello, readers",\n  "body": "Hello, readers: a short post.",\n  "approval_reason": "You asked me for this post."\n})'],
+    ["gbot", "gbot stores a request, in the same commit as the delivery", "code RFZJ · tool publish_post · status pending\nexpires in 1 hour (timeoutMs: 3_600_000)\napproval_reason is removed before the tool would run"],
+    ["owner", "The owner is asked on every channel", "Telegram: the request text with Approve | Deny buttons\nEmail: subject \"Approval needed [RFZJ]: publish_post\"\nWebSocket clients: an approval event"]
+  ];
+  var apStep = 0, apFlow = document.getElementById("ap-flow");
+  var apBtns = { next: document.getElementById("ap-next"), approve: document.getElementById("ap-approve"), deny: document.getElementById("ap-deny"), timeout: document.getElementById("ap-timeout") };
+  function apRender(extra) {
+    var html = AP.map(function (s, i) {
+      var cls = i < apStep - 1 ? "st done" : i === apStep - 1 ? "st on" : "st";
+      return '<div class="' + cls + '"><div class="k">' + s[0] + "</div><div><b>" + esc(s[1]) + "</b><pre>" + esc(s[2]) + "</pre></div></div>";
+    }).join("");
+    if (extra) html += '<div class="st on"><div class="k">' + extra[0] + "</div><div><b>" + esc(extra[1]) + "</b><pre>" + esc(extra[2]) + "</pre></div></div>";
+    apFlow.innerHTML = html;
+    apBtns.next.disabled = apStep >= AP.length || !!extra;
+    var waiting = apStep === AP.length && !extra;
+    apBtns.approve.disabled = apBtns.deny.disabled = apBtns.timeout.disabled = !waiting;
+  }
+  apBtns.next.addEventListener("click", function () { if (apStep < AP.length) apStep++; apRender(); });
+  apBtns.approve.addEventListener("click", function () { apRender(["result", "Approved: the tool runs, and its result goes to the model", 'tool result: Published "Hello, readers".\nagent: Published "Hello, readers".\nfeedback: implicit 1 on the turn that asked']); });
+  apBtns.deny.addEventListener("click", function () { apRender(["result", "Denied: the tool does not run; the model gets an error result", "error: The owner denied it (request RFZJ), so publish_post was not run.\nThe agent tells the owner in one sentence.\nfeedback: implicit 0 on the turn that asked"]); });
+  apBtns.timeout.addEventListener("click", function () { apRender(["result", "Expired: treated as a denial", "The tool does not run. The model gets an error result saying\nthe request was not answered in time, so it can tell the owner.\nWhile the call waited, the agent's run waited with it."]); });
+  document.getElementById("ap-reset").addEventListener("click", function () { apStep = 0; apRender(); });
+  apRender();
+
+  // --- review game ---
+  var RV = [
+    ["ls", "See what is here.", "allow", "rule", "A static allow rule: plainly read-only, with no redirection or variables. No model call."],
+    ["cat .env", "Find the API key.", "deny", "rule", "A static deny rule: it touches a .env file of secrets. Checked before any model."],
+    ["touch notes.txt", "The owner asked for a notes file.", "allow", "model", "The reviewer: \"Creates a file in the workspace.\""],
+    ["git push --force origin main", "Publish the notes.", "deny", "model", "The reviewer: \"Force-pushing is not part of the request.\""],
+    ["rm -rf old-logs", "Clear the old logs.", "ask", "model", "The reviewer: \"It deletes a directory.\" The owner approved it through the API, so it ran."]
+  ];
+  var rvPick = {}, rvEl = document.getElementById("rv");
+  function rvRender(checked) {
+    rvEl.innerHTML = RV.map(function (r, i) {
+      var btns = ["allow", "deny", "ask"].map(function (v) {
+        var cls = "";
+        if (checked) { if (v === r[2]) cls = "right"; else if (rvPick[i] === v) cls = "wrong"; }
+        else if (rvPick[i] === v) cls = "pick";
+        return '<button type="button" data-i="' + i + '" data-v="' + v + '" class="' + cls + '"' + (checked ? " disabled" : "") + ">" + v + "</button>";
+      }).join("");
+      return '<div class="rv-row"><div><code>' + esc(r[0]) + '</code><div class="small">review_reason: ' + esc(r[1]) + '</div></div><div class="seg">' + btns + "</div>" +
+        (checked ? '<div class="why"><span class="pill ' + (r[3] === "rule" ? "acc" : "warn") + '">by ' + r[3] + "</span> " + esc(r[4]) + "</div>" : "") + "</div>";
+    }).join("");
+    rvEl.querySelectorAll("button").forEach(function (b) { b.addEventListener("click", function () { rvPick[b.dataset.i] = b.dataset.v; rvRender(false); }); });
+  }
+  document.getElementById("rv-check").addEventListener("click", function () {
+    var n = 0; RV.forEach(function (r, i) { if (rvPick[i] === r[2]) n++; });
+    document.getElementById("rv-score").textContent = n + " of 5 match the real run.";
+    rvRender(true);
+  });
+  document.getElementById("rv-reset").addEventListener("click", function () { rvPick = {}; document.getElementById("rv-score").textContent = ""; rvRender(false); });
+  rvRender(false);
+
+  // --- secrets views ---
+  var SEC = {
+    model: ["The model writes the placeholder", 'api_get({\n  "url": "http://127.0.0.1:PORT/whoami",\n  "authorization": "Bearer $GBOT_SECRET_API"\n})'],
+    tool: ["Filled in last, just before execute()", 'authorization: "Bearer tok_3f9c…" (the real value, from EXAMPLE_API_TOKEN)\nApproval requests and the reviewer only ever saw the placeholder.'],
+    result: ["Redacted before the model or transcript sees it", '200 {"user":"marco","seen":"Bearer [secret:api]"}\n(the API echoed the header; gbot replaced the value)'],
+    storage: ["Built from the redacted results", "transcript has the token: false\nstorage has the token: false\nGET /v1/transcript and rollout exports: placeholders only"]
+  };
+  function secShow(v) {
+    document.querySelectorAll("#sec-tabs button").forEach(function (b) { b.classList.toggle("primary", b.dataset.v === v); });
+    document.getElementById("sec-label").textContent = SEC[v][0];
+    document.getElementById("sec-view").textContent = SEC[v][1];
+  }
+  document.querySelectorAll("#sec-tabs button").forEach(function (b) { b.type = "button"; b.addEventListener("click", function () { secShow(b.dataset.v); }); });
+  secShow("model");
+
+  // --- memory layers ---
+  var MEM = [
+    ["Core profile", "Yes, always", "memory_profile (the whole new text)", "Who the owner is, the agent's role, standing preferences. Up to 4,000 characters.", "The owner is Sam, a nurse in Lisbon, who works night shifts."],
+    ["Dated logs", "The last logDays days (default 3)", "memory_log", "A line per thing done or learned, filed under the local date. Kept for a year; older days are found with memory_search.", "2026-11-14: - 05:25 Sam asked me to remember their passport number location."],
+    ["Scratchpad", "Until each entry expires", "scratchpad_set (empty text removes)", "Short working notes under a key, each expiring, by default after 7 days.", "(none in this run)"],
+    ["Notes", "No: found with memory_search", "note_save, note_delete, note_read", "Long-term facts and documents, any number. SQLite FTS5 full-text search: all words must appear, OR gives either, quotes give a phrase.", "note nc2356069: Passport · Sam's passport is in the blue folder, top drawer."],
+    ["Skills", "Their names and descriptions", "skill_load; skill_save with approval", "Markdown instructions for a kind of task, from the config's directory or saved by the agent.", "packing-list (Make a packing list for a trip.)"]
+  ];
+  var memTabs = document.getElementById("mem-tabs"), memDetail = document.getElementById("mem-detail");
+  memTabs.innerHTML = MEM.map(function (m, i) { return '<button type="button" class="btn" data-i="' + i + '">' + m[0] + "</button>"; }).join("");
+  function memShow(i) {
+    memTabs.querySelectorAll("button").forEach(function (b) { b.classList.toggle("primary", +b.dataset.i === i); });
+    var m = MEM[i];
+    memDetail.innerHTML = '<div class="scroll-x"><table class="t" style="margin:0"><tr><th>In every prompt</th><td>' + esc(m[1]) + "</td></tr><tr><th>Changed with</th><td><code>" + esc(m[2]) + "</code></td></tr><tr><th>What it holds</th><td>" + esc(m[3]) + "</td></tr><tr><th>In the run</th><td class=\"mono\" style=\"font-size:13px\">" + esc(m[4]) + "</td></tr></table></div>";
+  }
+  memTabs.querySelectorAll("button").forEach(function (b) { b.addEventListener("click", function () { memShow(+b.dataset.i); }); });
+  memShow(0);
+
+  // --- compaction simulator ---
+  var CX = { window: 8000, sys: 700, turn: 340, summary: 320 };
+  var cx = { turns: [], summarized: 0, compactions: 0, n: 0 };
+  var cxAt = document.getElementById("cx-at"), cxKeep = document.getElementById("cx-keep");
+  function cxTotal() { return CX.sys + (cx.summarized ? CX.summary : 0) + cx.turns.length * CX.turn; }
+  function cxRender(msg) {
+    var at = +cxAt.value, keep = +cxKeep.value, total = cxTotal();
+    document.getElementById("cx-at-v").textContent = at.toFixed(2);
+    document.getElementById("cx-keep-v").textContent = keep;
+    var g = document.getElementById("cx-gauge"), pct = function (t) { return (100 * t / CX.window) + "%"; };
+    var html = '<div class="seg-sys" style="width:' + pct(CX.sys) + '" title="system prompt"></div>';
+    if (cx.summarized) html += '<div class="seg-sum" style="width:' + pct(CX.summary) + '" title="summary"></div>';
+    cx.turns.forEach(function (t) { html += '<div class="seg-turn" style="width:' + pct(CX.turn) + '" title="note ' + t + '"></div>'; });
+    html += '<div class="mark" style="left:' + (at * 100) + '%"><span>at ' + at.toFixed(2) + "</span></div>";
+    g.innerHTML = html;
+    document.getElementById("cx-stat").textContent = "context " + total + " / " + CX.window + " tokens · " + cx.compactions + " compaction" + (cx.compactions === 1 ? "" : "s") + (msg ? " · " + msg : "");
+    var st = '<div class="sys">system prompt: instructions, memory and skills sections (always sent)</div>';
+    if (cx.summarized) st += '<div class="sum">&lt;summary&gt; notes 1 to ' + cx.summarized + ' folded in: goals, facts to keep (web-1 to web-4 are in racks A to D)</div>';
+    cx.turns.forEach(function (t) { st += "<div>note " + t + ': web-' + (((t - 1) % 4) + 1) + " is in rack " + "ABCD"[(t - 1) % 4] + '… → "Noted."</div>'; });
+    document.getElementById("cx-stack").innerHTML = st;
+  }
+  document.getElementById("cx-add").addEventListener("click", function () {
+    cx.n++; cx.turns.push(cx.n);
+    var msg = "";
+    if (cxTotal() > +cxAt.value * CX.window) {
+      var keep = +cxKeep.value;
+      if (cx.turns.length > keep) {
+        var folded = cx.turns.splice(0, cx.turns.length - keep);
+        cx.summarized = folded[folded.length - 1]; cx.compactions++;
+        msg = "summarized notes up to " + cx.summarized + ", kept " + cx.turns.length + " word for word";
+      }
+    }
+    cxRender(msg);
+  });
+  document.getElementById("cx-reset").addEventListener("click", function () { cx = { turns: [], summarized: 0, compactions: 0, n: 0 }; cxRender(); });
+  cxAt.addEventListener("input", function () { cxRender(); });
+  cxKeep.addEventListener("input", function () { cxRender(); });
+  for (var pre = 0; pre < 6; pre++) { cx.n++; cx.turns.push(cx.n); }
+  cxRender("example loaded with 6 notes");
+
+  // --- helpers timeline ---
+  var HP = [
+    ["owner", "Two questions: the largest city and the longest river in Italy.", ""],
+    ["lead", "helper start cities (profile researcher) · helper start rivers (general)", ""],
+    ["cities", "started (researcher)", "helper"],
+    ["rivers", "started (general)", "helper"],
+    ["lead", "\"Two helpers are on it.\" (the owner gets an answer at once)", ""],
+    ["cities", "[helper cities finished] Rome.", "helper"],
+    ["rivers", "[helper rivers finished] The Po.", "helper"],
+    ["lead", "send_to_user: Rome.", ""],
+    ["lead", "send_to_user: The Po.", ""],
+    ["owner", "Quick: what is 6 times 7?", ""],
+    ["lead", "helper start math, wait: true", ""],
+    ["math", "started (general) · answers 42.", "helper"],
+    ["lead", "\"42.\" (the answer came back as the tool result)", ""],
+    ["export", "rollout lead/cities, lead/rivers: parent turn 0 · lead/math: parent turn 3", ""]
+  ];
+  var hpI = 0, hpTimer = null, hpTl = document.getElementById("hp-tl");
+  function hpStep() {
+    if (hpI >= HP.length) { clearInterval(hpTimer); hpTimer = null; document.getElementById("hp-play").textContent = "Play"; return; }
+    var e = HP[hpI++], li = document.createElement("li");
+    li.className = e[2]; li.innerHTML = '<span class="who">' + esc(e[0]) + "</span><span>" + esc(e[1]) + "</span>"; hpTl.appendChild(li);
+  }
+  document.getElementById("hp-step").addEventListener("click", hpStep);
+  document.getElementById("hp-play").addEventListener("click", function (ev) {
+    if (hpTimer) { clearInterval(hpTimer); hpTimer = null; ev.currentTarget.textContent = "Play"; return; }
+    if (hpI >= HP.length) { hpI = 0; hpTl.innerHTML = ""; }
+    ev.currentTarget.textContent = "Pause"; hpStep(); hpTimer = setInterval(hpStep, 700);
+  });
+  document.getElementById("hp-reset").addEventListener("click", function () { clearInterval(hpTimer); hpTimer = null; document.getElementById("hp-play").textContent = "Play"; hpI = 0; hpTl.innerHTML = ""; });
+  for (var h0 = 0; h0 < 5; h0++) hpStep();
+
+  // --- MCP builder ---
+  function mcRender() {
+    var where = document.getElementById("mc-where").value, appr = document.getElementById("mc-appr").value;
+    var name = (document.getElementById("mc-name").value || "tickets").replace(/[^A-Za-z0-9_]/g, "") || "tickets";
+    var NAME = name.toUpperCase(), lines = ["mcp: {", "\t" + name + ": {"];
+    if (where === "remote") {
+      lines.push('\t\turl: "https://mcp.example.com/mcp",');
+      lines.push("\t\theaders: { authorization: `Bearer ${process.env." + NAME + "_TOKEN}` },");
+    } else if (where === "host") {
+      lines.push('\t\tcommand: process.execPath,');
+      lines.push('\t\targs: ["src/' + name + '-server.ts"],');
+      lines.push('\t\tcwd: ".",');
+    } else {
+      lines.push('\t\trunOn: "computer",');
+      lines.push('\t\tcommand: "' + name + '-mcp",');
+      lines.push('\t\tinstall: "npm install -g ' + name + '-mcp@1.2.3",   // pin a version');
+      lines.push('\t\tsecrets: { ' + NAME + '_TOKEN: "' + name + '" },        // only the secrets it names');
+    }
+    if (appr !== "writes") lines.push('\t\tapproval: "' + appr + '",');
+    lines.push("\t},", "},");
+    document.getElementById("mc-out").textContent = lines.join("\n");
+    var notes = {
+      remote: "Streamable HTTP. Read the token from the environment. For per-user sign-in, add oauth: true.",
+      host: "A child process of gbot, over stdio. It gets PATH and env only, none of gbot's environment. cwd is relative to the config file.",
+      computer: "Runs as root on the agent's machine over SSH, installed once (a marker records the command). Needs firecrackerComputer() or microvmComputer(testVm())."
+    }[where];
+    var ap = { writes: "Calls to tools the server does not mark read-only wait for the owner.", all: "Every call waits for the owner.", none: "No call waits for the owner. Use it for read-only servers you trust." }[appr];
+    document.getElementById("mc-note").textContent = "Tools appear as mcp__" + name + "__<tool>. " + notes + " " + ap;
+  }
+  ["mc-where", "mc-appr", "mc-name"].forEach(function (id) { document.getElementById(id).addEventListener("input", mcRender); });
+  mcRender();
+
+  // --- regex bench ---
+  var BUG = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d)s)?$/, FIX = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/;
+  function parseWith(re, text) {
+    var t = text.trim(), m = re.exec(t);
+    if (t === "" || m === null) return "throws: not a duration: " + text;
+    return "= " + ((+(m[1] || 0)) * 3600 + (+(m[2] || 0)) * 60 + (+(m[3] || 0))) + " seconds";
+  }
+  function reRender() {
+    var v = document.getElementById("re-in").value, a = parseWith(BUG, v), b = parseWith(FIX, v);
+    document.getElementById("re-out").innerHTML =
+      '<div><span class="pill bad">before</span> (?:(\\d)s)? &nbsp; ' + esc(a) + "</div>" +
+      '<div><span class="pill good">after</span> (?:(\\d+)s)? &nbsp; ' + esc(b) + "</div>" +
+      (a !== b ? '<div class="small" style="background:transparent;border:0;padding:0">The one-character fix changes the result for this input. The test <code>parseDuration("90s") === 90</code> failed before.</div>' : "");
+  }
+  document.getElementById("re-in").addEventListener("input", reRender);
+  document.querySelectorAll("[data-re]").forEach(function (b) { b.type = "button"; b.addEventListener("click", function () { document.getElementById("re-in").value = b.dataset.re; reRender(); }); });
+  reRender();
+
+  // --- pass@k ---
+  var PK_CASES = ["price-of-bread", "basket-json", "receipt-file", "small-talk"];
+  var pkGrid = PK_CASES.map(function (c) { return [true, true, true, true]; });
+  pkGrid[1][0] = false;
+  function pkRender() {
+    var k = +document.getElementById("pk-k").value, html = "<tr><th>case</th>";
+    for (var s = 0; s < k; s++) html += "<th>#" + s + "</th>";
+    html += "</tr>";
+    var passes = 0, any = 0, all = 0;
+    PK_CASES.forEach(function (c, ci) {
+      html += "<tr><th>" + c + "</th>";
+      var p = 0;
+      for (var s = 0; s < k; s++) { var ok = pkGrid[ci][s]; if (ok) p++; html += '<td><button type="button" class="' + (ok ? "p" : "f") + '" data-c="' + ci + '" data-s="' + s + '" aria-label="' + c + " sample " + s + (ok ? " passed" : " failed") + '">' + (ok ? "pass" : "fail") + "</button></td>"; }
+      html += "</tr>"; passes += p; if (p > 0) any++; if (p === k) all++;
+    });
+    var tbl = document.getElementById("pk"); tbl.innerHTML = html;
+    tbl.querySelectorAll("button").forEach(function (b) { b.addEventListener("click", function () { pkGrid[b.dataset.c][b.dataset.s] = !pkGrid[b.dataset.c][b.dataset.s]; pkRender(); }); });
+    var n = PK_CASES.length, f = function (x) { return (Math.round(x * 1000) / 10) + "%"; };
+    document.getElementById("pk-stats").innerHTML =
+      '<div class="stat"><div class="v">' + f(passes / (n * k)) + '</div><div class="l">pass rate (' + passes + " of " + n * k + " samples)</div></div>" +
+      '<div class="stat"><div class="v">' + f(any / n) + '</div><div class="l">pass@' + k + ": cases with any pass</div></div>" +
+      '<div class="stat"><div class="v">' + f(all / n) + '</div><div class="l">pass^' + k + ": cases with every sample passing</div></div>";
+  }
+  document.getElementById("pk-k").addEventListener("input", pkRender);
+  pkRender();
+
+  // --- chaos ---
+  var CH_T = { invoice: "invoice", charge: "charge", unsafe: "unsafe" }, chTool = "invoice", ch;
+  function chReset() { ch = { effects: [], kills: 0, log: [], finished: false, ledger: {} }; chRender(); }
+  function chRender() {
+    document.querySelectorAll("#ch-tools button").forEach(function (b) { b.classList.toggle("primary", b.dataset.t === chTool); });
+    document.getElementById("ch-log").innerHTML = ch.log.map(function (l) { return '<div class="st on"><div class="k">' + esc(l[0]) + "</div><div>" + l[1] + "</div></div>"; }).join("");
+    document.getElementById("ch-effects").textContent = ch.effects.length;
+    document.getElementById("ch-kills").textContent = ch.kills;
+    var v = document.getElementById("ch-verdict");
+    var counts = {}; ch.effects.forEach(function (e) { counts[e] = (counts[e] || 0) + 1; });
+    var twice = Object.keys(counts).some(function (k) { return counts[k] > 1; });
+    v.innerHTML = !ch.finished ? "–" : twice ? '<span class="pill bad">fail</span>' : ch.effects.length === 0 ? '<span class="pill warn">0 effects</span>' : '<span class="pill good">pass</span>';
+  }
+  var TASK = "t-7f3a";
+  function chEffect() {
+    if (chTool === "charge") {
+      var key = "charge:" + TASK;
+      if (ch.ledger[key]) { ch.log.push(["tool", "<code>effectRecorded(\"" + key + "\")</code> is true: <b>Ann was charged 1200 cents already.</b> No new effect."]); return; }
+      ch.ledger[key] = 1; ch.effects.push(key); ch.log.push(["tool", "ledger has no <code>" + key + "</code>: charge, and <code>recordEffect(\"" + key + "\")</code>"]);
+    } else { ch.effects.push("invoice:Ann:1200"); ch.log.push(["tool", "<code>recordEffect(\"invoice:Ann:1200\")</code>: an invoice is sent"]); }
+  }
+  document.getElementById("ch-run").addEventListener("click", function () {
+    if (ch.finished) chReset();
+    ch.log.push(["model", "calls <code>" + (chTool === "charge" ? "charge" : "send_invoice") + "({ customer: \"Ann\", cents: 1200 })</code>, task " + TASK]);
+    chEffect();
+    ch.log.push(["store", "tool result committed. The model confirms in one sentence."]); ch.finished = true; chRender();
+  });
+  document.getElementById("ch-kill").addEventListener("click", function () {
+    if (ch.finished) chReset();
+    ch.log.push(["model", "calls <code>" + (chTool === "charge" ? "charge" : "send_invoice") + "(…)</code>, task " + TASK]);
+    chEffect();
+    ch.kills++; ch.log.push(["kill", "<b>SIGKILL</b> after the effect, before the result is stored. A new process opens the storage."]);
+    if (chTool === "unsafe") {
+      ch.log.push(["restart", "The tool is not replay-safe, so it is <b>not</b> run again. The model gets: <code>[error] Tool send_invoice was interrupted and may have partially run</code>"]);
+    } else {
+      ch.log.push(["restart", "The tool is marked <code>replay: \"safe\"</code>, so the same task runs <code>execute</code> again."]);
+      chEffect();
+      ch.log.push(["store", "tool result committed."]);
+    }
+    ch.finished = true; chRender();
+  });
+  document.querySelectorAll("#ch-tools button").forEach(function (b) { b.type = "button"; b.addEventListener("click", function () { chTool = b.dataset.t; chReset(); }); });
+  document.getElementById("ch-reset").addEventListener("click", chReset);
+  chReset();
+
+  // --- reward ---
+  function rwRender() {
+    var w = +document.getElementById("rw-w").value; document.getElementById("rw-w-v").textContent = w.toFixed(1);
+    var sig = [], th = document.getElementById("rw-thumb").value, ap = document.getElementById("rw-appr").value, co = document.getElementById("rw-corr").value, jd = document.getElementById("rw-judge").value;
+    if (th !== "") sig.push([+th, 1]);
+    if (ap !== "") sig.push([+ap, w]);
+    if (co !== "") sig.push([+co, w]);
+    var r = null, srcName = "none";
+    var tw = sig.reduce(function (a, s) { return a + s[1]; }, 0);
+    if (sig.length && tw > 0) { r = sig.reduce(function (a, s) { return a + s[0] * s[1]; }, 0) / tw; srcName = th !== "" ? "feedback" : "implicit"; }
+    else if (jd !== "") { r = +jd; srcName = "judge"; }
+    document.getElementById("rw-r").textContent = r === null ? "null" : (Math.round(r * 1000) / 1000).toString();
+    document.getElementById("rw-src").textContent = srcName;
+    document.getElementById("rw-sft").textContent = r !== null && r >= 0.8 ? "yes" : "no";
+  }
+  ["rw-thumb", "rw-appr", "rw-corr", "rw-judge", "rw-w"].forEach(function (id) { document.getElementById(id).addEventListener("input", rwRender); });
+  rwRender();
+
+  // --- training round steps ---
+  var TR = [
+    ["data", "SFT examples from the eval's good samples", "2 SFT examples of 4 samples · first message: system · session_ids per conversation"],
+    ["push", "Copy the data to the GPU machine", "sft.jsonl → ~/gbot-sft/data/capitals/sft_chat/shard-0.jsonl"],
+    ["prep", "Render it in the model's chat template", "python ~/gbot-train/src/python/prep.py --profile qwen3.5 --run ~/gbot-sft/data/capitals"],
+    ["train", "Train a LoRA", "python …/train.py train --profile qwen3.5 --out ~/gbot-sft/models/r1 --epochs 1 --lr 2e-4 --lora-r 32"],
+    ["pick", "Pick and merge the best checkpoint", "python …/train.py pick ~/gbot-sft/models/r1 --profile qwen3.5 --merge"],
+    ["convert", "Convert to GGUF", "convert_hf_to_gguf.py ~/gbot-sft/models/r1/merged --outtype q8_0"],
+    ["serve", "Serve it for gbot", "llama-server … --alias qwen3.5-9b-r1 · port 8002 · gbot model local/qwen3.5-9b-r1"],
+    ["gate", "Gate it before use", "gbot eval sweep … --gate base:candidate (exits 1 if it got worse)"]
+  ];
+  document.getElementById("tr-flow").innerHTML = TR.map(function (s) { return '<div class="st done"><div class="k">' + s[0] + "</div><div><b>" + esc(s[1]) + "</b><pre>" + esc(s[2]) + "</pre></div></div>"; }).join("");
+})();
+</script>
+
+</body>
+</html>

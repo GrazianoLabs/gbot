@@ -4,6 +4,22 @@ A guided tour of gbot, one example at a time. Each lesson runs an example, walks
 storage to show what the agent actually recorded. The [Programmer's Manual](PROGRAMMERS_MANUAL.md) is the reference;
 this is the path through it.
 
+When you have done these lessons, go on with the [advanced tutorial](ADVANCED_TUTORIAL.html): twelve interactive lessons
+on the advanced examples (approval gates, auto-review and secrets, memory, compaction, helpers, MCP, a real agent on a
+Firecracker microVM, eval suites, chaos tests and training data), each with code walkthroughs, the real output,
+interactive models of the mechanism, quizzes and exercises. It is one self-contained HTML file; open it in a browser.
+On your dev machine, from the top of the checkout, on Linux:
+
+```bash
+xdg-open docs/ADVANCED_TUTORIAL.html
+```
+
+or on macOS:
+
+```bash
+open docs/ADVANCED_TUTORIAL.html
+```
+
 ## Introduction
 
 ### The idea

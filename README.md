@@ -21,6 +21,7 @@ The system has three parts:
 | --- | --- |
 | [Programmer's Manual](docs/PROGRAMMERS_MANUAL.md) | Building agents on gbot today |
 | [Tutorial](docs/TUTORIAL.md) | A guided tour of gbot, one example at a time |
+| [Advanced tutorial](docs/ADVANCED_TUTORIAL.html) | Interactive HTML lessons on the advanced examples (approvals, auto-review, secrets, memory, compaction, helpers, MCP, a real agent on Firecracker, evals, chaos, training data); open it in a browser |
 | [Examples](examples/README.md) | Runnable programs, tested in CI |
 | [Setting up a Firecracker host](docs/PROGRAMMERS_MANUAL.md#on-a-new-machine) | Preparing a new Linux machine with KVM for the agent's computer |
 | [Architecture](docs/ARCHITECTURE.md) | The design, decisions and milestones |
