@@ -77,7 +77,7 @@ export interface TelegramChannelOptions extends TelegramSettings {
 	readonly feedback?: Feedback;
 	/** The webhook's path. Default `/v1/telegram/webhook`; a server with several agents uses `/v1/telegram/<agent>/webhook`. */
 	readonly path?: string;
-	/** The Bot API. Default `https://api.telegram.org`; tests point it at a fake. */
+	/** The Bot API. Default: `TELEGRAM_API_BASE`, else `https://api.telegram.org`. Tests point it at a fake. */
 	readonly apiBase?: string;
 	readonly fetch?: typeof fetch;
 	/** Lines worth logging: dropped updates, failed sends. */
@@ -463,7 +463,7 @@ export class TelegramChannel {
 	private async call(method: string, body: Record<string, unknown>): Promise<unknown> {
 		// The token is in the URL: never put the URL in an error.
 		const response = await (this.options.fetch ?? fetch)(
-			`${this.options.apiBase ?? "https://api.telegram.org"}/bot${this.token}/${method}`,
+			`${this.options.apiBase ?? (process.env.TELEGRAM_API_BASE || "https://api.telegram.org")}/bot${this.token}/${method}`,
 			{ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) },
 		);
 		if (!response.ok) {

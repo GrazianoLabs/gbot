@@ -2553,3 +2553,378 @@ Then email `bot@agent.yourdomain.com` from an owner address, and the reply arriv
 - Reply to the reply: send a second email with `subject=Re: Lunch` and an `In-Reply-To` header for
   `<lunch-1@example.com>`. It's a new message to the agent, in the same conversation.
 - Start the fake with `--down 3` and watch the waits grow in terminal 2: 10 s, then 1 minute, then 5 minutes.
+
+## Lesson 10: `telegram-agent`, an agent you message on Telegram
+
+The second real channel: you message the agent's own bot from Telegram on your phone, and the answer comes back in the
+chat, as a reply to your message. As with email, gbot runs no Telegram client. Telegram's Bot API does the work, in
+both directions:
+
+- **Messages in: a webhook.** Telegram POSTs each update for the bot, as JSON, to a URL gbot gave it:
+  `/v1/telegram/webhook`, with a secret in the `X-Telegram-Bot-Api-Secret-Token` header.
+- **Messages out: the Bot API.** gbot sends the answer with one HTTPS call, `POST /bot<token>/sendMessage`. The bot's
+  token is in the URL.
+
+```text
+you ──message──▶ Telegram ──POST update──▶ /v1/telegram/webhook ──▶ router ──▶ agent
+you ◀──message── Telegram ◀──POST /bot<token>/sendMessage── delivery task ◀── answer ◀──┘
+```
+
+Both are plain HTTP again, so Part 1 plays Telegram the way lesson 9 played SendGrid: `curl` for updates and a fake
+Bot API for answers. Part 2 is the example, and the end of the lesson makes a real bot.
+
+### The files
+
+| File | What it is | Who runs it |
+| --- | --- | --- |
+| [`src/agent.ts`](../examples/telegram-agent/src/agent.ts) | The agent, `telegram-assistant` | Imported by the others |
+| [`gbot.config.ts`](../examples/telegram-agent/gbot.config.ts) | The server: the agent with its Telegram channel | `gbot serve` (Part 1) |
+| [`fake-telegram.ts`](../examples/telegram-agent/fake-telegram.ts) | A stand-in for the Bot API that prints each message the bot sends | `node fake-telegram.ts` (Part 1) |
+| [`src/main.ts`](../examples/telegram-agent/src/main.ts) | The example: server, fake Bot API and owner in one program | `node src/main.ts` (Part 2) |
+
+### The code: `src/agent.ts`
+
+```ts
+export default defineAgent({
+	name: "telegram-assistant",
+	model: { provider: "anthropic", modelId: "claude-haiku-5-5" },
+	instructions:
+		"You are a personal assistant the user reaches on Telegram, usually from a phone. Answer like a chat message: " +
+		"short, plain text, no headings and no Markdown tables.",
+});
+```
+
+Like lesson 9's agent, it knows nothing about its channel except how an answer should read. gbot sends answers as
+plain text, without Telegram's Markdown parsing, so nothing the model writes can fail to send; `**bold**` would show
+as asterisks. Hence "plain text".
+
+### The code: `gbot.config.ts`
+
+```ts
+export default defineConfig({
+	agent,
+	model: { provider: "anthropic", modelId: process.env.GBOT_MODEL ?? "claude-haiku-5-5" },
+	storage: ".data",
+	http: { listen: process.env.GBOT_LISTEN ?? "127.0.0.1:8080", token: process.env.GBOT_TOKEN },
+	telegram: {
+		// Your Telegram user ID, as a number; message @userinfobot to learn it. Several are separated by commas.
+		owners: (process.env.GBOT_TELEGRAM_OWNERS ?? "0").split(",").map(Number),
+		// gbot registers the webhook with Telegram at each start.
+		webhookUrl: process.env.GBOT_TELEGRAM_WEBHOOK_URL,
+		// TELEGRAM_BOT_TOKEN and GBOT_TELEGRAM_SECRET are read from the environment.
+	},
+});
+```
+
+The `telegram` block, beside lesson 9's `email` block:
+
+- **`owners`**: the Telegram user IDs that may message the agent, numbers rather than usernames, since a username can
+  be changed and given to someone else. Telegram vouches for the sender of each update, so there is no DKIM or SPF
+  to check: an owner's ID is enough.
+- **`TELEGRAM_BOT_TOKEN`**: the bot's token from @BotFather, `<bot id>:<secret>`. It is the bot: whoever has it can
+  send as the bot and read its updates. The server refuses to start without one.
+- **`GBOT_TELEGRAM_SECRET`**: the webhook's secret. Telegram sends it in a header with every update, and gbot answers
+  `401` to a request without it. Without one the agent can send messages but takes none in.
+- **`webhookUrl`**: the public `https://` address of the webhook. When set, gbot tells Telegram (`setWebhook`, with
+  the secret) at each start, so you never register it by hand.
+
+### Part 1: Telegram on your server
+
+Three terminals in `examples/telegram-agent`: the fake Bot API, the server, and one to play Telegram.
+
+**Terminal 1, the fake Telegram.** `--down 1` makes the first `sendMessage` fail with a 502:
+
+```bash
+node fake-telegram.ts --down 1
+```
+
+```text
+fake Telegram on http://127.0.0.1:3026, down for the first 1
+```
+
+**Terminal 2, the server.** `TELEGRAM_API_BASE` points it at the fake instead of `https://api.telegram.org`, so any
+token of the right shape will do. The webhook URL is never visited here: the fake only prints it.
+
+```bash
+export GBOT_TOKEN=tutorial-token-0123456789 GBOT_LISTEN=127.0.0.1:8790
+export TELEGRAM_BOT_TOKEN=123456:fake-token-for-the-tutorial TELEGRAM_API_BASE=http://127.0.0.1:3026
+export GBOT_TELEGRAM_SECRET=tutorial-webhook-secret-0123 GBOT_TELEGRAM_OWNERS=1001
+export GBOT_TELEGRAM_WEBHOOK_URL=https://gbot.example.com/v1/telegram/webhook
+gbot serve --faux
+```
+
+```text
+gbot: telegram-assistant serving on http://127.0.0.1:8790, storage /home/marco/Development/gbot/examples/telegram-agent/.data
+gbot: Ctrl-C to stop.
+```
+
+Before it took any message, the server registered its webhook. Terminal 1:
+
+```text
+05:49:02 setWebhook, bot 123456:fak...: https://gbot.example.com/v1/telegram/webhook
+```
+
+**Terminal 3, you and Telegram.** An update is JSON: its `update_id`, Telegram's count of the bot's updates, and the
+message, with its own `message_id` in the chat, the sender and the chat. This function sends one:
+
+```bash
+U=http://127.0.0.1:8790/v1/telegram/webhook
+update() { # update <update-id> <from> <text> [chat-type] [secret]
+  curl -s -w ' %{http_code}\n' $U -H 'content-type: application/json' \
+    -H "X-Telegram-Bot-Api-Secret-Token: ${5:-tutorial-webhook-secret-0123}" \
+    -d "{\"update_id\":$1,\"message\":{\"message_id\":${1}0,\"from\":{\"id\":$2},\"chat\":{\"id\":$2,\"type\":\"${4:-private}\"},\"text\":\"$3\"}}"
+}
+```
+
+In a private chat the chat's ID is the user's, so `$2` is both. The message ID is the update ID with a 0 after it,
+only so the two are told apart below.
+
+**Message the agent**, as user 1001, the owner:
+
+```bash
+update 1 1001 'Where should we have lunch on Friday?'
+```
+
+```text
+ok 200
+```
+
+The webhook answers once the message and the delivery of its answer are stored. Terminal 2 meets the outage:
+
+```text
+gbot: telegram: sending failed (attempt 1), retrying in 10 s: Telegram sendMessage answered 502: {"ok":false,"description":"Bad Gateway"}
+```
+
+and 10 seconds later terminal 1 gets the answer:
+
+```text
+05:49:03 502: down (0 more), the server will retry
+05:49:13 sendMessage, bot 123456:fak...: message 101 to chat 1001, a reply to message 10
+  | echo: Where should we have lunch on Friday?
+  buttons: 👍 | 👎
+```
+
+- **A reply** to message 10, yours: Telegram shows it under your message, quoted.
+- **What the agent got:** just the text. A chat message has no subject and nothing quoted to cut.
+- **Thumbs buttons** under the answer: the rating of lesson 5, as two taps.
+- **The retry** is lesson 9's: 10 s, 1 minute, and longer each time, for about 22 hours.
+
+**Telegram again, a stranger, a group, a guess.**
+
+```bash
+update 1 1001 'Where should we have lunch on Friday?'          # the same update again
+update 2 666 'Hi bot'                                          # someone else
+update 3 1001 'Hi all' group                                   # the owner, in a group chat
+update 4 1001 'Hi' private wrong-secret-0123456789             # not Telegram
+```
+
+```text
+ok 200
+dropped 200
+dropped 200
+unauthorized 401
+```
+
+And terminal 2:
+
+```text
+gbot: telegram: dropped: user 666 is not an owner
+gbot: telegram: dropped: a message in a group chat
+```
+
+- **The same update again** is what Telegram does when the webhook fails or is slow. Its `update_id` makes it the
+  message `telegram:1`, which is stored already: a repeat, with no second answer.
+- **A stranger** is dropped. Anyone can find a bot and message it; only `owners` reach the agent.
+- **A group** is dropped too, even from the owner: a bot added to a group would otherwise answer everyone in it.
+  `telegram.groups: true` takes group messages that mention the bot, as background messages.
+- **Without the secret** the request isn't from Telegram: `401`.
+
+Dropped updates get a 200 so Telegram doesn't keep delivering them.
+
+**Tap 👍.** A tap is an update too, a `callback_query` with the button's data, `gbot:fb:1:telegram:1`: thumbs up (1)
+on the answer to message `telegram:1`:
+
+```bash
+curl -s -w ' %{http_code}\n' $U -H 'content-type: application/json' \
+  -H 'X-Telegram-Bot-Api-Secret-Token: tutorial-webhook-secret-0123' \
+  -d '{"update_id":5,"callback_query":{"id":"q1","from":{"id":1001},"data":"gbot:fb:1:telegram:1","message":{"message_id":101,"chat":{"id":1001}}}}'
+```
+
+```text
+ok 200
+```
+
+Terminal 2 records it, and terminal 1 shows the two calls that answer the tap: the "Thanks!" notice Telegram shows
+for a moment, and the buttons replaced so the choice shows (and can still be changed):
+
+```text
+gbot: feedback: explicit 1 on message:telegram:1 (telegram)
+gbot: telegram: feedback telegram:1: thumbs up
+```
+
+```text
+05:49:15 answerCallbackQuery, bot 123456:fak...: tap q1 answered "Thanks!"
+05:49:15 editMessageReplyMarkup, bot 123456:fak...: message 101, buttons now 👍 ✓ | 👎
+```
+
+**Look at the storage**:
+
+```bash
+sqlite3 -readonly .data/telegram-assistant.sqlite "select record from submissions order by id" | jq -r '.requestId'
+sqlite3 -readonly .data/telegram-assistant.sqlite "select record from entries order by id" | jq -c 'select(.kind == "gbot.input") | .model[0].content'
+sqlite3 -readonly .data/telegram-assistant.sqlite "select record from tasks where kind = '\"gbot.delivery\"'" | jq -c '{id, input, state: .state.status, result: .state.outcome.result}'
+sqlite3 -readonly .data/telegram-assistant.sqlite "select r.content from document_revisions r join documents d on d.id = r.document_id where d.kind = '\"gbot.feedback\"' order by r.seq" | jq -c .
+```
+
+```text
+telegram:1
+"Where should we have lunch on Friday?"
+{"id":11,"input":{"channel":"telegram","target":{"chatId":1001,"replyTo":10,"feedback":"telegram:1"},"key":"chat:1001","submissionId":9},"state":"terminal","result":{"sent":true,"answerId":13}}
+{"turns":{"message:telegram:1":{"ref":{"message":"telegram:1"},"signals":[{"score":1,"kind":"explicit","source":"telegram","weight":1,"at":"2026-11-15T13:49:15.588Z"}]}},"judged":[]}
+```
+
+One submission for six posts. The delivery is lesson 9's `gbot.delivery` task with a Telegram target: the chat, the
+message to reply to, and which message the thumbs rate. Its `key`, `chat:1001`, names where the answer goes: two
+quick messages share one answer, and the key makes it go to the chat once, not once per message. The rating is the `gbot.feedback` document of lesson 5,
+with `source: "telegram"`.
+
+**An owed answer survives a restart.** Stop the fake (Ctrl-C in terminal 1) and send a message:
+
+```bash
+update 6 1001 'And dinner?'
+```
+
+Terminal 2 says `telegram: sending failed (attempt 1), retrying in 10 s: fetch failed`. Within the 10 s, stop the
+server with Ctrl-C:
+
+```bash
+sqlite3 -readonly .data/telegram-assistant.sqlite "select record from tasks where kind = '\"gbot.delivery\"'" | jq -c '{id, replyTo: .input.target.replyTo, state: .state.status}'
+```
+
+```text
+{"id":11,"replyTo":10,"state":"terminal"}
+{"id":19,"replyTo":60,"state":"sleeping"}
+```
+
+Start the fake (`node fake-telegram.ts`) and the server (`gbot serve --faux`) again. Terminal 1 shows `setWebhook`,
+then the owed answer, still a reply to message 60:
+
+```text
+05:50:05 sendMessage, bot 123456:fak...: message 101 to chat 1001, a reply to message 60
+  | echo: And dinner?
+  buttons: 👍 | 👎
+```
+
+### Part 2: the example
+
+`node src/main.ts` does Part 1 in one program: a fake Bot API, the server, and four updates, the owner's, its repeat,
+a stranger's and one without the secret:
+
+```bash
+node src/main.ts
+```
+
+```text
+webhook 200: the owner's message
+webhook 200: Telegram delivers it again
+telegram: dropped: user 666 is not an owner
+telegram: sendMessage to chat 1001 (reply to message 10): "echo: What is gbot?"
+webhook 200: a stranger
+webhook 401: no secret, not Telegram
+messages sent: 1
+storage: /home/marco/Development/gbot/examples/telegram-agent/.data/telegram-assistant.sqlite
+```
+
+The code is lesson 9's with Telegram's shapes: `startGbot(config, { telegram: { apiBase } })` is
+`TELEGRAM_API_BASE` from code, and `telegram: { botToken, owners, webhookSecret }` in the config gives the secrets
+directly, as a test would, instead of from the environment.
+
+### For real
+
+A real bot needs two things from Telegram, a token and your user ID, and two of your own, a secret and a public URL.
+
+| Variable | What it is | Where it comes from |
+| --- | --- | --- |
+| `TELEGRAM_BOT_TOKEN` | The bot's token, `<bot id>:<secret>` | @BotFather |
+| `GBOT_TELEGRAM_OWNERS` | Your Telegram user ID, a number; several separated by commas | @userinfobot |
+| `GBOT_TELEGRAM_SECRET` | A random string you make, 16 to 256 letters, digits, `-` or `_` | `openssl rand -hex 32` |
+| `GBOT_TELEGRAM_WEBHOOK_URL` | `https://gbot.yourdomain.com/v1/telegram/webhook` | Your tunnel |
+| `ANTHROPIC_API_KEY`, `GBOT_TOKEN` | Claude, and the HTTP API's token | Lessons 6 and 9 |
+
+`TELEGRAM_API_BASE` stays unset, so the server talks to the real Bot API.
+
+**1. Make the bot.** In Telegram, open a chat with **@BotFather** (the one with the blue check) and send `/newbot`.
+It asks for a name, shown in chats, and a username, which must end in `bot`, such as `marco_gbot`. Its answer holds
+the token, a line like `7012345678:AAH...`. Anyone with it controls the bot; if it leaks, `/revoke` in @BotFather
+makes a new one.
+
+**2. Learn your user ID.** Message **@userinfobot**; it answers with your ID, a number like `123456789`.
+
+**3. Put them in the env file** of lesson 9, `~/.config/gbot/gbot.env`, with a new secret (`openssl rand -hex 32`):
+
+```text
+TELEGRAM_BOT_TOKEN=7012345678:AAH...
+GBOT_TELEGRAM_OWNERS=123456789
+GBOT_TELEGRAM_SECRET=<the random hex>
+GBOT_TELEGRAM_WEBHOOK_URL=https://gbot.yourdomain.com/v1/telegram/webhook
+```
+
+**4. Check the token**, before gbot is involved:
+
+```bash
+(set -a; . ~/.config/gbot/gbot.env; curl -s "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/getMe" | jq .)
+```
+
+A good token answers `{"ok": true, "result": {"id": 7012345678, "is_bot": true, ..., "username": "marco_gbot"}}`; a
+wrong one, `{"ok": false, "error_code": 401, "description": "Unauthorized"}`.
+
+**5. Give the server a public URL.** Telegram must reach the webhook over HTTPS, so the server needs the Cloudflare
+Tunnel, a later lesson, with `gbot.yourdomain.com` pointing at it. Telegram keeps the updates it couldn't deliver for
+24 hours, so a server that is down for a while misses nothing.
+
+**6. Start the server with the file**, in `examples/telegram-agent`:
+
+```bash
+(set -a; . ~/.config/gbot/gbot.env; exec node ../../packages/server/src/cli.ts serve)
+```
+
+It registers the webhook at start; if Telegram refuses, a wrong token for one, the start stops with Telegram's
+reason. A `webhookUrl` that isn't `https://` is refused before that, by gbot. Then open your bot in Telegram, press **Start** and say hello. `/start`, the message the
+button sends, is a message like any other, and the agent answers it.
+
+If no answer comes, ask Telegram how its last delivery went:
+
+```bash
+(set -a; . ~/.config/gbot/gbot.env; curl -s "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/getWebhookInfo" | jq .result)
+```
+
+`url` should be yours. `pending_update_count` counts updates waiting, and `last_error_message` says why the last
+delivery failed: a URL the tunnel doesn't serve, or `401` for a secret that doesn't match the running server.
+
+### Rules
+
+- **The webhook answers once the message is stored**, with its answer's delivery. Until then a failure gets Telegram
+  to deliver the update again, and a delivery of a stored update is a repeat by its `update_id`.
+- **Owners are user IDs**, numbers, never usernames.
+- **Private chats only**, unless `groups: true`.
+- **Dropped updates get 200**, so Telegram stops delivering them; a missing secret gets `401`.
+- **Answers are plain text**, split into messages of at most 4096 characters, the first a reply to yours.
+- **Answers are durable deliveries**, retried for about 22 hours and sent after a restart.
+- **One bot per agent.** A server with several agents gives each its own bot and webhook,
+  `/v1/telegram/<agent>/webhook`, and refuses two agents with the same token.
+- **Keep the token secret.** It is in every Bot API URL, so gbot never logs a URL, and replaces the token with
+  `<token>` in Telegram's error messages.
+
+### Try it
+
+- With Claude (`gbot serve` without `--faux`), ask a real question and read the answer in terminal 1. Is it short
+  and free of Markdown, as the instructions say?
+- Ask for a reminder in 2 minutes. When it fires, `send_to_user` arrives in the chat as a new message, not a reply:
+  it answers nothing you sent.
+- Send a long message, `update 10 1001 "$(printf 'word %.0s' {1..1000})"`. The echo is 5,000 characters, more than
+  one Telegram message holds, so terminal 1 shows two `sendMessage` calls: the first a reply to yours, the second with
+  the buttons.
+- Change your mind: post the tap again with `gbot:fb:0:telegram:1`. The buttons change to `👍 | 👎 ✓`, and in the
+  feedback document the thumbs down replaces the thumbs up.
+- Put the lessons together: lesson 9's `email-agent` config takes a `telegram` block when `TELEGRAM_BOT_TOKEN` is
+  set, so `mail-assistant` answers on both channels, in one conversation.

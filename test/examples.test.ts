@@ -602,6 +602,73 @@ describe("examples", () => {
 		}
 	}, 60_000);
 
+	it("telegram-agent's gbot.config.ts answers a webhook update through fake-telegram.ts, after an outage", async () => {
+		const data = await mkdtemp(join(tmpdir(), "gbot-telegram-serve-"));
+		const telegramPort = await freePort();
+		const listen = `127.0.0.1:${await freePort()}`;
+		const secret = "test-webhook-secret-0123";
+		const env = {
+			...offlineEnv(),
+			GBOT_TOKEN: "test-token-0123456789",
+			GBOT_LISTEN: listen,
+			TELEGRAM_BOT_TOKEN: "123456:test-token",
+			TELEGRAM_API_BASE: `http://127.0.0.1:${telegramPort}`,
+			GBOT_TELEGRAM_SECRET: secret,
+			GBOT_TELEGRAM_OWNERS: "1001",
+			GBOT_TELEGRAM_WEBHOOK_URL: "https://gbot.example.com/v1/telegram/webhook",
+		};
+		const cwd = join(root, "telegram-agent");
+		const output = (proc: ReturnType<typeof spawn>, stream: "stdout" | "stderr") => {
+			const seen = { text: "" };
+			proc[stream]?.on("data", (chunk: Buffer) => {
+				seen.text += chunk.toString();
+			});
+			return seen;
+		};
+		const until = async (done: () => boolean) => {
+			const deadline = Date.now() + 30_000;
+			while (!done() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+		};
+		const telegram = spawn(process.execPath, ["fake-telegram.ts", "--port", String(telegramPort), "--down", "1"], {
+			cwd,
+			env,
+			stdio: ["ignore", "pipe", "inherit"],
+		});
+		const server = spawn(process.execPath, [cliPath, "serve", "--faux", "--data", data], {
+			cwd,
+			env,
+			stdio: ["ignore", "ignore", "pipe"],
+		});
+		const bot = output(telegram, "stdout");
+		const log = output(server, "stderr");
+		try {
+			await until(() => bot.text.includes("fake Telegram on") && log.text.includes("Ctrl-C to stop"));
+			expect(bot.text).toContain("setWebhook, bot 123456:tes...: https://gbot.example.com/v1/telegram/webhook");
+			const update = (headers: Record<string, string>) =>
+				fetch(`http://${listen}/v1/telegram/webhook`, {
+					method: "POST",
+					headers: { "content-type": "application/json", ...headers },
+					body: JSON.stringify({
+						update_id: 1,
+						message: { message_id: 10, from: { id: 1001 }, chat: { id: 1001, type: "private" }, text: "Lunch?" },
+					}),
+				});
+			expect((await update({ "x-telegram-bot-api-secret-token": "wrong-secret-0123456789" })).status).toBe(401);
+			expect((await update({ "x-telegram-bot-api-secret-token": secret })).status).toBe(200);
+			await until(() => bot.text.includes("| echo: Lunch?"));
+			expect(bot.text).toContain("502: down (0 more), the server will retry");
+			expect(bot.text).toContain("sendMessage, bot 123456:tes...: message 101 to chat 1001, a reply to message 10");
+			expect(bot.text).toContain("buttons: 👍 | 👎");
+			expect(log.text).toContain(
+				"telegram: sending failed (attempt 1), retrying in 10 s: Telegram sendMessage answered 502",
+			);
+		} finally {
+			server.kill("SIGKILL");
+			telegram.kill("SIGKILL");
+			await rm(data, { recursive: true, force: true });
+		}
+	}, 60_000);
+
 	it("rollout-export writes NeMo Gym rollouts, with and without email bodies", async () => {
 		const out = await example("rollout-export");
 		expect(out).toContain("exported 2 rollouts");

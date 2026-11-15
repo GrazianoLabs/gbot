@@ -871,8 +871,14 @@ Setting up a bot:
 5. Start `gbot serve`, open your bot in Telegram, press **Start**, and send it a message. The first message, `/start`,
    is a message like any other.
 
+To try the channel without a bot, point the server at a fake Bot API with `TELEGRAM_API_BASE` (the default is
+`https://api.telegram.org`), give it any token of the form `<id>:<secret>`, and post updates to the webhook yourself,
+with `curl` and the secret header.
+
 Example: [telegram-agent](../examples/telegram-agent/src/main.ts) plays the Bot API and the owner offline; its
-[gbot.config.ts](../examples/telegram-agent/gbot.config.ts) runs the agent for real.
+[gbot.config.ts](../examples/telegram-agent/gbot.config.ts) runs the agent for real, and with
+[fake-telegram.ts](../examples/telegram-agent/fake-telegram.ts), a fake Bot API that prints each message the bot sends,
+`gbot serve` runs offline (lesson 10 of the [tutorial](TUTORIAL.md)).
 
 ### Exporting rollouts
 
@@ -1174,6 +1180,7 @@ touch ~/.config/gbot/gbot.env ~/.config/gbot/tunnel.env && chmod 600 ~/.config/g
 | `SENDGRID_API_BASE` | the environment | [Email](#email): SendGrid's API, default `https://api.sendgrid.com`; a fake's for trying email offline |
 | `GBOT_EMAIL_SECRET` | `gbot.env` | Email: the secret at the end of the Inbound Parse URL (`openssl rand -hex 32`) |
 | `GBOT_EMAIL_FROM`, `GBOT_EMAIL_OWNERS`, `GBOT_EMAIL_NAME` | `gbot.env` | The email-agent config: the agent's address, the owners' addresses separated by commas, and the sender's display name (default `gbot-assistant`) |
+| `TELEGRAM_API_BASE` | the environment | [Telegram](#telegram): the Bot API, default `https://api.telegram.org`; a fake's for trying Telegram offline |
 | `TELEGRAM_BOT_TOKEN`, `GBOT_TELEGRAM_SECRET` | `gbot.env` | [Telegram](#telegram): the bot's token from @BotFather, and the webhook secret (`openssl rand -hex 32`) |
 | `GBOT_TELEGRAM_OWNERS`, `GBOT_TELEGRAM_WEBHOOK_URL` | `gbot.env` | The telegram-agent config: the owners' user IDs separated by commas, and the public webhook URL |
 | `GBOT_VIEW_TOKEN` | `gbot.env` | The live view's link, when `view` is set |
