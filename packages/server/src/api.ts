@@ -7,6 +7,7 @@ import type { EntryId, EntryRecord } from "@earendil-works/pi-durable";
 import { type WebSocket, WebSocketServer } from "ws";
 import type { AgentHost } from "./agent-host.ts";
 import type { ApprovalRequest, Approvals } from "./approvals.ts";
+import { type AuditActor, cleanActor } from "./audit.ts";
 import type { Compaction } from "./compaction.ts";
 import { validateDefinitionChange } from "./definition.ts";
 import { type Erasure, ErasureRefused, UnknownUser } from "./erasure.ts";
@@ -234,6 +235,15 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			return json(response, 403, { error: `${user.name} (${user.role}) may only send messages and read their own` });
 		}
 		return handleAgent(request, response, url, agent, path, user);
+	}
+
+	/** Who an API request acts as, for the audit trail: the token's holder, and whom the caller says it acts for. */
+	function actorOf(request: IncomingMessage, user: User | undefined): AuditActor {
+		const onBehalfOf = cleanActor(request.headers["x-gbot-actor"]);
+		return {
+			actor: user === undefined ? "server" : `user:${user.name}`,
+			...(onBehalfOf === undefined ? {} : { onBehalfOf }),
+		};
 	}
 
 	async function handleAgent(
@@ -540,7 +550,7 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 
 		if (path === "/v1/definition") {
 			if (request.method === "GET") return json(response, 200, host.definition);
-			if (request.method === "DELETE") return json(response, 200, await host.redefine(null));
+			if (request.method === "DELETE") return json(response, 200, await host.redefine(null, actorOf(request, user)));
 			if (request.method !== "PUT") return json(response, 405, { error: "GET, PUT or DELETE" });
 			let body: unknown;
 			try {
@@ -550,10 +560,25 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			}
 			try {
 				validateDefinitionChange(body);
-				return json(response, 200, await host.redefine(body));
+				return json(response, 200, await host.redefine(body, actorOf(request, user)));
 			} catch (error) {
 				return json(response, 400, { error: (error as Error).message });
 			}
+		}
+
+		if (request.method === "GET" && path === "/v1/audit") {
+			const after = Number(url.searchParams.get("after") ?? 0);
+			const limit = Number(url.searchParams.get("limit") ?? 200);
+			if (!Number.isInteger(after) || after < 0 || !Number.isInteger(limit) || limit < 1 || limit > 1000) {
+				return json(response, 400, { error: "after must be 0 or more, and limit from 1 to 1000" });
+			}
+			return json(response, 200, {
+				events: await host.audit.events({ after, limit }),
+				head: await host.audit.head(),
+			});
+		}
+		if (request.method === "GET" && path === "/v1/audit/verify") {
+			return json(response, 200, await host.audit.verify());
 		}
 
 		const erased = /^\/v1\/users\/([^/]+)\/conversation$/.exec(path);
@@ -561,7 +586,8 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			if (request.method !== "DELETE") return json(response, 405, { error: "DELETE" });
 			if (agent.erasure === undefined) return json(response, 404, { error: "this agent has no `users`" });
 			try {
-				return json(response, 200, await agent.erasure.erase(decodeURIComponent(erased[1] as string)));
+				const name = decodeURIComponent(erased[1] as string);
+				return json(response, 200, await agent.erasure.erase(name, "request", actorOf(request, user)));
 			} catch (error) {
 				if (error instanceof UnknownUser) return json(response, 404, { error: error.message });
 				if (error instanceof ErasureRefused) return json(response, 409, { error: error.message });

@@ -18,6 +18,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { withClientToolsets } from "@gbot/computer";
 import { type AgentDefinition, agentChoices, agentExtensions, defineAgent, redefineAgent } from "@gbot/sdk";
+import { Audit, type AuditActor } from "./audit.ts";
 import {
 	type Definition,
 	type DefinitionChange,
@@ -89,6 +90,8 @@ export interface PendingInput {
 export class AgentHost {
 	readonly harness: Harness;
 	readonly root: Conversation;
+	/** The agent's audit trail: who changed its definition, its users and their conversations, and when. */
+	readonly audit: Audit;
 	/** The conversations people talk to the agent in: the root, and each user's own. */
 	private readonly mains = new Map<ConversationId, Conversation>();
 	/** The agent as the config defines it, and as it runs now: `redefine()` changes the second. */
@@ -105,6 +108,7 @@ export class AgentHost {
 	private constructor(
 		harness: Harness,
 		root: Conversation,
+		audit: Audit,
 		definition: {
 			readonly configured: AgentDefinition;
 			readonly current: AgentDefinition;
@@ -115,6 +119,7 @@ export class AgentHost {
 	) {
 		this.harness = harness;
 		this.root = root;
+		this.audit = audit;
 		this.configured = definition.configured;
 		this.current = definition.current;
 		this.override = definition.override;
@@ -151,18 +156,27 @@ export class AgentHost {
 	 * in one commit. A request already prepared keeps what it was prepared with; the next one uses the new definition.
 	 * The change is stored: it holds across restarts until the config's own definition of the agent changes, which
 	 * takes over again. `null` goes back to the config's definition now. Throws when the model does not exist or its
-	 * provider has no key, and changes nothing then.
+	 * provider has no key, and changes nothing then. A change is recorded in the audit trail in the same commit.
 	 */
-	redefine(change: DefinitionChange | null, context: Context = BACKGROUND_CONTEXT): Promise<Definition> {
+	redefine(
+		change: DefinitionChange | null,
+		/** Who changes it, for the audit trail. Default `program`. */
+		by: AuditActor = { actor: "program" },
+		context: Context = BACKGROUND_CONTEXT,
+	): Promise<Definition> {
 		const next = this.redefining.then(
-			() => this.applyDefinition(change, context),
-			() => this.applyDefinition(change, context),
+			() => this.applyDefinition(change, by, context),
+			() => this.applyDefinition(change, by, context),
 		);
 		this.redefining = next.catch(() => undefined);
 		return next;
 	}
 
-	private async applyDefinition(change: DefinitionChange | null, context: Context): Promise<Definition> {
+	private async applyDefinition(
+		change: DefinitionChange | null,
+		by: AuditActor,
+		context: Context,
+	): Promise<Definition> {
 		if (change !== null) validateDefinitionChange(change);
 		const override = change === null ? undefined : mergeOverride(this.override, change);
 		const agent =
@@ -191,7 +205,19 @@ export class AgentHost {
 				doc.override = override;
 				doc.base = base;
 			}
-			if (changed) doc.history = [...this.history, span].slice(-HISTORY_KEPT);
+			if (!changed) return;
+			doc.history = [...this.history, span].slice(-HISTORY_KEPT);
+			await this.audit.record(tx, {
+				type: "definition.changed",
+				...by,
+				data: definitionChanged(
+					last,
+					span,
+					agent.model,
+					override === undefined ? "config" : "api",
+					this.mains.size,
+				),
+			});
 		}, context);
 		this.current = agent;
 		this.override = override;
@@ -290,6 +316,7 @@ export class AgentHost {
 				at: Date.now(),
 			});
 		}
+		const audit = new Audit(harness, root);
 		if (changed || (stored?.override !== undefined && override === undefined)) {
 			await root.commit(async (tx) => {
 				const doc = await tx.doc(DefinitionDoc);
@@ -298,10 +325,17 @@ export class AgentHost {
 					delete doc.override;
 					delete doc.base;
 				}
+				if (!changed) return;
+				// The config file gave the agent another definition since the last start.
+				await audit.record(tx, {
+					type: "definition.changed",
+					actor: "config",
+					data: definitionChanged(last, history.at(-1) as DefinitionSpan, agent.model, "config", 1),
+				});
 			}, context);
 		}
 		harness.resume();
-		return new AgentHost(harness, root, {
+		return new AgentHost(harness, root, audit, {
 			configured,
 			current: agent,
 			override,
@@ -409,6 +443,29 @@ export class AgentHost {
 			...(definition === undefined ? {} : { definition }),
 		};
 	}
+}
+
+/** The data of a `definition.changed` audit event. */
+function definitionChanged(
+	from: DefinitionSpan | undefined,
+	to: DefinitionSpan,
+	model: { readonly provider: string; readonly modelId: string },
+	source: "config" | "api",
+	conversations: number,
+) {
+	return {
+		from:
+			from === undefined
+				? null
+				: { revision: from.revision, ...(from.label === undefined ? {} : { label: from.label }) },
+		to: {
+			revision: to.revision,
+			...(to.label === undefined ? {} : { label: to.label }),
+			model: `${model.provider}/${model.modelId}`,
+		},
+		source,
+		conversations,
+	};
 }
 
 /** When an entry's first model message was made, in epoch milliseconds. */

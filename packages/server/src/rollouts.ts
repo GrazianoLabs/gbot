@@ -7,6 +7,7 @@ import type { Conversation, EntryRecord, Harness } from "@earendil-works/pi-dura
 import { definitionRevision, type TurnDefinition } from "./definition.ts";
 import { FeedbackDoc, type RewardInfo, rewardOf, signalsForTurn, type TurnFeedback } from "./feedback.ts";
 import { HelpersDoc } from "./helpers.ts";
+import { LIMIT_ENTRY, type LimitReason, type LimitRecord } from "./limits.ts";
 
 export const ROLLOUT_SCHEMA = "gbot-rollout/1";
 
@@ -105,6 +106,8 @@ export interface Rollout {
 		 * instructions in its prompt then. `mixed` when an earlier request of the turn ran on another.
 		 */
 		readonly definition?: TurnDefinition;
+		/** The turn limit that ended the turn unanswered, when one did: see `TurnLimits`. */
+		readonly limit?: { readonly reason: LimitReason; readonly limit: number };
 		/** In the rollouts an eval run writes: the suite, case and sample the turn belongs to. */
 		readonly eval?: { readonly suite: string; readonly case: string; readonly sample: number };
 		/** Where an exported turn's reward came from, and the signals behind it; absent when it has none. */
@@ -288,6 +291,7 @@ export async function exportRollouts(
 		);
 		const routine =
 			input.kind === "gbot.routine" ? String((input.data as { name?: unknown })?.name ?? "") : undefined;
+		const limit = turnEntries.find((entry) => entry.kind === LIMIT_ENTRY)?.data as LimitRecord | undefined;
 		const next = entries[starts[turn + 1] ?? -1];
 		const nextAt = (next?.model?.[0] as { timestamp?: number } | undefined)?.timestamp ?? Number.POSITIVE_INFINITY;
 		const ids = (input.data as { ids?: unknown } | undefined)?.ids;
@@ -347,6 +351,7 @@ export async function exportRollouts(
 				},
 				email_bodies_dropped: options.dropEmailBodies === true,
 				...(definition === undefined ? {} : { definition }),
+				...(limit === undefined ? {} : { limit: { reason: limit.reason, limit: limit.limit } }),
 				...(info === undefined ? {} : { reward: info }),
 			},
 		});

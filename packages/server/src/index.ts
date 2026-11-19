@@ -21,6 +21,20 @@ export {
 	requestText,
 } from "./approvals.ts";
 export {
+	AUDIT_ENTRY,
+	AUDIT_GENESIS,
+	Audit,
+	type AuditActor,
+	AuditDoc,
+	type AuditEvent,
+	type AuditEventDraft,
+	type AuditVerdict,
+	auditHash,
+	canonicalJson,
+	cleanActor,
+	verifyAuditChain,
+} from "./audit.ts";
+export {
 	Compaction,
 	type CompactionOptions,
 	type CompactionSettings,

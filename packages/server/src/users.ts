@@ -16,6 +16,7 @@ import {
 	hook,
 	type SubmissionId,
 	ToolTask,
+	type Tx,
 } from "@earendil-works/pi-durable";
 import { agentChoices } from "@gbot/sdk";
 import type { AgentHost } from "./agent-host.ts";
@@ -372,6 +373,8 @@ export class UserConversations {
 	async replace(
 		name: string,
 		context: Context = BACKGROUND_CONTEXT,
+		/** More to write in the commit that makes the new conversation the user's, such as an audit event. */
+		also?: (tx: Tx, old: Conversation) => Promise<unknown>,
 	): Promise<{ old: Conversation; fresh: Conversation }> {
 		const host = this.host;
 		const user = this.users.get(name);
@@ -388,6 +391,7 @@ export class UserConversations {
 			const doc = await tx.doc(UsersDoc);
 			doc.conversations[name] = fresh.id as unknown as number;
 			doc.erasing = { ...doc.erasing, [name]: [...(doc.erasing?.[name] ?? []), old.id as unknown as number] };
+			await also?.(tx, old);
 		}, context);
 		this.byConversation.delete(old.id);
 		host.removeMain(old.id);
@@ -404,7 +408,13 @@ export class UserConversations {
 	}
 
 	/** Record that these conversations are gone from storage. */
-	async erased(name: string, ids: readonly number[], context: Context = BACKGROUND_CONTEXT): Promise<void> {
+	async erased(
+		name: string,
+		ids: readonly number[],
+		context: Context = BACKGROUND_CONTEXT,
+		/** More to write in the same commit, such as an audit event. */
+		also?: (tx: Tx) => Promise<unknown>,
+	): Promise<void> {
 		const host = this.host;
 		if (host === undefined) throw new Error("users: attach() the host first");
 		await host.root.commit(async (tx) => {
@@ -412,6 +422,7 @@ export class UserConversations {
 			const left = (doc.erasing?.[name] ?? []).filter((id) => !ids.includes(id));
 			const rest = Object.fromEntries(Object.entries(doc.erasing ?? {}).filter(([user]) => user !== name));
 			doc.erasing = left.length === 0 ? rest : { ...rest, [name]: left };
+			await also?.(tx);
 		}, context);
 	}
 

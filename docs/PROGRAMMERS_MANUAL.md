@@ -588,6 +588,16 @@ for the agent. An erasure goes in this order, and each step holds if the process
 | Telemetry and rollouts already exported, the server's logs, backups of the storage | No: they are outside gbot |
 | What SendGrid, Telegram and the model's provider hold of the messages, and approval requests already sent to the owners | No: ask them |
 
+**Rollouts.** An erased conversation's turns are gone from the rollout export too, which is the point. Export what
+you may keep before you erase it: `GET /v1/rollouts?user=<name>` gives one user's turns. Afterwards the export works
+as before: everyone else's turns, and the user's new ones. Retention erases without asking, so an agent whose
+rollouts are collected for evaluation or training needs an export on a schedule shorter than `idleDays`, or no
+`retention`.
+
+**Audit.** Each erasure writes two events to [the audit trail](#the-audit-trail): `conversation.erasure_started`,
+and `conversation.erased` with the report's numbers. The trail is not erased, and holds nothing of the conversation
+but its ID and the user's name.
+
 The report's `kept` lists what applies to the agent. The first owner's conversation is the agent's root, where its
 routines run, and is never erased: `409`. So an agent whose customers must be erasable gives each of them a user
 other than the first owner.
@@ -687,6 +697,10 @@ a restart. The conversation gets a `gbot.limit` entry (`{ reason, limit, steps, 
 work the turn did, and takes the next message as usual. Nothing is sent to the user in place of the answer: the
 caller decides what an unanswered message means, such as handing the conversation to a person.
 
+A turn a limit ended is exported like any other: its rollout holds the requests whose tool calls ran, with their
+results, `gbot.signals.unanswered` is `true`, and `gbot.limit` is `{ reason, limit }`. The last response, whose
+calls did not run, is counted in the `gbot.limit` entry and not kept.
+
 The counts are read from the transcript at every request, so they hold across a restart in the middle of a turn. A
 request that failed and was retried is not a step. A message that steers a running turn joins that turn and its
 counts. Each limit is off unless set, and both apply to every conversation of the agent, routines included. A
@@ -735,6 +749,9 @@ curl -s -X PUT localhost:8080/v1/definition -H "Authorization: Bearer $GBOT_TOKE
   the model and instructions of the turn's own requests, so it is exact for every turn in storage. The live status
   comes from the agent's record of its last 100 definitions and their times.
 
+Every change is an event in [the audit trail](#the-audit-trail): who made it, from which revision to which, and
+when.
+
 From a program: `host.definition`, `host.redefine({ model?, instructions?, label? })`, `host.redefine(null)` and
 `host.definitionFor(answeredAt, startedAt?)`. With `users`, only the server's token and an owner's reach
 `/v1/definition`. A helper has its profile's instructions and model; one whose profile names no model takes the
@@ -742,6 +759,77 @@ agent's model as it is when the helper starts.
 
 Example: [live-definition](../examples/live-definition/src/main.ts) changes a running agent's instructions and
 model over the API, shows the revision each answer names, restarts, and goes back to the config's definition.
+
+### The audit trail
+
+Every agent keeps a trail of the administrative changes made to it: who changed its definition, who erased a
+conversation, and when. `GET /v1/audit` reads it, and `host.audit` is the same from a program.
+
+```bash
+curl -s -X PUT localhost:8080/v1/definition -H "Authorization: Bearer $GBOT_TOKEN" -H 'x-gbot-actor: staff:17' \
+  -H 'content-type: application/json' -d '{"label":"kb-2026-11-19","instructions":"Answer only from the knowledge base."}'
+curl -s "localhost:8080/v1/audit?after=0&limit=200" -H "Authorization: Bearer $GBOT_TOKEN"
+```
+
+```json
+{
+  "events": [
+    {
+      "seq": 1,
+      "at": "2026-11-19T10:00:00.000Z",
+      "type": "definition.changed",
+      "actor": "server",
+      "onBehalfOf": "staff:17",
+      "data": {
+        "from": { "revision": "17dfa5592594" },
+        "to": { "revision": "9c1f0a7d2b4e", "label": "kb-2026-11-19", "model": "anthropic/claude-haiku-5-5" },
+        "source": "api",
+        "conversations": 3
+      },
+      "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+      "hash": "5f0c…"
+    }
+  ],
+  "head": { "seq": 1, "hash": "5f0c…" }
+}
+```
+
+| Event | Recorded when | `data` |
+| --- | --- | --- |
+| `definition.changed` | The agent's model, instructions or label changed: with the API or `redefine()`, or because the config file defines it differently at a start | `from` and `to` (`revision`, `label`, and for `to` the `model`), `source` (`api` or `config`), `conversations` it was applied to |
+| `conversation.erasure_started` | An erasure began: the user has a new conversation and the old one will be removed, also if the server dies now | `user`, `reason`, `conversation` (the old one's ID) |
+| `conversation.erased` | The rows are gone | `user`, `reason`, `conversations`, `erased` (the report's numbers) and `kept` |
+
+- **Who.** `actor` is `server` for the server's token, `user:<name>` for a user's, `config` for the config file,
+  `retention`, `recovery` (an erasure finished after a crash), or `program` for a call from code that named nobody
+  (`host.redefine(change, { actor })` and `erasure.erase(name, reason, { actor })` take it). A caller that acts for
+  someone, such as an application that holds the server's token, says for whom in the `x-gbot-actor` header: one line
+  of at most 200 characters, recorded as `onBehalfOf`. gbot does not check it; it trusts the holder of the token.
+- **Stored with the change.** An event is written in the same commit as the change it describes, so neither exists
+  without the other. A change that changes nothing, such as a `PUT` of the definition already in force, is not an
+  event.
+- **No content.** Events hold IDs, revisions, labels, counts and user names, never message text or instructions. A
+  revision names the instructions; the text is in the config, in the caller's own records and in the rollouts of the
+  turns that ran on it. User names stay in the trail after an erasure, so name users by an ID and not by what would
+  be personal data.
+- **Append-only and chained.** Events are entries of a conversation of their own, which nothing else writes to;
+  pi-durable never changes or removes an entry, and erasure does not touch that conversation. Each event carries
+  `prev`, the hash of the event before it (64 zeros for the first), and `hash`: the SHA-256, in hex, of `prev`, a
+  line feed, and the canonical JSON of the event without `prev` and `hash` (object keys in code-point order, no white
+  space). So a changed, removed or inserted event breaks the chain from there on.
+- **Checking it.** `GET /v1/audit/verify` (`host.audit.verify()`) reads the trail back and recomputes the chain:
+  `{ ok, events, head }`, with `brokenAt` and `problem` when it does not hold. `verifyAuditChain(events, from?)`
+  checks a list you hold, such as a page that continues after an event you checked before, and `auditHash()` and
+  `canonicalJson()` are the two functions behind it. Whoever can write to the database can still rewrite a whole
+  chain, so copy `head` somewhere else from time to time: an event you have the hash of cannot be changed without
+  `verify` showing it.
+
+What the trail does not hold is in the transcript, and so in the rollouts: every model request with its model,
+tokens and cost, every tool call and result, the definition each turn ran on (`gbot.definition`) and the limit that
+ended it (`gbot.limit`). Approvals keep their own record of who decided what (`GET /v1/approvals`).
+
+Examples: [live-definition](../examples/live-definition/src/main.ts) prints the trail of its changes and checks the
+chain; [erase-user](../examples/erase-user/src/main.ts) shows the two events of each erasure.
 
 ### The HTTP and WebSocket API
 
@@ -760,6 +848,8 @@ WebSocket at `/v1/agents/researcher/events`.
 | `PUT /v1/definition` | Body `{ model?, instructions?, label? }`. `200` with the new definition; `400` for a bad body or a model that cannot be used |
 | `DELETE /v1/definition` | Go back to the config's definition. `200` with it |
 | `DELETE /v1/users/:name/conversation` | With `users`: erase that user's conversation. `200` with the report, `404` for an unknown user, `409` for the first owner or a storage that cannot be erased from; see [Erasure and retention](#erasure-and-retention) |
+| `GET /v1/audit` | `{ events, head }`: the audit trail, oldest first; `?after=<seq>` and `?limit=` (1 to 1000, default 200). See [The audit trail](#the-audit-trail) |
+| `GET /v1/audit/verify` | `{ ok, events, head, brokenAt?, problem? }`: the trail read back and its chain recomputed |
 | `GET /v1/transcript` | `{ items: [{ entryId, role, text }] }`: the active transcript's inputs (`user`), answers (`assistant`) and `send_to_user` messages |
 | `GET /v1/sent` | `{ sent: [{ to, cc, subject, text, at, approval }] }`: emails the agent sent with `send_email`, newest first, when `email.send` is set |
 | `GET /v1/memory` | `{ profile, logs, scratchpad, notes: [{ id, title, updatedAt }], skills: [{ name, description, source }] }`; see [Memory](#memory) |
@@ -1115,6 +1205,7 @@ Each line has the fields NeMo Gym reads, in OpenAI Responses API shape, plus gbo
 - `gbot.requests` gives each model request's model, finish reason, tokens and `cost_usd` (at the model's catalog price).
 - `gbot.definition` is the definition the turn ran on, `{ revision, label?, mixed? }`; see
   [Changing an agent while it runs](#changing-an-agent-while-it-runs).
+- `gbot.limit` is `{ reason, limit }` on a turn that a [turn limit](#turn-limits) ended.
 - `gbot.signals` counts tool calls and tool errors, and flags a turn that ended without an answer or with an error.
 - `--no-email-bodies` (or `?email_bodies=drop`) replaces the bodies of emails the agent received, and of emails it
   sent with `send_email`, with `[email body removed]`; subjects stay. It removes the emails themselves, not what the
@@ -3498,13 +3589,17 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `host.harness`, `host.root` | pi-durable `Harness` and root `Conversation` | Full pi-durable API |
 | `AskResult` | `{ status: "done", text, answerId?, definition? } \| { status: "unanswered", reason, detail? }` | `answerId` is the answer's entry; `definition` is what the turn ran on |
 | `host.definition`, `host.definitions` | `Definition`; `DefinitionSpan[]` | What the agent runs on now, and the last 100 definitions with their times; see [Changing an agent while it runs](#changing-an-agent-while-it-runs) |
-| `host.redefine` | `(change: DefinitionChange \| null, context?) => Promise<Definition>` | Change the model, instructions or label of the running agent; `null` goes back to the config's |
+| `host.redefine` | `(change: DefinitionChange \| null, by?: AuditActor, context?) => Promise<Definition>` | Change the model, instructions or label of the running agent; `null` goes back to the config's. `by` is who, for the audit trail |
+| `host.audit` | `Audit` | The audit trail: `record(tx, event)` inside a commit, `append(event)`, `events({ after?, limit? })`, `head()`, `verify()`; see [The audit trail](#the-audit-trail) |
+| `AuditEvent`, `AuditEventDraft`, `AuditActor`, `AuditVerdict` | | `{ seq, at, type, actor, onBehalfOf?, data, prev, hash }`; what to record; who; what a check found |
+| `verifyAuditChain`, `auditHash`, `canonicalJson`, `cleanActor` | `(events, from?) => AuditVerdict`; `(prev, event) => string`; `(value) => string`; `(value) => string \| undefined` | Check a list of events; one event's hash; JSON with sorted keys; a caller's `x-gbot-actor` as it is recorded |
+| `AUDIT_ENTRY`, `AUDIT_GENESIS`, `AuditDoc` | | The entry kind `gbot.audit`, the first event's `prev`, and the document that holds the head |
 | `host.definitionFor` | `(answeredAt, startedAt?) => TurnDefinition \| undefined` | The definition in force at a time, in epoch milliseconds |
 | `definitionRevision` | `(model, instructions?) => string` | The revision of a model and instructions |
 | `validateDefinitionChange`, `definitionAt`, `mergeOverride`, `DefinitionDoc` | | The checks and the stored document behind `redefine()` |
 | `Limits` | `new Limits({ maxSteps?, maxToolCalls? }, { onLog? })` | `extension` for the agent and `attach(host)`; `startGbot` makes it from `limits`. See [Turn limits](#turn-limits) |
 | `LIMIT_ENTRY`, `LimitRecord`, `limitFor`, `limitDetail`, `validateLimits` | | The `gbot.limit` entry, its data, and the limit that ended one input's run |
-| `Erasure` | `new Erasure({ host, storage, users, router, outputs?, computerRoots?, kept?, retention?, now?, onLog? })` | `erase(name)`, `sweep()`, `recover()`, `start()`, `close()`, `available`; `startGbot` makes it with `users`. See [Erasure and retention](#erasure-and-retention) |
+| `Erasure` | `new Erasure({ host, storage, users, router, outputs?, computerRoots?, kept?, retention?, now?, onLog? })` | `erase(name, reason?, by?)`, `sweep()`, `recover()`, `start()`, `close()`, `available`; `startGbot` makes it with `users`. See [Erasure and retention](#erasure-and-retention) |
 | `ErasureReport`, `RetentionSettings`, `UnknownUser`, `ErasureRefused`, `validateRetention` | | What an erasure reports and throws |
 | `registerDatabase`, `databaseOf`, `erasable` | `(storage, database, engine) => void`; `(storage) => StorageDatabase \| undefined`; `(storage) => boolean` | The SQL database behind a storage, which erasure deletes from; `openSqlite()` and `openPostgres()` register theirs |
 | `PendingInput` | `{ submissionId, requestId? }` | |

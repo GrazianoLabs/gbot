@@ -2,7 +2,8 @@
 // it new instructions, with a label of the caller's own, and then another model, without a restart: the next message
 // is answered on the new definition, and every answer names the revision it ran on. The change holds across a
 // restart; `DELETE /v1/definition` goes back to the config's definition. The rollout export names each turn's
-// revision too.
+// revision too, and the audit trail holds who made each change and when: `x-gbot-actor` names the staff member the
+// caller acts for, and `GET /v1/audit/verify` checks the trail's hash chain.
 //
 // Offline the two models are scripted: each says which model it is and repeats its instructions. With
 // ANTHROPIC_API_KEY set the agent runs on Claude Haiku 5.5 and is moved to Claude Sonnet 5.5.
@@ -12,7 +13,17 @@ import { join } from "node:path";
 import { createModels, type Models, type Provider } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { defineAgent } from "@gbot/sdk";
-import { type Definition, definitionRevision, type Gbot, gbotModels, resolveConfig, startGbot } from "@gbot/server";
+import {
+	AUDIT_GENESIS,
+	type AuditEvent,
+	type AuditVerdict,
+	type Definition,
+	definitionRevision,
+	type Gbot,
+	gbotModels,
+	resolveConfig,
+	startGbot,
+} from "@gbot/server";
 
 const live = Boolean(process.env.ANTHROPIC_API_KEY);
 const first = live
@@ -67,10 +78,13 @@ const start = (): Promise<Gbot> =>
 	);
 let gbot = await start();
 
+// The caller (a helpdesk, say) names the staff member it acts for. The audit trail keeps it as `onBehalfOf`.
+const STAFF = "staff:maria";
+
 async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> {
 	const response = await fetch(`${gbot.api.url}${path}`, {
 		method,
-		headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+		headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json", "x-gbot-actor": STAFF },
 		...(body === undefined ? {} : { body: JSON.stringify(body) }),
 	});
 	return (await response.json()) as T;
@@ -130,6 +144,20 @@ try {
 
 	show("after DELETE", await api<Definition>("/v1/definition", "DELETE"));
 	await ask("Thanks.");
+
+	// Who changed the definition: one event for each change, each carrying the hash of the one before it.
+	const trail = await api<{ events: AuditEvent[]; head: { seq: number; hash: string } }>("/v1/audit");
+	for (const event of trail.events) {
+		const from = (event.data.from as { revision: string } | null)?.revision ?? "nothing";
+		const to = event.data.to as { revision: string; label?: string };
+		const label = to.label === undefined ? "" : ` (${to.label})`;
+		console.log(
+			`audit ${event.seq}: ${event.type} by ${event.actor} for ${event.onBehalfOf}, ${from} -> ${to.revision}${label}`,
+		);
+	}
+	const chained = trail.events.every((event, at) => event.prev === (trail.events[at - 1]?.hash ?? AUDIT_GENESIS));
+	const verdict = await api<AuditVerdict>("/v1/audit/verify");
+	console.log(`the audit trail: ${verdict.events} events, each chained to the one before: ${chained && verdict.ok}`);
 } finally {
 	await gbot.close();
 	await rm(dir, { recursive: true, force: true });

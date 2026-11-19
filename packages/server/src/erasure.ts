@@ -10,6 +10,7 @@ import type { SqliteDatabase, SqliteExecutor } from "@earendil-works/chord/sqlit
 import type { Storage, TaskId } from "@earendil-works/pi-durable";
 import type { AgentHost } from "./agent-host.ts";
 import { ApprovalsDoc } from "./approvals.ts";
+import type { AuditActor } from "./audit.ts";
 import { outputId } from "./compaction.ts";
 import { databaseOf, erasable, type StorageDatabase } from "./database.ts";
 import { FeedbackDoc } from "./feedback.ts";
@@ -128,8 +129,13 @@ export class Erasure {
 	 * Erase a user's conversation. Messages of theirs that are being answered end `unanswered`, and new ones are
 	 * refused until it is done. Resolves once the rows are gone from the database.
 	 */
-	erase(name: string, reason: ErasureReport["reason"] = "request"): Promise<ErasureReport> {
-		return this.serial(() => this.eraseNow(name, reason));
+	erase(
+		name: string,
+		reason: ErasureReport["reason"] = "request",
+		/** Who asked, for the audit trail. Default `retention` for retention, else `program`. */
+		by: AuditActor = { actor: reason === "retention" ? "retention" : "program" },
+	): Promise<ErasureReport> {
+		return this.serial(() => this.eraseNow(name, reason, by));
 	}
 
 	/** Finish erasures the last process was cut off in. Call it before the agent takes messages. */
@@ -179,7 +185,7 @@ export class Erasure {
 		return next;
 	}
 
-	private async eraseNow(name: string, reason: ErasureReport["reason"]): Promise<ErasureReport> {
+	private async eraseNow(name: string, reason: ErasureReport["reason"], by: AuditActor): Promise<ErasureReport> {
 		const { users, router } = this.options;
 		const user = users.users.get(name);
 		if (user === undefined) throw new UnknownUser(name);
@@ -197,10 +203,17 @@ export class Erasure {
 			await router.router(name).drain();
 			const context = BACKGROUND_CONTEXT;
 			await users.conversation(name).abort(context, { background: true });
-			const { old, fresh } = await users.replace(name, context);
+			// The trail says an erasure began in the commit that makes it certain to finish, also after a crash.
+			const { old, fresh } = await users.replace(name, context, (tx, conversation) =>
+				this.options.host.audit.record(tx, {
+					type: "conversation.erasure_started",
+					...by,
+					data: { user: name, reason, conversation: Number(conversation.id) },
+				}),
+			);
 			router.router(name).rebind(fresh);
 			router.forget(name);
-			return await this.finish(user, [Number(old.id)], reason, context);
+			return await this.finish(user, [Number(old.id)], reason, by, context);
 		} finally {
 			users.block(name, false);
 		}
@@ -212,7 +225,7 @@ export class Erasure {
 		for (const [name, ids] of Object.entries(pending)) {
 			if (ids.length === 0) continue;
 			const user = this.options.users.users.get(name) ?? { name, email: [], telegram: [] };
-			await this.finish(user, ids, "recovery", BACKGROUND_CONTEXT);
+			await this.finish(user, ids, "recovery", { actor: "recovery" }, BACKGROUND_CONTEXT);
 		}
 	}
 
@@ -220,6 +233,7 @@ export class Erasure {
 		user: Pick<User, "name" | "email" | "telegram">,
 		roots: readonly number[],
 		reason: ErasureReport["reason"],
+		by: AuditActor,
 		context: Context,
 	): Promise<ErasureReport> {
 		const { host, users } = this.options;
@@ -250,7 +264,6 @@ export class Erasure {
 			}
 		}
 		const files = await this.removeFiles(user.name, found);
-		await users.erased(user.name, roots, context);
 		const report: ErasureReport = {
 			user: user.name,
 			reason,
@@ -258,6 +271,14 @@ export class Erasure {
 			erased: { ...erased, records, files },
 			kept: [...(this.options.kept ?? [])],
 		};
+		// What was removed, in numbers, in the commit that marks the erasure done.
+		await users.erased(user.name, roots, context, (tx) =>
+			host.audit.record(tx, {
+				type: "conversation.erased",
+				...by,
+				data: { user: user.name, reason, conversations: [...roots], erased: report.erased, kept: [...report.kept] },
+			}),
+		);
 		this.log(
 			`erased ${user.name}'s conversation (${reason}): ${erased.entries} entries, ${erased.tasks} tasks, ` +
 				`${erased.conversations} conversation(s), ${records} record(s), ${files} file(s)`,

@@ -127,9 +127,14 @@ describe("examples", () => {
 		expect(out).toMatch(new RegExp(`revisions in the rollouts: ${config}, [0-9a-f]{12}, ${changed}`));
 		expect(out).toContain(`after DELETE: revision ${config}, model faux-small, from the config`);
 		expect(out).toMatch(new RegExp(`owner: Thanks\\.\\n.*\\n {5}ran on ${config}\\n`));
+		expect(out).toContain(
+			`audit 1: definition.changed by server for staff:maria, ${config} -> ${announced} (kb-only-1)`,
+		);
+		expect(out).toContain(`audit 3: definition.changed by server for staff:maria, ${changed} -> ${config}\n`);
+		expect(out).toContain("the audit trail: 3 events, each chained to the one before: true");
 	});
 
-	it("erase-user removes one customer's conversation from the database file", async () => {
+	it("erase-user removes one customer's conversation from the database file and audits it", async () => {
 		const out = await example("erase-user");
 		expect(out).toContain("card numbers in the database file: ann's and bob's");
 		expect(out).toContain("erased ann's conversation (request): 1 conversation, 2 inputs, 2 logged messages;");
@@ -139,7 +144,15 @@ describe("examples", () => {
 		expect(out).toContain("ann: Hello again.\n  -> Noted. That is message 1 of this conversation.");
 		expect(out).toContain("erasing the first owner: 409");
 		expect(out).toContain("erased bob's conversation (retention): 1 conversation, 1 inputs, 1 logged messages;");
-		expect(out.trimEnd().endsWith("card numbers in the database file: nobody's")).toBe(true);
+		expect(out).toContain("card numbers in the database file: nobody's\naudit 1:");
+		expect(out).toContain("audit 1: conversation.erasure_started of ann (request) by server for staff:maria\n");
+		expect(out).toContain(
+			"audit 2: conversation.erased of ann (request) by server for staff:maria, entries erased: true",
+		);
+		expect(out).toContain("audit 4: conversation.erased of bob (retention) by retention, entries erased: true");
+		expect(out.trimEnd().endsWith("the audit trail: 4 events, chain intact: true, card numbers in it: false")).toBe(
+			true,
+		);
 	});
 
 	it("user-computers runs each user's tools in an account of their own", async () => {
