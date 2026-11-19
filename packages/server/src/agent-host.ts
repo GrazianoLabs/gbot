@@ -10,16 +10,20 @@ import {
 	type Extension,
 	Harness,
 	type HarnessOptions,
+	type HarnessSettings,
 	type SettledTask,
 	type Storage,
 	type SubmissionId,
 	type Task,
 	type TaskId,
+	type Tx,
 } from "@earendil-works/pi-durable";
 import { withClientToolsets } from "@gbot/computer";
 import { type AgentDefinition, agentChoices, agentExtensions, defineAgent, redefineAgent } from "@gbot/sdk";
 import { Audit, type AuditActor } from "./audit.ts";
 import {
+	checkSampling,
+	cleanSampling,
 	type Definition,
 	type DefinitionChange,
 	DefinitionDoc,
@@ -29,8 +33,13 @@ import {
 	definitionRevision,
 	HISTORY_KEPT,
 	mergeOverride,
+	SAMPLING_ENTRY,
+	SamplingDoc,
+	samplingKey,
+	samplingOptions,
 	type TurnDefinition,
 	validateDefinitionChange,
+	validateSampling,
 } from "./definition.ts";
 import { limitDetail, limitFor } from "./limits.ts";
 import { checkModels } from "./providers.ts";
@@ -100,6 +109,10 @@ export class AgentHost {
 	private override: DefinitionStore["override"];
 	private readonly history: DefinitionSpan[];
 	private readonly models: AgentHostOptions["models"];
+	/** What the harness reads the sampling settings of each request from. */
+	private readonly live: { agent: AgentDefinition };
+	/** The agent has had sampling settings at some time, so its conversations' transcripts say which. */
+	private sampled: boolean;
 	/** One `redefine()` at a time. */
 	private redefining: Promise<unknown> = Promise.resolve();
 	/** When this process opened the agent. */
@@ -115,6 +128,8 @@ export class AgentHost {
 			readonly override: DefinitionStore["override"];
 			readonly history: DefinitionSpan[];
 			readonly models: AgentHostOptions["models"];
+			readonly live: { agent: AgentDefinition };
+			readonly sampled: boolean;
 		},
 	) {
 		this.harness = harness;
@@ -125,6 +140,8 @@ export class AgentHost {
 		this.override = definition.override;
 		this.history = definition.history;
 		this.models = definition.models;
+		this.live = definition.live;
+		this.sampled = definition.sampled;
 		this.mains.set(root.id, root);
 	}
 
@@ -133,7 +150,7 @@ export class AgentHost {
 		return this.current;
 	}
 
-	/** What the agent runs on now: its model and instructions, their revision, and since when. */
+	/** What the agent runs on now: its model, instructions and sampling settings, their revision, and since when. */
 	get definition(): Definition {
 		const span = this.history.at(-1) as DefinitionSpan;
 		return {
@@ -141,6 +158,7 @@ export class AgentHost {
 			...(span.label === undefined ? {} : { label: span.label }),
 			model: this.current.model,
 			...(this.current.instructions === undefined ? {} : { instructions: this.current.instructions }),
+			...(this.current.sampling === undefined ? {} : { sampling: this.current.sampling }),
 			since: new Date(span.at === 0 ? this.opened : span.at).toISOString(),
 			source: this.override === undefined ? "config" : "api",
 		};
@@ -152,11 +170,11 @@ export class AgentHost {
 	}
 
 	/**
-	 * Change the model, the instructions or the label of the running agent, in every conversation people talk to it in,
-	 * in one commit. A request already prepared keeps what it was prepared with; the next one uses the new definition.
+	 * Change the model, the instructions, the sampling settings or the label of the running agent, in every conversation
+	 * people talk to it in, in one commit. A request already prepared keeps what it was prepared with; the next one uses the new definition.
 	 * The change is stored: it holds across restarts until the config's own definition of the agent changes, which
-	 * takes over again. `null` goes back to the config's definition now. Throws when the model does not exist or its
-	 * provider has no key, and changes nothing then. A change is recorded in the audit trail in the same commit.
+	 * takes over again. `null` goes back to the config's definition now. Throws when the model does not exist, its
+	 * provider has no key, or it would not get a sampling setting, and changes nothing then. A change is recorded in the audit trail in the same commit.
 	 */
 	redefine(
 		change: DefinitionChange | null,
@@ -179,12 +197,10 @@ export class AgentHost {
 	): Promise<Definition> {
 		if (change !== null) validateDefinitionChange(change);
 		const override = change === null ? undefined : mergeOverride(this.override, change);
-		const agent =
-			override === undefined
-				? this.configured
-				: redefineAgent(this.configured, { model: override.model, instructions: override.instructions });
+		const agent = override === undefined ? this.configured : redefineAgent(this.configured, override);
 		await checkModels(this.models, [{ where: `agent ${agent.name}`, ref: agent.model }]);
-		const revision = definitionRevision(agent.model, agent.instructions);
+		checkSampling(this.models, agent.model, agent.sampling, `agent ${agent.name}`);
+		const revision = definitionRevision(agent.model, agent.instructions, agent.sampling);
 		const last = this.history.at(-1);
 		const changed = last?.revision !== revision || last.label !== override?.label;
 		const span: DefinitionSpan = {
@@ -192,12 +208,19 @@ export class AgentHost {
 			...(override?.label === undefined ? {} : { label: override.label }),
 			at: Date.now(),
 		};
-		const base = definitionRevision(this.configured.model, this.configured.instructions);
+		const base = definitionRevision(this.configured.model, this.configured.instructions, this.configured.sampling);
+		const sampled = this.sampled || agent.sampling !== undefined;
 		await this.root.commit(async (tx) => {
 			for (const id of this.mains.keys()) {
-				await configure(tx, id, { model: agent.model, instructions: agent.instructions ?? null });
+				await configure(tx, id, {
+					model: agent.model,
+					instructions: agent.instructions ?? null,
+					thinkingLevel: agent.sampling?.thinkingLevel ?? null,
+				});
+				if (sampled) await markSampling(tx, id, agent);
 			}
 			const doc = await tx.doc(DefinitionDoc);
+			if (sampled) doc.sampled = true;
 			if (override === undefined) {
 				delete doc.override;
 				delete doc.base;
@@ -210,16 +233,12 @@ export class AgentHost {
 			await this.audit.record(tx, {
 				type: "definition.changed",
 				...by,
-				data: definitionChanged(
-					last,
-					span,
-					agent.model,
-					override === undefined ? "config" : "api",
-					this.mains.size,
-				),
+				data: definitionChanged(last, span, agent, override === undefined ? "config" : "api", this.mains.size),
 			});
 		}, context);
 		this.current = agent;
+		this.live.agent = agent;
+		this.sampled = sampled;
 		this.override = override;
 		if (changed) {
 			this.history.push(span);
@@ -239,6 +258,18 @@ export class AgentHost {
 	/** Count a conversation as one of the agent's own, such as a user's: not a helper's. */
 	addMain(conversation: Conversation): void {
 		this.mains.set(conversation.id, conversation);
+	}
+
+	/**
+	 * Make a conversation's transcript say which sampling settings its requests are sent with from here on, when it
+	 * does not already: for a conversation that joins after the settings were set. Nothing is read or written for an
+	 * agent that never had sampling settings.
+	 */
+	async trackSampling(conversation: Conversation, context: Context = BACKGROUND_CONTEXT): Promise<void> {
+		if (!this.sampled) return;
+		const mark = await this.harness.snapshot(SamplingDoc, conversation.id, context);
+		if ((mark?.current ?? "") === samplingKey(this.current.sampling)) return;
+		await conversation.commit((tx) => markSampling(tx, conversation.id, this.current), context);
 	}
 
 	/** Stop counting a conversation as one of the agent's own, such as one that was erased. */
@@ -269,8 +300,22 @@ export class AgentHost {
 						...options.agent,
 						extensions: [...(options.agent.extensions ?? []), ...options.extensions],
 					});
+		if (configured.sampling !== undefined) {
+			validateSampling(configured.sampling, `agent ${configured.name}: sampling`);
+			checkSampling(options.models, configured.model, configured.sampling, `agent ${configured.name}`);
+		}
 		const registry = createRegistry();
 		for (const extension of agentExtensions(configured)) registry.install(extension);
+		// The harness reads its settings at every request: the sampling settings are those of the agent as it runs then.
+		const live = { agent: configured };
+		const given = options.settings;
+		const settings = (): HarnessSettings => {
+			const base = (typeof given === "function" ? given() : given) ?? {};
+			const sampling = samplingOptions(live.agent.sampling);
+			if (Object.keys(sampling).length === 0) return base;
+			// pi-durable hands its `stream` settings to pi-ai as request options, whatever fields they have.
+			return { ...base, stream: { ...base.stream, ...sampling } };
+		};
 		const harness = await Harness.open(
 			options.storage,
 			{
@@ -281,20 +326,19 @@ export class AgentHost {
 				now: options.now,
 				setTimer: options.setTimer,
 				...(options.telemetry === undefined ? {} : { telemetry: options.telemetry }),
-				...(options.settings === undefined ? {} : { settings: options.settings }),
+				settings,
 			},
 			context,
 		);
 		const root = await harness.root(context, { agent: agentChoices(configured) });
 		// A definition changed while running holds until the config's own definition changes.
 		const stored = await harness.snapshot(DefinitionDoc, context);
-		const base = definitionRevision(configured.model, configured.instructions);
+		const base = definitionRevision(configured.model, configured.instructions, configured.sampling);
 		const override = stored?.override !== undefined && stored.base === base ? stored.override : undefined;
-		const agent =
-			override === undefined
-				? configured
-				: redefineAgent(configured, { model: override.model, instructions: override.instructions });
-		const revision = definitionRevision(agent.model, agent.instructions);
+		const agent = override === undefined ? configured : redefineAgent(configured, override);
+		live.agent = agent;
+		const sampled = stored?.sampled === true || agent.sampling !== undefined;
+		const revision = definitionRevision(agent.model, agent.instructions, agent.sampling);
 		const history = [...(stored?.history ?? [])];
 		if (history.length === 0) {
 			// No record yet: the storage has run on what its root conversation holds, since it was made. Nothing is
@@ -321,6 +365,10 @@ export class AgentHost {
 			await root.commit(async (tx) => {
 				const doc = await tx.doc(DefinitionDoc);
 				doc.history = history.slice(-HISTORY_KEPT);
+				if (sampled) {
+					doc.sampled = true;
+					await markSampling(tx, root.id, agent);
+				}
 				if (override === undefined) {
 					delete doc.override;
 					delete doc.base;
@@ -330,7 +378,7 @@ export class AgentHost {
 				await audit.record(tx, {
 					type: "definition.changed",
 					actor: "config",
-					data: definitionChanged(last, history.at(-1) as DefinitionSpan, agent.model, "config", 1),
+					data: definitionChanged(last, history.at(-1) as DefinitionSpan, agent, "config", 1),
 				});
 			}, context);
 		}
@@ -341,6 +389,8 @@ export class AgentHost {
 			override,
 			history: history.slice(-HISTORY_KEPT),
 			models: options.models,
+			live,
+			sampled,
 		});
 	}
 
@@ -449,10 +499,11 @@ export class AgentHost {
 function definitionChanged(
 	from: DefinitionSpan | undefined,
 	to: DefinitionSpan,
-	model: { readonly provider: string; readonly modelId: string },
+	agent: AgentDefinition,
 	source: "config" | "api",
 	conversations: number,
 ) {
+	const sampling = cleanSampling(agent.sampling);
 	return {
 		from:
 			from === undefined
@@ -461,11 +512,24 @@ function definitionChanged(
 		to: {
 			revision: to.revision,
 			...(to.label === undefined ? {} : { label: to.label }),
-			model: `${model.provider}/${model.modelId}`,
+			model: `${agent.model.provider}/${agent.model.modelId}`,
+			...(sampling === undefined ? {} : { sampling }),
 		},
 		source,
 		conversations,
 	};
+}
+
+/**
+ * Write into a conversation's transcript which sampling settings its requests are sent with from here on, unless its
+ * last such entry already says so.
+ */
+async function markSampling(tx: Tx, id: ConversationId, agent: AgentDefinition): Promise<void> {
+	const key = samplingKey(agent.sampling);
+	const mark = await tx.doc(SamplingDoc, id);
+	if (mark.current === key) return;
+	await tx.appendEntry(id, { kind: SAMPLING_ENTRY, data: { sampling: cleanSampling(agent.sampling) ?? null } });
+	mark.current = key;
 }
 
 /** When an entry's first model message was made, in epoch milliseconds. */

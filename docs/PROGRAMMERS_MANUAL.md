@@ -712,7 +712,8 @@ model answers in two goes through, and one it would dig at forever ends `unanswe
 
 ### Changing an agent while it runs
 
-An agent's model and instructions can be changed without a restart, and every turn says which definition it ran on:
+An agent's model, instructions and [sampling settings](#sampling-settings) can be changed without a restart, and
+every turn says which definition it ran on:
 
 ```bash
 curl -s localhost:8080/v1/definition -H "Authorization: Bearer $GBOT_TOKEN"
@@ -731,34 +732,115 @@ curl -s -X PUT localhost:8080/v1/definition -H "Authorization: Bearer $GBOT_TOKE
 }
 ```
 
-- **What can change.** `model`, `instructions` (`null` for none) and `label`. A field left out keeps what the agent
-  runs on now. Tools, extensions and tasks are code, and change with a restart.
-- **The revision** names the model and the instructions: 12 hex digits of the SHA-256 of
-  `<provider>/<modelId>\n<instructions>`. The same pair has the same revision on every server, and
-  `definitionRevision(model, instructions)` computes it beforehand. `label` is your own name for the definition, such
-  as a release ID, reported next to the revision.
+- **What can change.** `model`, `instructions` (`null` for none), `sampling` (`null` for none) and `label`. A field
+  left out keeps what the agent runs on now. Tools, extensions and tasks are code, and change with a restart.
+- **The revision** names the model, the instructions and the sampling settings: 12 hex digits of the SHA-256 of
+  `<provider>/<modelId>\n<instructions>`, followed by a line feed and the canonical JSON of the sampling settings
+  when the agent has any. The same three have the same revision on every server, and
+  `definitionRevision(model, instructions, sampling?)` computes it beforehand. `label` is your own name for the
+  definition, such as a release ID, reported next to the revision.
 - **When it applies.** `PUT` changes every conversation people talk to the agent in, in one commit, and answers once
   that is stored. The next model request of each uses the new definition; a request already being made finishes on
-  the old one. A model that does not exist, or whose provider has no key, is refused with `400` and nothing changes.
+  the old one. A model that does not exist, or whose provider has no key, or that would not get a sampling setting,
+  is refused with `400` and nothing changes.
 - **How long it holds.** The change is stored with the agent and holds across restarts, until the config's own
-  definition of the agent (its model or instructions) changes: then the config wins again. `DELETE /v1/definition`
+  definition of the agent (its model, instructions or sampling settings) changes: then the config wins again. `DELETE /v1/definition`
   goes back to the config's definition at once. `source` is `api` while a change is in force, else `config`.
 - **What each turn ran on.** A `done` message carries `definition: { revision, label?, mixed? }`, in
   `GET /v1/messages/:id`, the `answer` event and `router.wait()`; `mixed: true` means the definition changed while
   the turn ran, and `revision` is the one it ended on. Rollouts carry it as `gbot.definition`, computed there from
-  the model and instructions of the turn's own requests, so it is exact for every turn in storage. The live status
+  the model and instructions of the turn's own requests and the sampling settings the transcript says held then, so
+  it is exact for every turn in storage. The live status
   comes from the agent's record of its last 100 definitions and their times.
 
 Every change is an event in [the audit trail](#the-audit-trail): who made it, from which revision to which, and
 when.
 
-From a program: `host.definition`, `host.redefine({ model?, instructions?, label? })`, `host.redefine(null)` and
+From a program: `host.definition`, `host.redefine({ model?, instructions?, sampling?, label? })`,
+`host.redefine(null)` and
 `host.definitionFor(answeredAt, startedAt?)`. With `users`, only the server's token and an owner's reach
 `/v1/definition`. A helper has its profile's instructions and model; one whose profile names no model takes the
 agent's model as it is when the helper starts.
 
 Example: [live-definition](../examples/live-definition/src/main.ts) changes a running agent's instructions and
 model over the API, shows the revision each answer names, restarts, and goes back to the config's definition.
+
+### Sampling settings
+
+How the model is asked to answer is part of an agent's definition. gbot sends the settings with every model
+request, counts them in the definition's revision, and records which settings each turn ran with:
+
+```ts
+export default defineAgent({
+  name: "desk",
+  model: { provider: "openai", modelId: "gpt-5.2" },
+  instructions: "Answer only from the knowledge base.",
+  sampling: { temperature: 0, maxTokens: 800 },
+});
+```
+
+| Setting | What it is |
+| --- | --- |
+| `temperature` | 0 to 2. Left out: the provider's default |
+| `maxTokens` | The most output tokens of one response. Left out: the model's own maximum |
+| `thinkingLevel` | How much the model thinks before it answers: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; `effort` on Claude models. Left out: `off`, or the nearest level of a model that always thinks |
+| `params` | More parameters by the provider's own names, such as `{ "top_p": 0.9, "seed": 7 }`, added to the request body as they are. Only for models with an OpenAI-compatible API |
+
+**A setting the model would not get is refused.** pi-ai leaves a setting out of a request when the model does not
+take it, and the request then runs on the provider's default without saying so. gbot checks the settings against
+the model catalog when the agent starts and at every change, and refuses instead, so that a setting in the
+definition is a setting in force:
+
+- Claude models from Opus 4.7 on take no `temperature`: that is Claude Sonnet 5.5, Sonnet 5, Haiku 5.5, Opus 5.5,
+  Opus 5, Opus 4.8 and Opus 4.7. The Anthropic API answers a request that sets one with an error. For these models
+  `thinkingLevel` and `maxTokens` are the settings there are. Earlier Claude models take a `temperature` only while
+  they do not think.
+- `params` are sent only by the OpenAI-compatible adapters: the models of `openai` and `xai`, most of
+  `openrouter`'s, and those of [your own servers](#model-providers).
+- A `thinkingLevel` the model does not have is refused: pi-ai would move it to the nearest level the model has.
+
+The check covers what pi-ai would leave out. Anything else gbot sends as you set it, and a provider that does not
+take a setting answers the request with an error, which the turn reports as `model_error`. A temperature of 0 does not make a model deterministic: providers do not promise the same output
+for the same request. It narrows the spread; what a regulated answer may say has to be checked in code.
+
+**Changing them while the agent runs.** `PUT /v1/definition` with `sampling` replaces the settings as a whole, and
+`"sampling": null` removes them, as [Changing an agent while it runs](#changing-an-agent-while-it-runs) describes
+for the model and the instructions. The change gives the agent a new revision and is an event in
+[the audit trail](#the-audit-trail), whose `to.sampling` holds the new settings.
+
+```bash
+curl -s -X PUT localhost:8080/v1/definition -H "Authorization: Bearer $GBOT_TOKEN" -H 'content-type: application/json' \
+  -d '{"sampling":{"temperature":0.2,"maxTokens":800},"label":"kb-2026-11-20"}'
+```
+
+**What each turn ran with.** When an agent's settings are set or change, gbot writes a `gbot.sampling` entry into
+each conversation people talk to the agent in, in the same commit: from there on the conversation's requests are
+sent with these settings. A rollout reads them back from the transcript, so it is exact for every stored turn:
+
+| Rollout field | What it holds |
+| --- | --- |
+| `gbot.sampling` | The settings the turn's last request was sent with. Absent when the agent had none |
+| `gbot.definition.revision` | Covers the settings: two turns with the same model and instructions and other settings have different revisions |
+| `responses_create_params.temperature`, `.max_output_tokens` | The same two settings by the Responses API's names, when set |
+| `gbot.requests[].response_model` | The model version the provider says answered the request, when it says, such as a dated snapshot of the model ID you asked for |
+| `gbot.requests[].thinking_level` | How much the model was asked to think, in the provider's own words, when the provider's adapter reports it |
+
+An agent that never had sampling settings gets no such entries, and its storage is written exactly as before.
+
+**Who gets them.** `temperature`, `maxTokens` and `params` go with every request of the agent's harness: its own
+turns, its helpers' turns and the summaries compaction writes. A helper on a model that takes no temperature runs
+without one. `thinkingLevel` is set on the conversations people talk to the agent in; a helper thinks as its profile
+says. Judges and the reviewer call their models outside the agent's harness and keep their own settings.
+
+**For eval and rollout runs.** The settings are part of the `AgentDefinition`, so `gbot eval` and
+[the NeMo Gym endpoint](#nemo-gym-endpoint) run the agent with them. To collect rollouts with other settings without
+touching the live agent, give them per run: a Gym line's `responses_create_params.temperature` and
+`max_output_tokens` are that run's settings, over the agent's own, and a suite can run
+`redefineAgent(agent, { sampling })`. Each rollout says which settings it ran with.
+
+Example: [sampling](../examples/sampling/src/main.ts) defines a desk with `temperature: 0`, changes the settings
+over the API, shows the revision and the rollout of each turn, and what gbot answers to a temperature for Claude
+Sonnet 5.5.
 
 ### The audit trail
 
@@ -796,7 +878,7 @@ curl -s "localhost:8080/v1/audit?after=0&limit=200" -H "Authorization: Bearer $G
 
 | Event | Recorded when | `data` |
 | --- | --- | --- |
-| `definition.changed` | The agent's model, instructions or label changed: with the API or `redefine()`, or because the config file defines it differently at a start | `from` and `to` (`revision`, `label`, and for `to` the `model`), `source` (`api` or `config`), `conversations` it was applied to |
+| `definition.changed` | The agent's model, instructions, sampling settings or label changed: with the API or `redefine()`, or because the config file defines it differently at a start | `from` and `to` (`revision`, `label`, and for `to` the `model` and the `sampling` settings when it has any), `source` (`api` or `config`), `conversations` it was applied to |
 | `conversation.erasure_started` | An erasure began: the user has a new conversation and the old one will be removed, also if the server dies now | `user`, `reason`, `conversation` (the old one's ID) |
 | `conversation.erased` | The rows are gone | `user`, `reason`, `conversations`, `erased` (the report's numbers) and `kept` |
 
@@ -845,7 +927,7 @@ WebSocket at `/v1/agents/researcher/events`.
 | `POST /v1/messages` | Body `{ text, id?, wait? }`. Answers `202 { id, status }` once the message is logged, so it survives a restart and a client may stop retrying, or with `wait: true` (or `?wait=true`) `200 { id, status: "done", text }` once answered. `409 { id, error }` for an ID already used for different text |
 | `GET /v1/messages/:id` | The message's status: `waiting` (batching), `submitted`, `done` with `text` and `definition`, or `unanswered` with `reason` (and `detail` when a [turn limit](#turn-limits) ended it). `?wait=true` waits. `404` for a message the server does not know: it keeps the last 1000, across restarts |
 | `GET /v1/definition` | What the agent runs on now: `{ revision, label?, model, instructions?, since, source }`; see [Changing an agent while it runs](#changing-an-agent-while-it-runs) |
-| `PUT /v1/definition` | Body `{ model?, instructions?, label? }`. `200` with the new definition; `400` for a bad body or a model that cannot be used |
+| `PUT /v1/definition` | Body `{ model?, instructions?, sampling?, label? }`. `200` with the new definition; `400` for a bad body, a model that cannot be used, or sampling settings the model would not get |
 | `DELETE /v1/definition` | Go back to the config's definition. `200` with it |
 | `DELETE /v1/users/:name/conversation` | With `users`: erase that user's conversation. `200` with the report, `404` for an unknown user, `409` for the first owner or a storage that cannot be erased from; see [Erasure and retention](#erasure-and-retention) |
 | `GET /v1/audit` | `{ events, head }`: the audit trail, oldest first; `?after=<seq>` and `?limit=` (1 to 1000, default 200). See [The audit trail](#the-audit-trail) |
@@ -1205,6 +1287,8 @@ Each line has the fields NeMo Gym reads, in OpenAI Responses API shape, plus gbo
 - `gbot.requests` gives each model request's model, finish reason, tokens and `cost_usd` (at the model's catalog price).
 - `gbot.definition` is the definition the turn ran on, `{ revision, label?, mixed? }`; see
   [Changing an agent while it runs](#changing-an-agent-while-it-runs).
+- `gbot.sampling` is the [sampling settings](#sampling-settings) the turn ran with, when the agent had any, and
+  each of `gbot.requests` has the `response_model` the provider reported.
 - `gbot.limit` is `{ reason, limit }` on a turn that a [turn limit](#turn-limits) ended.
 - `gbot.signals` counts tool calls and tool errors, and flags a turn that ended without an answer or with an error.
 - `--no-email-bodies` (or `?email_bodies=drop`) replaces the bodies of emails the agent received, and of emails it
@@ -1304,6 +1388,9 @@ curl -s -H "Authorization: Bearer $GBOT_TOKEN" -H 'content-type: application/jso
   `error`, `turns`, `cost_usd` and the rollout's `gbot` fields.
 - The request's `tools` are ignored: the agent runs with its own, since a gbot agent is its tools.
   `gbot.tools_ignored` counts them.
+- The request's `temperature` and `max_output_tokens` are that run's [sampling settings](#sampling-settings), over
+  the agent's own; the rollout's `gbot.sampling` says what the run was sent with. Settings the model would not get
+  are refused with `400`.
 - `POST /v1/agents/<name>/gym/verify` passes a request on to the resources server and returns its answer.
 - The endpoint is behind the owner's token and off unless `gym` is set. Runs count against the daily budget, and at
   most `gym.concurrency` (default 2) run at once.
@@ -3568,7 +3655,8 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `agentChoices` | `(agent) => AgentChange` | pi-durable agent choices for a conversation |
 | `agentExtensions` | `(agent) => Extension[]` | Every extension to install, in selection order |
 | `agentExtension` | `(agent) => Extension` | The agent's own extension, `gbot.agent.<name>`; the same object every call |
-| `redefineAgent` | `(agent, { model?, instructions? }) => AgentDefinition` | The same agent on another model or instructions (`null` for none), with the same extension; what `host.redefine()` runs |
+| `redefineAgent` | `(agent, { model?, instructions?, sampling? }) => AgentDefinition` | The same agent on another model, instructions or sampling settings (`null` for none), with the same extension; what `host.redefine()` runs |
+| `Sampling` | `{ temperature?, maxTokens?, thinkingLevel?, params? }` | An agent's `sampling`: see [Sampling settings](#sampling-settings) |
 | `requireApproval` | `(tool, { timeoutMs? }?) => tool` | Each call waits for the owner's approval; see [Approvals](#approvals) |
 | `approvalOf` | `(tool) => { settings, tool } \| undefined` | The settings and original tool of a gated tool |
 | `requireReview` | `(tool) => tool` | Each call is checked by the server's auto-review, as `bash` is; see [Auto-review](#auto-review) |
@@ -3589,13 +3677,15 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `host.harness`, `host.root` | pi-durable `Harness` and root `Conversation` | Full pi-durable API |
 | `AskResult` | `{ status: "done", text, answerId?, definition? } \| { status: "unanswered", reason, detail? }` | `answerId` is the answer's entry; `definition` is what the turn ran on |
 | `host.definition`, `host.definitions` | `Definition`; `DefinitionSpan[]` | What the agent runs on now, and the last 100 definitions with their times; see [Changing an agent while it runs](#changing-an-agent-while-it-runs) |
-| `host.redefine` | `(change: DefinitionChange \| null, by?: AuditActor, context?) => Promise<Definition>` | Change the model, instructions or label of the running agent; `null` goes back to the config's. `by` is who, for the audit trail |
+| `host.redefine` | `(change: DefinitionChange \| null, by?: AuditActor, context?) => Promise<Definition>` | Change the model, instructions, sampling settings or label of the running agent; `null` goes back to the config's. `by` is who, for the audit trail |
 | `host.audit` | `Audit` | The audit trail: `record(tx, event)` inside a commit, `append(event)`, `events({ after?, limit? })`, `head()`, `verify()`; see [The audit trail](#the-audit-trail) |
 | `AuditEvent`, `AuditEventDraft`, `AuditActor`, `AuditVerdict` | | `{ seq, at, type, actor, onBehalfOf?, data, prev, hash }`; what to record; who; what a check found |
 | `verifyAuditChain`, `auditHash`, `canonicalJson`, `cleanActor` | `(events, from?) => AuditVerdict`; `(prev, event) => string`; `(value) => string`; `(value) => string \| undefined` | Check a list of events; one event's hash; JSON with sorted keys; a caller's `x-gbot-actor` as it is recorded |
 | `AUDIT_ENTRY`, `AUDIT_GENESIS`, `AuditDoc` | | The entry kind `gbot.audit`, the first event's `prev`, and the document that holds the head |
 | `host.definitionFor` | `(answeredAt, startedAt?) => TurnDefinition \| undefined` | The definition in force at a time, in epoch milliseconds |
-| `definitionRevision` | `(model, instructions?) => string` | The revision of a model and instructions |
+| `definitionRevision` | `(model, instructions?, sampling?) => string` | The revision of a model, instructions and sampling settings |
+| `validateSampling`, `checkSampling` | `(sampling, where?) => void`, `(models, model, sampling, where) => void` | Throw for settings that are not ones, and for settings the model would not get |
+| `SAMPLING_ENTRY`, `SamplingDoc` | `"gbot.sampling"`, document token | The entry that says which settings a conversation's requests are sent with from there on, and the conversation's record of the last one |
 | `validateDefinitionChange`, `definitionAt`, `mergeOverride`, `DefinitionDoc` | | The checks and the stored document behind `redefine()` |
 | `Limits` | `new Limits({ maxSteps?, maxToolCalls? }, { onLog? })` | `extension` for the agent and `attach(host)`; `startGbot` makes it from `limits`. See [Turn limits](#turn-limits) |
 | `LIMIT_ENTRY`, `LimitRecord`, `limitFor`, `limitDetail`, `validateLimits` | | The `gbot.limit` entry, its data, and the limit that ended one input's run |

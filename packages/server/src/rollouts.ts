@@ -4,7 +4,7 @@
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
 import type { Conversation, EntryRecord, Harness } from "@earendil-works/pi-durable";
-import { definitionRevision, type TurnDefinition } from "./definition.ts";
+import { definitionRevision, SAMPLING_ENTRY, type StoredSampling, type TurnDefinition } from "./definition.ts";
 import { FeedbackDoc, type RewardInfo, rewardOf, signalsForTurn, type TurnFeedback } from "./feedback.ts";
 import { HelpersDoc } from "./helpers.ts";
 import { LIMIT_ENTRY, type LimitReason, type LimitRecord } from "./limits.ts";
@@ -36,6 +36,9 @@ export interface Rollout {
 		readonly tools: Item[];
 		readonly model: string;
 		readonly parallel_tool_calls: boolean;
+		/** The agent's sampling settings then, when it had these two: see `gbot.sampling` for all of them. */
+		readonly temperature?: number;
+		readonly max_output_tokens?: number;
 	};
 	readonly response: {
 		readonly id: string;
@@ -83,6 +86,10 @@ export interface Rollout {
 		readonly compacted: boolean;
 		readonly requests: {
 			readonly model: string;
+			/** The model version the provider says answered, when it says. */
+			readonly response_model?: string;
+			/** How much the model was asked to think, in the provider's own words when it has them. */
+			readonly thinking_level?: string;
 			readonly finish_reason: string;
 			readonly at: string;
 			readonly input_tokens: number;
@@ -106,6 +113,11 @@ export interface Rollout {
 		 * instructions in its prompt then. `mixed` when an earlier request of the turn ran on another.
 		 */
 		readonly definition?: TurnDefinition;
+		/**
+		 * The sampling settings the turn's last request was sent with, when the agent had any: read from the
+		 * `gbot.sampling` entries of the transcript, which say from where on each setting held.
+		 */
+		readonly sampling?: StoredSampling;
 		/** The turn limit that ended the turn unanswered, when one did: see `TurnLimits`. */
 		readonly limit?: { readonly reason: LimitReason; readonly limit: number };
 		/** In the rollouts an eval run writes: the suite, case and sample the turn belongs to. */
@@ -234,6 +246,15 @@ export async function exportRollouts(
 	}
 	const redact = options.dropEmailBodies === true ? (text: string) => redactEmail(text, emailTexts) : identity;
 
+	// The sampling settings in force at each entry: what the last `gbot.sampling` entry before it says.
+	let inForce: StoredSampling | undefined;
+	const samplingAt = entries.map((entry) => {
+		if (entry.kind === SAMPLING_ENTRY) {
+			inForce = (entry.data as { sampling?: StoredSampling | null } | undefined)?.sampling ?? undefined;
+		}
+		return inForce;
+	});
+
 	const starts = entries.flatMap((entry, index) => (isInput(entry) ? [index] : []));
 	const rollouts: Rollout[] = [];
 	let skipped = 0;
@@ -259,15 +280,23 @@ export async function exportRollouts(
 			...history.flatMap((message) => toItems(message, redact, "input")),
 		];
 		const after = turnEntries.slice(first).flatMap((entry) => entry.model ?? []);
+		const samplings = turnEntries
+			.slice(first)
+			.flatMap((entry, offset) => (entry.model ?? []).map(() => samplingAt[start + first + offset]));
 		const output = after
 			.filter((message) => message.role !== "system")
 			.flatMap((message) => toItems(message, redact, "output"));
 		const answers = after.filter((message) => message.role === "assistant") as AssistantLike[];
 		const last = answers.at(-1);
-		const definition = turnDefinition(sections.get(INSTRUCTIONS), after, options.definitions);
+		const definition = turnDefinition(sections.get(INSTRUCTIONS), after, samplings, options.definitions);
+		const sampling = samplings[after.lastIndexOf(last as never)];
 		const model = last?.model ?? "";
 		const requests = answers.map((answer) => ({
 			model: answer.model,
+			...(answer.responseModel === undefined ? {} : { response_model: answer.responseModel }),
+			...((answer.providerThinkingLevel ?? answer.thinkingLevel) === undefined
+				? {}
+				: { thinking_level: answer.providerThinkingLevel ?? answer.thinkingLevel }),
 			finish_reason: answer.stopReason,
 			at: new Date(answer.timestamp).toISOString(),
 			input_tokens: answer.usage?.input ?? 0,
@@ -313,6 +342,8 @@ export async function exportRollouts(
 				tools,
 				model,
 				parallel_tool_calls: true,
+				...(sampling?.temperature === undefined ? {} : { temperature: sampling.temperature }),
+				...(sampling?.maxTokens === undefined ? {} : { max_output_tokens: sampling.maxTokens }),
 			},
 			response: {
 				id: `resp_${conversation.id}_${input.id}`,
@@ -351,6 +382,7 @@ export async function exportRollouts(
 				},
 				email_bodies_dropped: options.dropEmailBodies === true,
 				...(definition === undefined ? {} : { definition }),
+				...(sampling === undefined ? {} : { sampling }),
 				...(limit === undefined ? {} : { limit: { reason: limit.reason, limit: limit.limit } }),
 				...(info === undefined ? {} : { reward: info }),
 			},
@@ -369,6 +401,9 @@ type AssistantLike = {
 	content: { type: string; text?: string; thinking?: string; id?: string; name?: string; arguments?: unknown }[];
 	model: string;
 	provider?: string;
+	responseModel?: string;
+	thinkingLevel?: string;
+	providerThinkingLevel?: string;
 	stopReason: string;
 	timestamp: number;
 	usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } };
@@ -395,17 +430,19 @@ function channelsOf(entry: EntryRecord): string[] {
 const INSTRUCTIONS = "instructions";
 
 /**
- * The definition a turn's requests ran on: each request's provider and model, and the instructions section in the
- * prompt when it was made, which a system message in the middle of the turn can change.
+ * The definition a turn's requests ran on: each request's provider and model, the instructions section in the
+ * prompt when it was made, which a system message in the middle of the turn can change, and the sampling settings the
+ * transcript says held then (`samplings`, one for each of `messages`).
  */
 function turnDefinition(
 	instructions: string | undefined,
 	messages: readonly Message[],
+	samplings: readonly (StoredSampling | undefined)[],
 	known: RolloutOptions["definitions"],
 ): TurnDefinition | undefined {
 	let section = instructions;
 	const revisions: string[] = [];
-	for (const message of messages) {
+	for (const [index, message] of messages.entries()) {
 		if (message.role === "system") {
 			const changed = message.sections?.[INSTRUCTIONS];
 			if (changed === null) section = undefined;
@@ -415,7 +452,9 @@ function turnDefinition(
 		if (message.role !== "assistant") continue;
 		const answer = message as unknown as AssistantLike;
 		if (answer.provider === undefined) return undefined;
-		revisions.push(definitionRevision({ provider: answer.provider, modelId: answer.model }, untagged(section)));
+		revisions.push(
+			definitionRevision({ provider: answer.provider, modelId: answer.model }, untagged(section), samplings[index]),
+		);
 	}
 	const revision = revisions.at(-1);
 	if (revision === undefined) return undefined;

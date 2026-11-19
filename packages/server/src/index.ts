@@ -64,14 +64,20 @@ export {
 } from "./config.ts";
 export { databaseOf, erasable, registerDatabase, type StorageDatabase, type StorageEngine } from "./database.ts";
 export {
+	checkSampling,
 	type Definition,
 	type DefinitionChange,
 	DefinitionDoc,
 	type DefinitionSpan,
 	definitionAt,
 	definitionRevision,
+	SAMPLING_ENTRY,
+	SamplingDoc,
+	type StoredSampling,
+	samplingKey,
 	type TurnDefinition,
 	validateDefinitionChange,
+	validateSampling,
 } from "./definition.ts";
 export {
 	Delivery,

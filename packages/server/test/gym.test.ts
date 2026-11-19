@@ -106,6 +106,29 @@ describe("NeMo Gym endpoint", () => {
 		expect(wrong.reward).toBe(0);
 	});
 
+	it("runs a line with the sampling settings it asks for, and says so in the rollout", async () => {
+		const g = await start(true);
+		const asked = line("hi", "hi");
+		const result = (await (
+			await post("/v1/gym/run", {
+				...asked,
+				responses_create_params: { ...asked.responses_create_params, temperature: 1, max_output_tokens: 300 },
+			})
+		).json()) as GymRunResult;
+		expect(result.gbot.status).toBe("pass");
+		expect(result.gbot.rollout?.sampling).toEqual({ temperature: 1, maxTokens: 300 });
+		// A line that asks for none runs with the agent's own, and the live agent keeps its own either way.
+		const plain = (await (await post("/v1/gym/run", asked)).json()) as GymRunResult;
+		expect(plain.gbot.rollout).not.toHaveProperty("sampling");
+		expect(g.host.definition).not.toHaveProperty("sampling");
+		const refused = await post("/v1/gym/run", {
+			...asked,
+			responses_create_params: { ...asked.responses_create_params, temperature: 5 },
+		});
+		expect(refused.status).toBe(400);
+		expect(await refused.text()).toContain("temperature must be a number from 0 to 2");
+	});
+
 	it("passes /verify through, and refuses bad lines", async () => {
 		await start({ verifyUrl: verifier.url });
 		const passed = await post("/v1/gym/verify", { expected_answer: "x", response: { output: [] } });

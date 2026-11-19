@@ -355,6 +355,7 @@ export class UserConversations {
 		const denied = offered.filter((tool) => !this.users.may(user, tool.name));
 		if (denied.length > 0) await conversation.configure({ tools: { remove: denied } }, context);
 		host.addMain(conversation);
+		await host.trackSampling(conversation, context);
 		this.byConversation.set(conversation.id, user);
 		this.conversations.set(user.name, conversation);
 	}

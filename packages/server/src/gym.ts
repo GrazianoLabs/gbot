@@ -3,7 +3,8 @@
 // gbot agent like any Gym agent; `POST .../gym/verify` passes a request on to a Gym resources server. Off unless the
 // config sets `gym`. See "NeMo Gym endpoint" in docs/PROGRAMMERS_MANUAL.md.
 import type { Models } from "@earendil-works/pi-ai/models";
-import type { AgentDefinition } from "@gbot/sdk";
+import { type AgentDefinition, redefineAgent, type Sampling } from "@gbot/sdk";
+import { checkSampling, validateSampling } from "./definition.ts";
 import { casesFromGym, runSuite, type Suite } from "./eval.ts";
 import type { EvalMachine } from "./eval-machines.ts";
 import type { World } from "./eval-world.ts";
@@ -56,6 +57,16 @@ export interface GymRunResult {
 	readonly [field: string]: unknown;
 }
 
+/** The sampling settings a Gym line asks for, by the Responses API's names: `temperature` and `max_output_tokens`. */
+function gymSampling(params: Record<string, unknown>): Sampling | undefined {
+	const { temperature, max_output_tokens: maxTokens } = params;
+	if (temperature === undefined && maxTokens === undefined) return undefined;
+	return {
+		...(temperature === undefined || temperature === null ? {} : { temperature: temperature as number }),
+		...(maxTokens === undefined || maxTokens === null ? {} : { maxTokens: maxTokens as number }),
+	};
+}
+
 /** One agent's Gym endpoint. Each run is a fresh agent on its own storage; the live agent is never touched. */
 export class GymEndpoint {
 	private readonly options: GymEndpointOptions;
@@ -91,7 +102,18 @@ export class GymEndpoint {
 		if (this.options.verifyUrl !== undefined) {
 			graders.push(gymVerify(this.options.verifyUrl, { fields, fetch: this.options.fetch, name: "verify" }));
 		}
-		const agent = typeof this.options.agent === "function" ? this.options.agent() : this.options.agent;
+		const live = typeof this.options.agent === "function" ? this.options.agent() : this.options.agent;
+		// The line's own sampling settings are this run's, over the agent's: a rollout run can sample another way.
+		const asked = gymSampling(params as Record<string, unknown>);
+		const agent = asked === undefined ? live : redefineAgent(live, { sampling: { ...live.sampling, ...asked } });
+		if (asked !== undefined) {
+			try {
+				validateSampling(agent.sampling, "responses_create_params");
+				checkSampling(this.options.models, agent.model, agent.sampling, "gym");
+			} catch (error) {
+				throw new GymError((error as Error).message);
+			}
+		}
 		const suite: Suite = {
 			name: "gym",
 			agent,

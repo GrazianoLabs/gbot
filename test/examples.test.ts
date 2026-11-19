@@ -134,6 +134,29 @@ describe("examples", () => {
 		expect(out).toContain("the audit trail: 3 events, each chained to the one before: true");
 	});
 
+	it("sampling sends an agent's sampling settings and records them for every turn", async () => {
+		const out = await example("sampling");
+		const start = /at start: revision ([0-9a-f]{12}), sampling \{"temperature":0,"maxTokens":400\}/.exec(out)?.[1];
+		const plain = /without settings: revision ([0-9a-f]{12})/.exec(out)?.[1];
+		const changed = /after PUT: revision ([0-9a-f]{12}), sampling \{"temperature":0.7\}/.exec(out)?.[1];
+		expect(start).toBeDefined();
+		expect(new Set([start, plain, changed]).size).toBe(3);
+		expect(out).toContain(`-> I was asked with temperature 0 and maxTokens 400.\n     ran on ${start}`);
+		expect(out).toContain(`-> I was asked with temperature 0.7 and maxTokens undefined.\n     ran on ${changed}`);
+		expect(out).toContain("a temperature of 3: sampling.temperature must be a number from 0 to 2");
+		expect(out).toContain(
+			"temperature 0 on claude-sonnet-5-5: desk: anthropic/claude-sonnet-5-5 takes no `temperature`",
+		);
+		expect(out).toContain(
+			"temperature 0 on claude-haiku-5-5: desk: anthropic/claude-haiku-5-5 takes no `temperature`",
+		);
+		expect(out).toContain("thinkingLevel low on claude-sonnet-5-5: accepted");
+		expect(out).toContain(`rollout 1: revision ${start}, sampling {"temperature":0,"maxTokens":400}`);
+		expect(out).toContain(`rollout 2: revision ${changed}, sampling {"temperature":0.7}`);
+		expect(out).toContain('audit 1: definition.changed by config, sampling {"temperature":0,"maxTokens":400}');
+		expect(out).toContain('audit 2: definition.changed by server for staff:maria, sampling {"temperature":0.7}');
+	});
+
 	it("erase-user removes one customer's conversation from the database file and audits it", async () => {
 		const out = await example("erase-user");
 		expect(out).toContain("card numbers in the database file: ann's and bob's");
