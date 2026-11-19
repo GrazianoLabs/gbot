@@ -137,8 +137,7 @@ function credit({ called, result, session }: Step): Reply {
 			invoice_id: invoice?.id ?? "",
 			amount_eur: 5,
 			reason: "Paid package not delivered; the subscriber missed a match.",
-			approval_reason:
-				"Sports+ was paid on 12 November but not provisioned; the policy gives 5 EUR for a missed event.",
+			approval_reason: "Sports+ was paid but not provisioned; the policy gives 5 EUR for a missed event.",
 		});
 	}
 	const outcome = result(crm("issue_credit"));

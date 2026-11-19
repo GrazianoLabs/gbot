@@ -641,7 +641,13 @@ describe("examples", () => {
 			for (const [name, value] of Object.entries(fields)) form.append(name, value);
 			const response = await fetch(`http://${listen}/v1/email/inbound/${secret}`, { method: "POST", body: form });
 			expect(response.status).toBe(200);
-			await until(() => mail.text.includes("202: an email to send"));
+			// The fake prints the email over several writes: wait for its last line, not only the status.
+			await until(
+				() =>
+					mail.text.includes("202: an email to send") &&
+					mail.text.includes("| Where should we have lunch on Friday?") &&
+					log.text.includes("email: sending failed (attempt 1)"),
+			);
 			expect(mail.text).toContain("503: down (0 more), the server will retry");
 			expect(mail.text).toContain("subject:     Re: Lunch");
 			expect(mail.text).toContain("In-Reply-To: <lunch-1@example.com>");
