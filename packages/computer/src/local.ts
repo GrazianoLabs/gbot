@@ -22,6 +22,7 @@ export function localComputer(options: LocalComputerOptions): LocalComputer {
 		return new NodeExecutionEnv({ cwd });
 	};
 	return Object.assign(inside(root), {
+		root,
 		forAccount: (account: string) => {
 			if (!/^[a-z][a-z0-9_-]{0,31}$/.test(account)) throw new Error(`${account} is not an account name`);
 			return inside(join(root, "accounts", account));
@@ -32,6 +33,8 @@ export function localComputer(options: LocalComputerOptions): LocalComputer {
 /** A local computer. */
 export interface LocalComputer {
 	(target: EnvTarget): Promise<NodeExecutionEnv>;
+	/** The directory that holds the working directories, as an absolute path. */
+	readonly root: string;
 	/**
 	 * The same computer for one account: its working directories under `<root>/accounts/<account>`. Directories only,
 	 * not an account: tools still run as this process's user, so nothing stops one from reading another's files.

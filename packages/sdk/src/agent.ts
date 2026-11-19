@@ -51,6 +51,29 @@ export function agentExtension(agent: AgentDefinition): Extension {
 	return extension;
 }
 
+/** What a running agent can change without new code: its model and its instructions. */
+export interface AgentRedefinition {
+	readonly model?: ModelRef;
+	/** `null` removes the instructions. */
+	readonly instructions?: string | null;
+}
+
+/**
+ * The same agent with another model or other instructions. It shares the original's extension, so a registry that has
+ * the original installed runs the new definition without installing anything.
+ */
+export function redefineAgent(agent: AgentDefinition, change: AgentRedefinition): AgentDefinition {
+	const { instructions: _instructions, ...rest } = agent;
+	const instructions = change.instructions === undefined ? agent.instructions : (change.instructions ?? undefined);
+	const next = Object.freeze({
+		...rest,
+		...(change.model === undefined ? {} : { model: change.model }),
+		...(instructions === undefined ? {} : { instructions }),
+	});
+	extensions.set(next, agentExtension(agent));
+	return next;
+}
+
 /** Every extension the agent needs installed, in selection order. */
 export function agentExtensions(agent: AgentDefinition): readonly Extension[] {
 	return [...(agent.extensions ?? []), agentExtension(agent)];

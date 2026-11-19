@@ -21,12 +21,15 @@ import {
 	type GbotConfig,
 	type ResolvedConfig,
 } from "./config.ts";
+import { registerDatabase } from "./database.ts";
 import { Delivery } from "./delivery.ts";
 import { address, EmailChannel, emailWebhook } from "./email.ts";
+import { Erasure } from "./erasure.ts";
 import { Feedback } from "./feedback.ts";
 import { GymEndpoint } from "./gym.ts";
 import { Helpers } from "./helpers.ts";
 import { resolveJobModels } from "./jobs.ts";
+import { Limits } from "./limits.ts";
 import type { Mcp } from "./mcp.ts";
 import { oauthWebhook } from "./mcp-oauth.ts";
 import type { Memory } from "./memory.ts";
@@ -40,7 +43,7 @@ import { SendEmail } from "./send-email.ts";
 import { TelegramChannel } from "./telegram.ts";
 import { GbotTelemetry } from "./telemetry.ts";
 import { Usage } from "./usage.ts";
-import { userComputers } from "./user-computers.ts";
+import { accountOf, userComputers } from "./user-computers.ts";
 import { UserConversations, UserRouters, Users } from "./users.ts";
 import { type HostPort, startViewServer, type ViewServer } from "./view.ts";
 
@@ -94,6 +97,10 @@ export interface GbotAgent {
 	readonly secrets?: Secrets;
 	/** The agent's helpers, unless `helpers: false`. */
 	readonly helpers?: Helpers;
+	/** The agent's turn limits, when `limits` is set. */
+	readonly limits?: Limits;
+	/** Erasure of users' conversations, on request and by `retention`, when the config has `users`. */
+	readonly erasure?: Erasure;
 	/** The agent's MCP servers, when `mcp` is set. */
 	readonly mcp?: Mcp;
 	readonly email?: EmailChannel;
@@ -135,6 +142,8 @@ export interface Gbot {
 	readonly usage: Usage;
 	/** The first agent's feedback, unless `feedback: false`. */
 	readonly feedback?: Feedback;
+	/** The first agent's erasure, when its config has `users`. */
+	readonly erasure?: Erasure;
 	/** Spans and metrics of every agent: `prometheus()` is what `/metrics` serves. */
 	readonly telemetry: GbotTelemetry;
 	/** One agent by name. */
@@ -184,6 +193,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 	const closeAgents = async () => {
 		for (const agent of opened) {
 			agent.approvals.close();
+			await agent.erasure?.close();
 			await agent.feedback?.close();
 			await agent.router.close();
 			await agent.usage.close();
@@ -266,6 +276,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 		view,
 		usage: first.usage,
 		feedback: first.feedback,
+		erasure: first.erasure,
 		telemetry,
 		agent: (name) => agents.find((agent) => agent.name === name),
 		close: async () => {
@@ -352,6 +363,7 @@ async function openAgent(
 					exclude: [outbox.extension, routines.extension],
 					onLog,
 				});
+	const limits = entry.limits === undefined ? undefined : new Limits(entry.limits, { onLog });
 	const memory = configuredMemory(config, entry, approvals, options.now);
 	const compaction = configuredCompaction(config, entry, onLog, jobs.compaction);
 	if (users !== undefined) memory?.useUsers(users);
@@ -384,12 +396,16 @@ async function openAgent(
 		typeof options.storage === "function"
 			? await options.storage(agent.name)
 			: (options.storage ?? (await openAgentStorage(config, agent.name)));
+	// Read at every use: the thresholds follow the model the agent runs on now, which `redefine()` can change.
+	let running: AgentHost | undefined;
 	const host = await AgentHost.open({
 		agent,
 		storage,
 		models,
 		env: perUserEnv,
-		settings: { compaction: compaction?.settings(agent.model, models) ?? { enabled: false } },
+		settings: () => ({
+			compaction: compaction?.settings((running?.agent ?? agent).model, models) ?? { enabled: false },
+		}),
 		onReport: options.onReport,
 		now: options.now,
 		setTimer: options.setTimer,
@@ -409,8 +425,11 @@ async function openAgent(
 			...(sendEmail === undefined ? [] : [sendEmail.extension]),
 			...(memory === undefined ? [] : [memory.extension]),
 			...(compaction === undefined ? [] : [compaction.extension]),
+			...(limits === undefined ? [] : [limits.extension]),
 		],
 	});
+	running = host;
+	limits?.attach(host);
 	try {
 		await users?.attach(host);
 	} catch (error) {
@@ -464,11 +483,36 @@ async function openAgent(
 				});
 	feedback?.attach(host);
 	feedback?.watch({ router, approvals });
+	let erasure: Erasure | undefined;
 	let gym: GymEndpoint | undefined;
 	let email: EmailChannel | undefined;
 	let telegram: TelegramChannel | undefined;
 	try {
 		// Before any channel takes a message: what the last process took in is known again, and what it held is sent.
+		if (users !== undefined && router instanceof UserRouters) {
+			const local = (entry.computer ?? "local") === "local";
+			const perUser = entry.computerPerUser ?? "account";
+			erasure = new Erasure({
+				host,
+				storage,
+				users,
+				router,
+				...(compaction === undefined ? {} : { outputs: join(config.storage, "outputs", agent.name) }),
+				...(local ? { computerRoots: (user: string) => localRoots(config, agent.name, user, perUser) } : {}),
+				kept: [
+					...(memory === undefined ? [] : ["what the agent wrote to its memory from the conversation"]),
+					...(local ? [] : ["the user's files on the agent's computer"]),
+					...(mcp === undefined ? [] : ["the user's sign-ins to MCP servers"]),
+					"telemetry and rollouts already exported, logs, and backups of the storage",
+					"what the email and Telegram services hold of the messages",
+				],
+				...(entry.retention === undefined ? {} : { retention: entry.retention }),
+				now: options.now,
+				onLog,
+			});
+			// An erasure the last process was cut off in is finished before anything else reads the storage.
+			await erasure.recover();
+		}
 		await router.restore();
 		if (entry.email !== undefined) {
 			email = new EmailChannel({
@@ -505,9 +549,14 @@ async function openAgent(
 		if (entry.telegram !== undefined && ownerChats[0] !== undefined) {
 			usage.notifyOn("telegram", { chatId: ownerChats[0], replyTo: null });
 		}
-		if (gymSettings !== undefined) gym = new GymEndpoint({ ...gymSettings, agent, models, budget: usage, onLog });
+		// Each run is a fresh copy of the agent as it runs now.
+		if (gymSettings !== undefined) {
+			gym = new GymEndpoint({ ...gymSettings, agent: () => host.agent, models, budget: usage, onLog });
+		}
 		feedback?.start();
+		erasure?.start();
 	} catch (error) {
+		await erasure?.close();
 		await feedback?.close();
 		await router.close();
 		await usage.close();
@@ -530,15 +579,25 @@ async function openAgent(
 		reviewer,
 		secrets,
 		helpers,
+		limits,
 		mcp,
 		email,
 		telegram,
 		usage,
 		feedback,
+		erasure,
 		gym,
 		env,
 		userEnvs,
 	};
+}
+
+/** Where a user's working directories are on a local computer, as `configuredComputer()` and `userComputers()` place them. */
+function localRoots(config: ResolvedConfig, agent: string, user: string, perUser: string): string[] {
+	const root = (name: string) =>
+		config.agents === undefined ? join(config.storage, "computer") : join(config.storage, "computer", name);
+	if (perUser === "account") return [join(root(agent), "accounts", accountOf(user))];
+	return [root(perUser === "vm" ? `${agent}-${user}` : agent)];
 }
 
 /**
@@ -668,8 +727,19 @@ export async function openSqlite(path: string): Promise<Storage> {
 	await mkdir(dirname(path), { recursive: true });
 	const release = lockStorage(path);
 	try {
-		const { openNodeSqliteStorage } = await import("@earendil-works/pi-durable/storage/sqlite/node");
-		const storage = await openNodeSqliteStorage(path);
+		const { openNodeSqliteDatabase } = await import("@earendil-works/pi-durable/storage/sqlite/node");
+		const { SqliteStorage } = await import("@earendil-works/pi-durable/storage/sqlite");
+		const database = await openNodeSqliteDatabase(path);
+		let storage: Awaited<ReturnType<typeof SqliteStorage.open>>;
+		try {
+			// A deleted row is overwritten with zeros in the file, so that what erasure removes cannot be read back.
+			await database.exec("PRAGMA secure_delete = ON");
+			storage = await SqliteStorage.open(database);
+		} catch (error) {
+			await database.close().catch(() => undefined);
+			throw error;
+		}
+		registerDatabase(storage, database, "sqlite");
 		const close = storage.close.bind(storage);
 		storage.close = async (context) => {
 			try {

@@ -4,6 +4,7 @@ import {
 	AssistantEntry,
 	type Conversation,
 	type ConversationId,
+	configure,
 	createRegistry,
 	type EntryId,
 	type Extension,
@@ -16,7 +17,22 @@ import {
 	type TaskId,
 } from "@earendil-works/pi-durable";
 import { withClientToolsets } from "@gbot/computer";
-import { type AgentDefinition, agentChoices, agentExtensions, defineAgent } from "@gbot/sdk";
+import { type AgentDefinition, agentChoices, agentExtensions, defineAgent, redefineAgent } from "@gbot/sdk";
+import {
+	type Definition,
+	type DefinitionChange,
+	DefinitionDoc,
+	type DefinitionSpan,
+	type DefinitionStore,
+	definitionAt,
+	definitionRevision,
+	HISTORY_KEPT,
+	mergeOverride,
+	type TurnDefinition,
+	validateDefinitionChange,
+} from "./definition.ts";
+import { limitDetail, limitFor } from "./limits.ts";
+import { checkModels } from "./providers.ts";
 
 export interface AgentHostOptions {
 	readonly agent: AgentDefinition;
@@ -50,6 +66,8 @@ export type AskResult =
 			readonly text: string;
 			/** The answer's entry. Inputs answered by one run, such as a steer and the input it joined, share it. */
 			readonly answerId?: EntryId;
+			/** The definition the turn ran on: see `AgentHost.definition`. */
+			readonly definition?: TurnDefinition;
 	  }
 	| {
 			readonly status: "unanswered";
@@ -69,22 +87,137 @@ export interface PendingInput {
  * off by a crash continues here.
  */
 export class AgentHost {
-	readonly agent: AgentDefinition;
 	readonly harness: Harness;
 	readonly root: Conversation;
 	/** The conversations people talk to the agent in: the root, and each user's own. */
 	private readonly mains = new Map<ConversationId, Conversation>();
+	/** The agent as the config defines it, and as it runs now: `redefine()` changes the second. */
+	private readonly configured: AgentDefinition;
+	private current: AgentDefinition;
+	private override: DefinitionStore["override"];
+	private readonly history: DefinitionSpan[];
+	private readonly models: AgentHostOptions["models"];
+	/** One `redefine()` at a time. */
+	private redefining: Promise<unknown> = Promise.resolve();
+	/** When this process opened the agent. */
+	private readonly opened = Date.now();
 
-	private constructor(agent: AgentDefinition, harness: Harness, root: Conversation) {
-		this.agent = agent;
+	private constructor(
+		harness: Harness,
+		root: Conversation,
+		definition: {
+			readonly configured: AgentDefinition;
+			readonly current: AgentDefinition;
+			readonly override: DefinitionStore["override"];
+			readonly history: DefinitionSpan[];
+			readonly models: AgentHostOptions["models"];
+		},
+	) {
 		this.harness = harness;
 		this.root = root;
+		this.configured = definition.configured;
+		this.current = definition.current;
+		this.override = definition.override;
+		this.history = definition.history;
+		this.models = definition.models;
 		this.mains.set(root.id, root);
+	}
+
+	/** The agent as it runs now: the config's definition, with the model and instructions `redefine()` last gave it. */
+	get agent(): AgentDefinition {
+		return this.current;
+	}
+
+	/** What the agent runs on now: its model and instructions, their revision, and since when. */
+	get definition(): Definition {
+		const span = this.history.at(-1) as DefinitionSpan;
+		return {
+			revision: span.revision,
+			...(span.label === undefined ? {} : { label: span.label }),
+			model: this.current.model,
+			...(this.current.instructions === undefined ? {} : { instructions: this.current.instructions }),
+			since: new Date(span.at === 0 ? this.opened : span.at).toISOString(),
+			source: this.override === undefined ? "config" : "api",
+		};
+	}
+
+	/** The definitions the agent has run on, oldest first, each with the time it took effect. */
+	get definitions(): readonly DefinitionSpan[] {
+		return this.history.map((span) => ({ ...span }));
+	}
+
+	/**
+	 * Change the model, the instructions or the label of the running agent, in every conversation people talk to it in,
+	 * in one commit. A request already prepared keeps what it was prepared with; the next one uses the new definition.
+	 * The change is stored: it holds across restarts until the config's own definition of the agent changes, which
+	 * takes over again. `null` goes back to the config's definition now. Throws when the model does not exist or its
+	 * provider has no key, and changes nothing then.
+	 */
+	redefine(change: DefinitionChange | null, context: Context = BACKGROUND_CONTEXT): Promise<Definition> {
+		const next = this.redefining.then(
+			() => this.applyDefinition(change, context),
+			() => this.applyDefinition(change, context),
+		);
+		this.redefining = next.catch(() => undefined);
+		return next;
+	}
+
+	private async applyDefinition(change: DefinitionChange | null, context: Context): Promise<Definition> {
+		if (change !== null) validateDefinitionChange(change);
+		const override = change === null ? undefined : mergeOverride(this.override, change);
+		const agent =
+			override === undefined
+				? this.configured
+				: redefineAgent(this.configured, { model: override.model, instructions: override.instructions });
+		await checkModels(this.models, [{ where: `agent ${agent.name}`, ref: agent.model }]);
+		const revision = definitionRevision(agent.model, agent.instructions);
+		const last = this.history.at(-1);
+		const changed = last?.revision !== revision || last.label !== override?.label;
+		const span: DefinitionSpan = {
+			revision,
+			...(override?.label === undefined ? {} : { label: override.label }),
+			at: Date.now(),
+		};
+		const base = definitionRevision(this.configured.model, this.configured.instructions);
+		await this.root.commit(async (tx) => {
+			for (const id of this.mains.keys()) {
+				await configure(tx, id, { model: agent.model, instructions: agent.instructions ?? null });
+			}
+			const doc = await tx.doc(DefinitionDoc);
+			if (override === undefined) {
+				delete doc.override;
+				delete doc.base;
+			} else {
+				doc.override = override;
+				doc.base = base;
+			}
+			if (changed) doc.history = [...this.history, span].slice(-HISTORY_KEPT);
+		}, context);
+		this.current = agent;
+		this.override = override;
+		if (changed) {
+			this.history.push(span);
+			this.history.splice(0, Math.max(0, this.history.length - HISTORY_KEPT));
+		}
+		return this.definition;
+	}
+
+	/**
+	 * The definition a turn ran on, from when it was answered and, to see a change in the middle of it, when its input
+	 * arrived (both epoch milliseconds). `undefined` for a turn older than the agent's record of its definitions.
+	 */
+	definitionFor(answeredAt: number, startedAt?: number): TurnDefinition | undefined {
+		return definitionAt(this.history, answeredAt, startedAt);
 	}
 
 	/** Count a conversation as one of the agent's own, such as a user's: not a helper's. */
 	addMain(conversation: Conversation): void {
 		this.mains.set(conversation.id, conversation);
+	}
+
+	/** Stop counting a conversation as one of the agent's own, such as one that was erased. */
+	removeMain(id: ConversationId): void {
+		if (id !== this.root.id) this.mains.delete(id);
 	}
 
 	/** Whether people talk to the agent in this conversation: the root or a user's, not a helper's. */
@@ -103,7 +236,7 @@ export class AgentHost {
 	}
 
 	static async open(options: AgentHostOptions, context: Context = BACKGROUND_CONTEXT): Promise<AgentHost> {
-		const agent =
+		const configured =
 			options.extensions === undefined || options.extensions.length === 0
 				? options.agent
 				: defineAgent({
@@ -111,7 +244,7 @@ export class AgentHost {
 						extensions: [...(options.agent.extensions ?? []), ...options.extensions],
 					});
 		const registry = createRegistry();
-		for (const extension of agentExtensions(agent)) registry.install(extension);
+		for (const extension of agentExtensions(configured)) registry.install(extension);
 		const harness = await Harness.open(
 			options.storage,
 			{
@@ -126,11 +259,55 @@ export class AgentHost {
 			},
 			context,
 		);
-		const root = await harness.root(context, { agent: agentChoices(agent) });
+		const root = await harness.root(context, { agent: agentChoices(configured) });
+		// A definition changed while running holds until the config's own definition changes.
+		const stored = await harness.snapshot(DefinitionDoc, context);
+		const base = definitionRevision(configured.model, configured.instructions);
+		const override = stored?.override !== undefined && stored.base === base ? stored.override : undefined;
+		const agent =
+			override === undefined
+				? configured
+				: redefineAgent(configured, { model: override.model, instructions: override.instructions });
+		const revision = definitionRevision(agent.model, agent.instructions);
+		const history = [...(stored?.history ?? [])];
+		if (history.length === 0) {
+			// No record yet: the storage has run on what its root conversation holds, since it was made. Nothing is
+			// written for that; the record starts with the first change.
+			const was = await root.agent(context);
+			history.push({
+				revision: was.model === undefined ? revision : definitionRevision(was.model, was.instructions),
+				at: 0,
+			});
+		}
 		// Keep the stored choices in step with the definition this process loaded.
 		await root.configure(agentChoices(agent), context);
+		const last = history.at(-1);
+		const changed = last?.revision !== revision || last.label !== override?.label;
+		if (changed) {
+			history.push({
+				revision,
+				...(override?.label === undefined ? {} : { label: override.label }),
+				at: Date.now(),
+			});
+		}
+		if (changed || (stored?.override !== undefined && override === undefined)) {
+			await root.commit(async (tx) => {
+				const doc = await tx.doc(DefinitionDoc);
+				doc.history = history.slice(-HISTORY_KEPT);
+				if (override === undefined) {
+					delete doc.override;
+					delete doc.base;
+				}
+			}, context);
+		}
 		harness.resume();
-		return new AgentHost(agent, harness, root);
+		return new AgentHost(harness, root, {
+			configured,
+			current: agent,
+			override,
+			history: history.slice(-HISTORY_KEPT),
+			models: options.models,
+		});
 	}
 
 	/**
@@ -204,11 +381,42 @@ export class AgentHost {
 		if (settled.status !== "done" || settled.type !== "input") {
 			const reason = "reason" in settled && settled.reason ? settled.reason : "unknown";
 			const detail = describe("detail" in settled ? settled.detail : undefined);
+			// A turn limit ends a run by aborting it, and says so in the transcript.
+			if (reason === "aborted" && settled.type === "input" && settled.entry !== undefined) {
+				const limit = await limitFor(conversation, settled.entry, settled.id, context);
+				if (limit !== undefined) return { status: "unanswered", reason: limit.reason, detail: limitDetail(limit) };
+			}
 			return { status: "unanswered", reason, ...(detail === undefined ? {} : { detail }) };
 		}
 		const answer = await conversation.commit((tx) => tx.entry(AssistantEntry, settled.answer), context);
-		return { status: "done", text: assistantText(answer?.model), answerId: settled.answer };
+		const answeredAt = timestampOf(answer?.model);
+		let startedAt: number | undefined;
+		// Only an agent whose definition has changed can have changed it in the middle of this turn.
+		if (answeredAt !== undefined && this.history.length > 1) {
+			const input = await conversation.entries(
+				{ minEntryId: settled.entry, maxEntryId: settled.entry },
+				1,
+				undefined,
+				context,
+			);
+			startedAt = timestampOf(input.items[0]?.model);
+		}
+		const definition = answeredAt === undefined ? undefined : this.definitionFor(answeredAt, startedAt);
+		return {
+			status: "done",
+			text: assistantText(answer?.model),
+			answerId: settled.answer,
+			...(definition === undefined ? {} : { definition }),
+		};
 	}
+}
+
+/** When an entry's first model message was made, in epoch milliseconds. */
+function timestampOf(messages: unknown): number | undefined {
+	const timestamp = Array.isArray(messages)
+		? (messages[0] as { timestamp?: unknown } | undefined)?.timestamp
+		: undefined;
+	return typeof timestamp === "number" ? timestamp : undefined;
 }
 
 function assistantText(messages: unknown): string {

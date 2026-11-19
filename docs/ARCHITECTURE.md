@@ -76,6 +76,9 @@ From the lecture transcript, details the server must get right:
 | Users | Users with roles and per-role or per-user tool policies; a durable conversation per user (the first owner keeps the root, where routines run); channels and API tokens routed by user; a private profile, budget and approvers per user; Telegram group mentions as background work | A `gbot.users` session document, a `beforeTool` hook that refuses tools a user may not call | Built (M8) |
 | Models | Providers registered from the environment, OpenAI-compatible servers from the config, a start-up check of every model and key, a model per job falling back to the agent's, computer use as plain tools for non-Claude vision models | pi-ai model catalog and providers | Built (M8) |
 | MCP client | Remote, host and in-VM servers as `mcp__<server>__<tool>` tools; writes need approval; output marked untrusted; tool lists cached; in-VM servers installed once, given only named secrets, restarted after a restore; OAuth sign-in per user, tokens encrypted under `GBOT_SECRET_KEY` | MCP TypeScript SDK, SSH to the agent's computer | Remote and host built (M5); in the VM and OAuth built (M8) |
+| Turn limits | A cap on the model requests and tool calls of one turn; a turn that reaches it ends `unanswered` with `step_limit` or `tool_call_limit` before the next tools run | `GenerationTask` hooks that count from the transcript and abort the generation, a `gbot.limit` entry | Built |
+| Live definition | Change a running agent's model and instructions without a restart; a revision (a hash of both) and an optional label reported with every turn and in rollouts | pi-durable `configure()` on every main conversation in one commit, a `gbot.definition` session document | Built |
+| Erasure | Erase one user's conversation on request or after `retention.idleDays` idle days: its rows, gbot's records of it, offloaded output and local working directories; finished after a crash | SQL deletes beneath pi-durable in the database gbot opened, `secure_delete` and a truncated WAL on SQLite, `VACUUM` on Postgres | Built |
 | API | Send input, stream a conversation, read the transcript, manage routines; later approve drafts and inspect the task graph | `node:http` and `ws` on Node 22 | Built (M4); approvals built (M5); task graph later |
 
 ## Trajectory export (NeMo Gym rollouts)
@@ -91,7 +94,7 @@ next one). Nothing extra is stored while the agent runs; pi-durable keeps every 
 | `response` | `output` items after the input: `reasoning` (thinking), `function_call`, `function_call_output`, assistant `message`s; `status`; summed `usage` |
 | `reward` | From the owner's feedback (thumbs, then implicit signals), else the nightly judge, else `null`; the sample's reward in the rollouts an eval run writes. `gbot.reward` names the source (M7 (g)) |
 | `agent_ref` | `{ "type": "responses_api_agents", "name": "<agent>" }` |
-| `gbot` | Agent, conversation, turn index, input entry, trigger (`message` with its channels, or `routine`), times, whether the context was compacted, each request's model, finish reason and tokens, and signals: tool calls, tool errors, unanswered, error |
+| `gbot` | Agent, conversation, turn index, input entry, trigger (`message` with its channels, or `routine`), times, whether the context was compacted, the definition it ran on (`definition`: revision, label, mixed), each request's model, finish reason and tokens, and signals: tool calls, tool errors, unanswered, error |
 
 The context of each turn comes from pi-durable's `context({ at })`, so a turn after a compaction shows the summary the
 model was given. `--no-email-bodies` replaces the bodies of received emails and of `send_email` emails. Token IDs and

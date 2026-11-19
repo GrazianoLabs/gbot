@@ -31,7 +31,7 @@ export interface GymSettings {
 }
 
 export interface GymEndpointOptions extends GymSettings {
-	readonly agent: AgentDefinition;
+	readonly agent: AgentDefinition | (() => AgentDefinition);
 	readonly models: Models;
 	/** Charges each run's model requests to the agent's daily budget. */
 	readonly budget?: { charge(usd: number, model: string): void };
@@ -91,9 +91,10 @@ export class GymEndpoint {
 		if (this.options.verifyUrl !== undefined) {
 			graders.push(gymVerify(this.options.verifyUrl, { fields, fetch: this.options.fetch, name: "verify" }));
 		}
+		const agent = typeof this.options.agent === "function" ? this.options.agent() : this.options.agent;
 		const suite: Suite = {
 			name: "gym",
-			agent: this.options.agent,
+			agent,
 			world: this.options.world ?? {},
 			...(this.options.machine === undefined ? {} : { machine: this.options.machine }),
 			cases: [{ ...(item as NonNullable<typeof item>), id: "run", graders, timeoutMs: this.options.timeoutMs }],
@@ -103,7 +104,7 @@ export class GymEndpoint {
 			const { results, summary } = await runSuite(suite, { models: this.options.models, k: 1, concurrency: 1 });
 			const result = results[0];
 			const costUsd = summary.costUsd ?? 0;
-			if (costUsd > 0) this.options.budget?.charge(costUsd, this.options.agent.model.modelId);
+			if (costUsd > 0) this.options.budget?.charge(costUsd, agent.model.modelId);
 			const last = rollouts.at(-1);
 			const verify = result?.grades.find((grade) => grade.grader === "verify");
 			const reward = this.options.verifyUrl === undefined || verify === undefined ? null : verify.score;

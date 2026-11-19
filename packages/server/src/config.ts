@@ -7,10 +7,12 @@ import { localComputer } from "@gbot/computer";
 import type { AgentDefinition } from "@gbot/sdk";
 import { Compaction, type CompactionSettings } from "./compaction.ts";
 import type { EmailSettings } from "./email.ts";
+import { type RetentionSettings, validateRetention } from "./erasure.ts";
 import type { FeedbackSettings } from "./feedback.ts";
 import type { GymSettings } from "./gym.ts";
 import type { HelperSettings } from "./helpers.ts";
 import { type JobModels, validateJobModels } from "./jobs.ts";
+import { type TurnLimits, validateLimits } from "./limits.ts";
 import { Mcp, type McpComputer, type McpOptions, type McpServerSettings } from "./mcp.ts";
 import { OAUTH_CALLBACK_PATH, OAuthStore } from "./mcp-oauth.ts";
 import { Memory, type MemoryOptions, type MemorySettings } from "./memory.ts";
@@ -122,6 +124,16 @@ export interface AgentConfig {
 	 */
 	readonly budget?: BudgetOptions;
 	/**
+	 * What one turn may do before it is ended unanswered: `maxSteps` model requests and `maxToolCalls` tool calls. Off
+	 * unless set.
+	 */
+	readonly limits?: TurnLimits;
+	/**
+	 * With `users`: erase a user's conversation once nothing has been said in it for `idleDays` days. The first owner's
+	 * conversation is never erased. Off unless set; a conversation can also be erased on request, see `Erasure`.
+	 */
+	readonly retention?: RetentionSettings;
+	/**
 	 * Feedback on the agent's turns: thumbs buttons under Telegram answers, `+1`/`-1` email replies, implicit signals,
 	 * and an opt-in nightly judge. They become the turns' rewards in the rollout export. On unless `false`.
 	 */
@@ -159,7 +171,7 @@ export interface GbotConfig extends Partial<AgentConfig> {
 	/**
 	 * The agents this server hosts, each with its own storage, router, routines and channels. Give either `agents` or
 	 * the fields of one agent (`agent`, `model`, `models`, `computer`, `router`, `routines`, `email`, `telegram`, `users`, `roles`, `approvals`, `memory`,
-	 * `compaction`, `mcp`, `budget`) at the top level, not both.
+	 * `compaction`, `mcp`, `budget`, `limits`, `retention`) at the top level, not both.
 	 */
 	readonly agents?: readonly AgentConfig[];
 	/**
@@ -266,6 +278,8 @@ export function agentConfigs(config: GbotConfig): readonly AgentConfig[] {
 		budget,
 		secrets,
 		helpers,
+		limits,
+		retention,
 		feedback,
 		gym,
 	} = config;
@@ -290,6 +304,8 @@ export function agentConfigs(config: GbotConfig): readonly AgentConfig[] {
 			budget,
 			secrets,
 			helpers,
+			limits,
+			retention,
 			feedback,
 			gym,
 		},
@@ -440,6 +456,8 @@ function validate(config: GbotConfig, where: string): void {
 				"review",
 				"budget",
 				"helpers",
+				"limits",
+				"retention",
 				"feedback",
 				"gym",
 			] as const
@@ -531,6 +549,11 @@ function validateAgent(config: AgentConfig, where: string): void {
 		}
 		if (names.has(spec.name)) throw new TypeError(`${where}: two routines are named ${spec.name}`);
 		names.add(spec.name);
+	}
+	if (config.limits !== undefined) validateLimits(config.limits, where);
+	if (config.retention !== undefined) {
+		if (config.users === undefined) throw new TypeError(`${where}: \`retention\` needs \`users\``);
+		validateRetention(config.retention, where);
 	}
 	const batchMs = config.router?.batchMs;
 	if (batchMs !== undefined && !(Number.isFinite(batchMs) && batchMs >= 0)) {

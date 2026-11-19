@@ -98,7 +98,7 @@ type Store = {
 	tasks: { [taskId: string]: string };
 };
 
-const ApprovalsDoc = defineDoc<Store>({
+export const ApprovalsDoc = defineDoc<Store>({
 	kind: "gbot.approvals",
 	version: 1,
 	scope: "session",

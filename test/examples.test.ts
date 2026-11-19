@@ -103,6 +103,45 @@ describe("examples", () => {
 		expect(out).toContain("turns per user: marco 1, ann 2, gus 1");
 	});
 
+	it("turn-limits ends a turn that keeps calling tools", async () => {
+		const out = await example("turn-limits");
+		expect(out).toContain("owner: Please open 2 drawers.\n  -> done: I opened 2 drawer(s) and found no key.");
+		expect(out).toContain("-> unanswered: step_limit: the turn made its 3 model requests without a final answer");
+		expect(out).toMatch(/Please find the key\.\n.*\n {5}drawers opened: 2\n/);
+		expect(out).toContain('the transcript says why: {"reason":"step_limit","limit":3,"steps":3,"toolCalls":3,');
+		expect(out).toContain("owner: Never mind. Open 1 drawer.\n  -> done: I opened 1 drawer(s) and found no key.");
+	});
+
+	it("live-definition changes a running agent and names each turn's revision", async () => {
+		const out = await example("live-definition");
+		const revision = (what: string) => new RegExp(`${what}: revision ([0-9a-f]{12})`).exec(out)?.[1];
+		const [config, changed] = [revision("at start"), revision("after a restart")];
+		expect(config).toBeDefined();
+		expect(changed).not.toBe(config);
+		const announced = /the new instructions will be revision ([0-9a-f]{12})/.exec(out)?.[1];
+		expect(out).toContain(`after PUT: revision ${announced}, label kb-only-1, model faux-small, from the api`);
+		expect(out).toMatch(/only from the knowledge base\.\n {5}ran on [0-9a-f]{12} \(kb-only-1\)/);
+		expect(out).toMatch(/-> \[faux-large\] my instructions: .*\n {5}ran on [0-9a-f]{12} \(kb-only-2\)/);
+		expect(out).toContain("a model that does not exist: agent desk: faux has no model no-such-model");
+		expect(out).toContain(`after a restart: revision ${changed}, label kb-only-2, model faux-large, from the api`);
+		expect(out).toMatch(new RegExp(`revisions in the rollouts: ${config}, [0-9a-f]{12}, ${changed}`));
+		expect(out).toContain(`after DELETE: revision ${config}, model faux-small, from the config`);
+		expect(out).toMatch(new RegExp(`owner: Thanks\\.\\n.*\\n {5}ran on ${config}\\n`));
+	});
+
+	it("erase-user removes one customer's conversation from the database file", async () => {
+		const out = await example("erase-user");
+		expect(out).toContain("card numbers in the database file: ann's and bob's");
+		expect(out).toContain("erased ann's conversation (request): 1 conversation, 2 inputs, 2 logged messages;");
+		expect(out).toMatch(
+			/erased ann's .* entries and tasks gone: true\nnot erased by gbot: .+\ncard numbers in the database file: bob's\n/,
+		);
+		expect(out).toContain("ann: Hello again.\n  -> Noted. That is message 1 of this conversation.");
+		expect(out).toContain("erasing the first owner: 409");
+		expect(out).toContain("erased bob's conversation (retention): 1 conversation, 1 inputs, 1 logged messages;");
+		expect(out.trimEnd().endsWith("card numbers in the database file: nobody's")).toBe(true);
+	});
+
 	it("user-computers runs each user's tools in an account of their own", async () => {
 		const out = await example("user-computers");
 		expect(out).toMatch(/marco: Where do you work\?\n {2}-> I work as \S+ in <data>\/machine\/family\/\d+\n/);

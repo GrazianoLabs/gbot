@@ -170,7 +170,7 @@ describe("approval gates", () => {
 		});
 		expect(approved.status).toBe(200);
 		expect(await approved.json()).toMatchObject({ status: "approved", decidedBy: "api" });
-		expect(await gbot!.router.wait(id)).toEqual({ id, status: "done", text: "tool said: Published." });
+		expect(await gbot!.router.wait(id)).toMatchObject({ id, status: "done", text: "tool said: Published." });
 		expect(published).toEqual(["Hello world"]);
 		// A second answer changes nothing.
 		const again = await api(`/v1/approvals/${request.code}`, { method: "POST", body: '{"decision":"deny"}' });

@@ -16,6 +16,7 @@ import { WebSocket } from "ws";
 import {
 	AgentHost,
 	defineConfig,
+	definitionRevision,
 	echoModels,
 	type Gbot,
 	loadConfig,
@@ -28,6 +29,8 @@ import {
 import { openSqlite } from "../src/serve.ts";
 
 const agent = defineAgent({ name: "api", model: { provider: "faux", modelId: "faux-1" } });
+/** The definition every answer names: the agent has not been changed. */
+const definition = { revision: definitionRevision(agent.model, undefined) };
 const TOKEN = "test-token-0123456789";
 
 describe("gbot server", () => {
@@ -102,7 +105,12 @@ describe("gbot server", () => {
 
 		const response = await api("/v1/messages", { method: "POST", body: JSON.stringify({ text: "hi", wait: true }) });
 		expect(response.status).toBe(200);
-		expect(await response.json()).toEqual({ id: expect.stringMatching(/^http:/), status: "done", text: "echo: hi" });
+		expect(await response.json()).toEqual({
+			id: expect.stringMatching(/^http:/),
+			status: "done",
+			text: "echo: hi",
+			definition,
+		});
 
 		const { items } = (await (await api("/v1/transcript")).json()) as { items: { role: string; text: string }[] };
 		expect(items.map(({ role, text }) => [role, text])).toEqual([
@@ -120,7 +128,7 @@ describe("gbot server", () => {
 		expect(await first.json()).toMatchObject({ id: "http:m-1" });
 		expect((await post()).status).toBe(202);
 		const answered = await (await api("/v1/messages/http%3Am-1?wait=true")).json();
-		expect(answered).toEqual({ id: "http:m-1", status: "done", text: "echo: once" });
+		expect(answered).toEqual({ id: "http:m-1", status: "done", text: "echo: once", definition });
 		const { items } = (await (await api("/v1/transcript")).json()) as { items: unknown[] };
 		expect(items).toHaveLength(2);
 		expect((await api("/v1/messages/http%3Anope")).status).toBe(404);
@@ -201,6 +209,7 @@ describe("gbot server", () => {
 			id: "test:1",
 			status: "done",
 			text: "echo: m1\n\nm2\n\nm3\n\nm4",
+			definition,
 		});
 	});
 
