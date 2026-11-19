@@ -55,6 +55,11 @@ export interface UserSettings {
 	readonly budget?: { readonly dailyUsd: number };
 }
 
+/** The SHA-256 of an API token, in hex: what gbot keeps of a token. */
+export function tokenHash(token: string): string {
+	return hashToken(token);
+}
+
 export type UsersSettings = Readonly<Record<string, UserSettings>>;
 
 /** What a guest may call, unless `roles.guest` or the user's own `tools` say otherwise. */
@@ -77,6 +82,10 @@ export interface User {
 	readonly tokenHash?: string;
 	readonly tools?: ToolPolicy;
 	readonly budget?: { readonly dailyUsd: number };
+	/** `api` for a user made while the server runs, with `PUT /v1/users/<name>`; absent for one the config lists. */
+	readonly source?: "api";
+	/** When a user made while the server runs was made, as an ISO time. */
+	readonly created?: string;
 }
 
 /** At most 27 characters, so that the Linux account `gbot-<name>` fits in 32. */
@@ -98,11 +107,7 @@ export function validateUsers(users: UsersSettings, roles: RolesSettings | undef
 	const tokens = new Map<string, string>();
 	for (const [name, user] of entries) {
 		const at = `${where}: users.${name}`;
-		if (!NAME.test(name)) throw new TypeError(`${at}: a user's name is lower case letters, digits and dashes`);
-		if (user === null || typeof user !== "object") throw new TypeError(`${at} must be an object`);
-		if (user.role !== undefined && !ROLES.includes(user.role)) {
-			throw new TypeError(`${at}.role must be owner, member or guest`);
-		}
+		validateUser(name, user, at);
 		for (const address of user.email ?? []) {
 			const key = normalEmail(address);
 			if (!key.includes("@")) throw new TypeError(`${at}.email: ${address} is not an email address`);
@@ -117,17 +122,9 @@ export function validateUsers(users: UsersSettings, roles: RolesSettings | undef
 			ids.set(id, name);
 		}
 		if (user.token !== undefined) {
-			if (typeof user.token !== "string" || user.token.length < 16) {
-				throw new TypeError(`${at}.token must be at least 16 characters: is its environment variable set?`);
-			}
 			const other = tokens.get(user.token);
 			if (other !== undefined) throw new TypeError(`${at}.token is also ${other}'s`);
 			tokens.set(user.token, name);
-		}
-		validatePolicy(user.tools, `${at}.tools`);
-		const usd = user.budget?.dailyUsd;
-		if (user.budget !== undefined && !(typeof usd === "number" && Number.isFinite(usd) && usd > 0)) {
-			throw new TypeError(`${at}.budget.dailyUsd must be a positive number of dollars`);
 		}
 	}
 	for (const [role, settings] of Object.entries(roles ?? {})) {
@@ -136,8 +133,26 @@ export function validateUsers(users: UsersSettings, roles: RolesSettings | undef
 	}
 }
 
+/** Reject one user's settings that would not work on their own, with a message that starts with `at`. */
+export function validateUser(name: string, user: UserSettings, at: string): void {
+	if (!NAME.test(name)) throw new TypeError(`${at}: a user's name is lower case letters, digits and dashes`);
+	if (user === null || typeof user !== "object" || Array.isArray(user)) throw new TypeError(`${at} must be an object`);
+	if (user.role !== undefined && !ROLES.includes(user.role)) {
+		throw new TypeError(`${at}.role must be owner, member or guest`);
+	}
+	if (user.token !== undefined && (typeof user.token !== "string" || user.token.length < 16)) {
+		throw new TypeError(`${at}.token must be at least 16 characters: is its environment variable set?`);
+	}
+	validatePolicy(user.tools, `${at}.tools`);
+	const usd = user.budget?.dailyUsd;
+	if (user.budget !== undefined && !(typeof usd === "number" && Number.isFinite(usd) && usd > 0)) {
+		throw new TypeError(`${at}.budget.dailyUsd must be a positive number of dollars`);
+	}
+}
+
 function validatePolicy(policy: ToolPolicy | undefined, where: string): void {
 	if (policy === undefined) return;
+	if (policy === null || typeof policy !== "object") throw new TypeError(`${where} must be an object`);
 	for (const field of ["allow", "deny"] as const) {
 		const names = policy[field];
 		if (names !== undefined && (!Array.isArray(names) || names.some((name) => typeof name !== "string"))) {
@@ -158,16 +173,35 @@ function hashToken(token: string): string {
 	return createHash("sha256").update(token).digest("hex");
 }
 
-/** The users of one agent, looked up by name, email address, Telegram ID or API token. */
+/**
+ * The users of one agent, looked up by name, email address, Telegram ID or API token: those the config lists, and
+ * those made while the server runs (`put()`), which `RuntimeUsers` keeps in the agent's storage.
+ */
 export class Users {
-	readonly list: readonly User[];
+	private all: User[];
 	/** The first owner: the agent's root conversation is theirs, and routines run there. */
 	readonly primary: User;
 	private readonly roles: RolesSettings;
 
+	get list(): readonly User[] {
+		return this.all;
+	}
+
+	/** Add a user, or replace the one of that name. */
+	put(user: User): void {
+		const at = this.all.findIndex((each) => each.name === user.name);
+		if (at < 0) this.all = [...this.all, user];
+		else this.all = this.all.map((each, index) => (index === at ? user : each));
+	}
+
+	/** Take a user out. */
+	drop(name: string): void {
+		this.all = this.all.filter((each) => each.name !== name);
+	}
+
 	constructor(settings: UsersSettings, roles: RolesSettings = {}) {
 		this.roles = roles;
-		this.list = Object.entries(settings).map(([name, user]) => ({
+		this.all = Object.entries(settings).map(([name, user]) => ({
 			name,
 			role: user.role ?? "member",
 			email: (user.email ?? []).map(normalEmail),
@@ -238,6 +272,41 @@ type UsersStore = {
 	 */
 	erasing?: Record<string, number[]>;
 };
+
+/** A user made while the server runs, as the agent's storage keeps it. The token is kept as its hash only. */
+export type StoredUser = {
+	role: "member" | "guest";
+	tokenHash?: string;
+	tools?: { allow?: string[]; deny?: string[] };
+	budget?: { dailyUsd: number };
+	/** ISO times. */
+	created: string;
+	changed?: string;
+};
+
+/** The users made while the server runs, by name. Their conversations are in `UsersDoc`, like everyone's. */
+export const RuntimeUsersDoc = defineDoc<{ users: Record<string, StoredUser> }>({
+	kind: "gbot.users.runtime",
+	version: 1,
+	scope: "session",
+	initial: () => ({ users: {} }),
+	checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 50,
+});
+
+/** A stored user as gbot resolves them. */
+export function storedUser(name: string, stored: StoredUser): User {
+	return {
+		name,
+		role: stored.role,
+		email: [],
+		telegram: [],
+		...(stored.tokenHash === undefined ? {} : { tokenHash: stored.tokenHash }),
+		...(stored.tools === undefined ? {} : { tools: stored.tools }),
+		...(stored.budget === undefined ? {} : { budget: stored.budget }),
+		source: "api",
+		created: stored.created,
+	};
+}
 
 export const UsersDoc = defineDoc<UsersStore>({
 	kind: "gbot.users",
@@ -324,6 +393,25 @@ export class UserConversations {
 		const day = dayOf(this.now());
 		this.spentToday = { day, users: new Map(Object.entries(stored?.spent?.[day] ?? {})) };
 		const primary = this.users.primary;
+		// The users made while an earlier process ran. A name the config lists now is the config's.
+		const runtime = (await host.harness.snapshot(RuntimeUsersDoc, context))?.users ?? {};
+		const taken = Object.keys(runtime).filter((name) => this.users.get(name) !== undefined);
+		if (taken.length > 0) {
+			await host.root.commit(async (tx) => {
+				const doc = await tx.doc(RuntimeUsersDoc);
+				for (const name of taken) {
+					delete doc.users[name];
+					await host.audit.record(tx, {
+						type: "user.changed",
+						actor: "config",
+						data: { user: name, source: "config", role: this.users.get(name)?.role ?? "member" },
+					});
+				}
+			}, context);
+		}
+		for (const [name, stored] of Object.entries(runtime)) {
+			if (!taken.includes(name)) this.users.put(storedUser(name, stored));
+		}
 		for (const user of [primary, ...this.users.list.filter((other) => other !== primary)]) {
 			let conversation: Conversation | undefined;
 			if (user === primary) conversation = host.root;
@@ -358,6 +446,84 @@ export class UserConversations {
 		await host.trackSampling(conversation, context);
 		this.byConversation.set(conversation.id, user);
 		this.conversations.set(user.name, conversation);
+	}
+
+	/**
+	 * Make a user while the server runs: a conversation of their own, and their settings in the agent's storage, in
+	 * one commit. `also` writes more in that commit, such as an audit event.
+	 */
+	async create(
+		name: string,
+		stored: StoredUser,
+		context: Context = BACKGROUND_CONTEXT,
+		also?: (tx: Tx, conversation: Conversation) => Promise<unknown>,
+	): Promise<Conversation> {
+		const host = this.host;
+		if (host === undefined) throw new Error("users: attach() the host first");
+		if (this.users.get(name) !== undefined) throw new Error(`there is a user ${name} already`);
+		const conversation = await host.harness.createConversation(
+			{ ownership: { kind: "ownerless" }, agent: agentChoices(host.agent) },
+			context,
+		);
+		await host.root.commit(async (tx) => {
+			(await tx.doc(RuntimeUsersDoc)).users[name] = stored;
+			(await tx.doc(UsersDoc)).conversations[name] = conversation.id as unknown as number;
+			await also?.(tx, conversation);
+		}, context);
+		const user = storedUser(name, stored);
+		this.users.put(user);
+		await this.adopt(host, user, conversation, context);
+		return conversation;
+	}
+
+	/** Change the settings of a user made while the server runs, and give their conversation the tools they may use now. */
+	async change(
+		name: string,
+		stored: StoredUser,
+		context: Context = BACKGROUND_CONTEXT,
+		also?: (tx: Tx) => Promise<unknown>,
+	): Promise<void> {
+		const host = this.host;
+		if (host === undefined) throw new Error("users: attach() the host first");
+		const old = this.users.get(name);
+		if (old?.source !== "api") throw new Error(`no user ${name} made with the API`);
+		await host.root.commit(async (tx) => {
+			(await tx.doc(RuntimeUsersDoc)).users[name] = stored;
+			await also?.(tx);
+		}, context);
+		const user = storedUser(name, stored);
+		this.users.put(user);
+		for (const [helper, owner] of this.helpers) if (owner === old) this.helpers.set(helper, user);
+		await this.adopt(host, user, this.conversation(name), context);
+	}
+
+	/**
+	 * Take out a user made while the server runs. Their conversation is no longer anyone's and is recorded as
+	 * `erasing` in the same commit, for `Erasure` to remove from storage. Returns that conversation.
+	 */
+	async remove(
+		name: string,
+		context: Context = BACKGROUND_CONTEXT,
+		also?: (tx: Tx, old: Conversation) => Promise<unknown>,
+	): Promise<Conversation> {
+		const host = this.host;
+		if (host === undefined) throw new Error("users: attach() the host first");
+		const user = this.users.get(name);
+		if (user?.source !== "api") throw new Error(`no user ${name} made with the API`);
+		const old = this.conversation(name);
+		await host.root.commit(async (tx) => {
+			delete (await tx.doc(RuntimeUsersDoc)).users[name];
+			const doc = await tx.doc(UsersDoc);
+			delete doc.conversations[name];
+			doc.erasing = { ...doc.erasing, [name]: [...(doc.erasing?.[name] ?? []), old.id as unknown as number] };
+			await also?.(tx, old);
+		}, context);
+		this.users.drop(name);
+		this.byConversation.delete(old.id);
+		this.conversations.delete(name);
+		host.removeMain(old.id);
+		for (const [helper, owner] of this.helpers) if (owner === user) this.helpers.delete(helper);
+		return old;
 	}
 
 	/** Refuse a user's messages, or take them again: for the moment their conversation is being erased. */
@@ -533,10 +699,44 @@ export class UserRouters implements MessageRouter {
 	readonly users: Users;
 	private readonly routers = new Map<string, Router>();
 	private readonly owners = new Map<string, string>();
+	/** Who listens, and where each one's subscription to each user's router is stopped. */
+	private readonly listeners = new Set<{
+		readonly attach: (user: string, router: Router) => () => void;
+		readonly stops: Map<string, () => void>;
+	}>();
 
 	constructor(users: Users, routers: ReadonlyMap<string, Router>) {
 		this.users = users;
 		for (const [name, router] of routers) this.routers.set(name, router);
+	}
+
+	/** Take in the router of a user made while the server runs: whoever listens hears it too. */
+	add(user: string, router: Router): void {
+		this.routers.set(user, router);
+		for (const listener of this.listeners) listener.stops.set(user, listener.attach(user, router));
+	}
+
+	/** Close and drop the router of a user who was removed. */
+	async remove(user: string): Promise<void> {
+		const router = this.routers.get(user);
+		if (router === undefined) return;
+		this.routers.delete(user);
+		for (const listener of this.listeners) {
+			listener.stops.get(user)?.();
+			listener.stops.delete(user);
+		}
+		this.forget(user);
+		await router.close();
+	}
+
+	private listen(attach: (user: string, router: Router) => () => void): () => void {
+		const listener = { attach, stops: new Map<string, () => void>() };
+		for (const [user, router] of this.routers) listener.stops.set(user, attach(user, router));
+		this.listeners.add(listener);
+		return () => {
+			this.listeners.delete(listener);
+			for (const stop of listener.stops.values()) stop();
+		};
 	}
 
 	/** The router of one user. */
@@ -595,21 +795,11 @@ export class UserRouters implements MessageRouter {
 	}
 
 	subscribe(listener: (event: RouterEvent) => void): () => void {
-		const stops = [...this.routers].map(([user, router]) =>
-			router.subscribe((event) => listener({ ...event, user })),
-		);
-		return () => {
-			for (const stop of stops) stop();
-		};
+		return this.listen((user, router) => router.subscribe((event) => listener({ ...event, user })));
 	}
 
 	observe(observer: (message: ObservedMessage) => void): () => void {
-		const stops = [...this.routers].map(([user, router]) =>
-			router.observe((message) => observer({ ...message, user })),
-		);
-		return () => {
-			for (const stop of stops) stop();
-		};
+		return this.listen((user, router) => router.observe((message) => observer({ ...message, user })));
 	}
 
 	async close(): Promise<void> {

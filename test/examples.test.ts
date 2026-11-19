@@ -178,6 +178,31 @@ describe("examples", () => {
 		);
 	});
 
+	it("runtime-users makes, changes and removes users of a running agent and audits it", async () => {
+		const out = await example("runtime-users");
+		expect(out).toContain("PUT cust-17: 201, guest, budget $2 a day");
+		expect(out).toContain("cust-17: Did you get that?\n  -> Noted. That is message 2 of this conversation.");
+		expect(out).toContain("cust-18: Hello.\n  -> Noted. That is message 1 of this conversation.");
+		expect(out).toContain("users: supervisor (owner, config), cust-17 (guest, api), cust-18 (guest, api)");
+		expect(out).toContain("PUT cust-18 again: 200, member");
+		expect(out).toContain("PUT supervisor: 409, supervisor is a user of the config file");
+		expect(out).toContain(
+			"after a restart: supervisor (owner, config), cust-17 (guest, api), cust-18 (member, api)\n" +
+				"cust-17: Still there?\n  -> Noted. That is message 3 of this conversation.",
+		);
+		expect(out).toContain(
+			"the card number is in the database file: true\n" +
+				"DELETE cust-17: 200, erased 1 conversation (removed), entries gone: true\n" +
+				"the card number is in the database file: false\n" +
+				"cust-17: Hello again.\n  -> 404 no user cust-17\n" +
+				"users: supervisor (owner, config), cust-18 (member, api)\n",
+		);
+		expect(out).toContain("audit 1: user.created of cust-17 by server for staff:maria");
+		expect(out).toContain("audit 3: user.changed of cust-18 by server for staff:maria");
+		expect(out).toContain("audit 4: user.removed of cust-17 by server for staff:maria");
+		expect(out.trimEnd().endsWith("audit 5: conversation.erased of cust-17 by server for staff:maria")).toBe(true);
+	});
+
 	it("user-computers runs each user's tools in an account of their own", async () => {
 		const out = await example("user-computers");
 		expect(out).toMatch(/marco: Where do you work\?\n {2}-> I work as \S+ in <data>\/machine\/family\/\d+\n/);

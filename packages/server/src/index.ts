@@ -365,6 +365,13 @@ export {
 	RoutineTask,
 	routineInput,
 } from "./routines.ts";
+export {
+	type RuntimeUserChange,
+	RuntimeUsers,
+	type RuntimeUsersOptions,
+	UserConflict,
+	type UserInfo,
+} from "./runtime-users.ts";
 export { type SecretSettings, Secrets, type SecretsOptions, variableOf } from "./secrets.ts";
 export { baseSubject, SendEmail, type SendEmailOptions, type SendEmailSettings, type SentEmail } from "./send-email.ts";
 export {
@@ -410,6 +417,8 @@ export {
 	ROLES,
 	type Role,
 	type RolesSettings,
+	RuntimeUsersDoc,
+	type StoredUser,
 	type ToolPolicy,
 	type User,
 	UserConversations,
@@ -418,6 +427,7 @@ export {
 	Users,
 	UsersDoc,
 	type UsersSettings,
+	validateUser,
 	validateUsers,
 } from "./users.ts";
 export {

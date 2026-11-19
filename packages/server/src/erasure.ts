@@ -32,7 +32,8 @@ export interface RetentionSettings {
 /** What one erasure removed, in numbers: nothing of what was erased. */
 export interface ErasureReport {
 	readonly user: string;
-	readonly reason: "request" | "retention" | "recovery";
+	/** `removed`: the user was removed, and their conversation with them. */
+	readonly reason: "request" | "retention" | "recovery" | "removed";
 	readonly at: string;
 	readonly erased: {
 		/** The user's conversation, and those of the helpers it started. */
@@ -138,6 +139,14 @@ export class Erasure {
 		return this.serial(() => this.eraseNow(name, reason, by));
 	}
 
+	/**
+	 * Remove a user who was made while the server runs, and erase their conversation: the settings and the
+	 * conversation's place go in one commit, then the rows. Resolves once the rows are gone from the database.
+	 */
+	remove(name: string, by: AuditActor = { actor: "program" }): Promise<ErasureReport> {
+		return this.serial(() => this.removeNow(name, by));
+	}
+
 	/** Finish erasures the last process was cut off in. Call it before the agent takes messages. */
 	async recover(): Promise<void> {
 		if (!this.available) return;
@@ -214,6 +223,36 @@ export class Erasure {
 			router.router(name).rebind(fresh);
 			router.forget(name);
 			return await this.finish(user, [Number(old.id)], reason, by, context);
+		} finally {
+			users.block(name, false);
+		}
+	}
+
+	private async removeNow(name: string, by: AuditActor): Promise<ErasureReport> {
+		const { users, router } = this.options;
+		const user = users.users.get(name);
+		if (user === undefined) throw new UnknownUser(name);
+		if (user.source !== "api") {
+			throw new ErasureRefused(`${name} is a user of the config file: remove them there, and restart`);
+		}
+		if (!this.available) {
+			throw new ErasureRefused("this storage cannot be erased from: use the SQLite or Postgres storage gbot opens");
+		}
+		users.block(name, true);
+		try {
+			await router.router(name).drain();
+			const context = BACKGROUND_CONTEXT;
+			await users.conversation(name).abort(context, { background: true });
+			// The user is gone in the commit that makes the erasure of their conversation certain to finish.
+			const old = await users.remove(name, context, (tx, conversation) =>
+				this.options.host.audit.record(tx, {
+					type: "user.removed",
+					...by,
+					data: { user: name, role: user.role, conversation: Number(conversation.id) },
+				}),
+			);
+			await router.remove(name);
+			return await this.finish(user, [Number(old.id)], "removed", by, context);
 		} finally {
 			users.block(name, false);
 		}
