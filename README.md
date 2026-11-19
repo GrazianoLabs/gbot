@@ -85,6 +85,40 @@ offline on a scripted model; with `ANTHROPIC_API_KEY` set the model-backed ones 
 | Evaluation | [eval-basics](examples/eval-basics/src/suite.ts), [eval-vm](examples/eval-vm/src/suite.ts), [eval-world](examples/eval-world/src/suite.ts), [eval-judge](examples/eval-judge/src/suite.ts), [eval-compare](examples/eval-compare/src/suite.ts), [eval-chaos](examples/eval-chaos/src/suite.ts), [live-agent-evals](examples/live-agent-evals/src/main.ts), [feedback-agent](examples/feedback-agent/src/main.ts), [gym-endpoint](examples/gym-endpoint/src/main.ts), [rollout-export](examples/rollout-export/src/main.ts) |
 | Other models and training | [providers-agent](examples/providers-agent/src/main.ts), [training-export](examples/training-export/src/main.ts), [live-training-data](examples/live-training-data/src/main.ts), [traffic-replay](examples/traffic-replay/src/main.ts), [model-sweep](examples/model-sweep/src/main.ts), [training-round](examples/training-round/src/main.ts), [rlvr-round](examples/rlvr-round/src/main.ts) |
 
+## Using Claude Code
+
+You can build a new agent on gbot with [Claude Code](https://claude.com/claude-code). Start it in your gbot checkout so
+it can read the docs and examples directly; it also picks up [CLAUDE.md](CLAUDE.md), the repo's rules for coding
+agents. Paste this prompt before you describe your agent:
+
+```text
+We're going to build a new agent on gbot, the durable agent server in this repo. Before I describe the agent, get oriented:
+1. Read README.md, docs/ARCHITECTURE.md, docs/PROGRAMMERS_MANUAL.md, docs/TUTORIAL.md and docs/ADVANCED_TUTORIAL.html.
+2. Skim examples/README.md and pick the 2-3 examples closest to an agent that uses tools, memory, approvals, routines,
+   MCP and evals (for example approval-agent, outreach-agent, memory-agent, routines, mcp-agent and eval-basics).
+   Note how each is laid out: gbot.config.ts, src/agent.ts, src/main.ts, and the eval suite in src/suite.ts.
+3. Summarize back to me in under 15 lines: the agent lifecycle, how tools/MCP/approvals/memory/routines are wired,
+   how gbot.config.ts, gbot serve and gbot chat fit together, and how to test offline (scripted model) and live.
+Rules: create the new agent as its own package under examples/<name> (the config must live in a workspace package).
+Default to Haiku 5.5 or Sonnet 5.5, never Opus. Include an offline eval suite, add a row to examples/README.md and a
+case to test/examples.test.ts, and run pnpm check before you say it is done. Don't write code until I've given you
+the specifics.
+```
+
+After its summary, give it the specifics:
+
+1. **Purpose:** what the agent does and what a good outcome looks like.
+2. **Users:** who talks to it, their roles (owner or member), and the channels they use (HTTP, email, Telegram).
+3. **Tools and data sources:** the tools it needs, the MCP servers it connects to, and whether it needs a computer
+   (a local directory or a Firecracker microVM).
+4. **Approvals:** which actions must wait for the owner, such as sending email, publishing or changing records.
+5. **Routines:** anything it does on a schedule.
+6. **Success:** the eval cases that show it works, including the attacks or mistakes it must refuse.
+
+Then let it work in small steps: the agent and its config first, running offline on the scripted model; then the eval
+suite; then a live run with `ANTHROPIC_API_KEY` set (`GBOT_MODEL` picks Sonnet 5.5 instead of the default Haiku 5.5).
+Ask it for a pull request when `pnpm check` passes.
+
 ## Keeping gbot running after a reboot
 
 `gbot serve`, the Cloudflare Tunnel and the microVMs' network do not come back by themselves after a reboot. Set up
