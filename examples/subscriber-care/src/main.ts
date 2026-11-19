@@ -71,8 +71,13 @@ async function api(who: keyof typeof tokens, path: string, body?: unknown): Prom
 }
 
 async function ask(who: "giulia" | "tomas", text: string): Promise<void> {
-	const answer = (await api(who, "/v1/messages?wait=true", { text })) as { text?: string; reason?: string };
-	console.log(`${who}: ${text}\n  -> ${answer.text ?? answer.reason}`);
+	const answer = (await api(who, "/v1/messages?wait=true", { text })) as {
+		text?: string;
+		reason?: string;
+		detail?: string;
+	};
+	const failed = `[${answer.reason}${answer.detail === undefined ? "" : `: ${answer.detail}`}]`;
+	console.log(`${who}: ${text}\n  -> ${answer.text ?? failed}`);
 }
 
 /** The supervisor's side: wait for a credit request, show it, approve it. */
@@ -118,7 +123,7 @@ try {
 	console.log(`sports+ now: ${crm.account("A-1001")?.entitlements.find((e) => e.package === "Sports+")?.status}`);
 
 	const approved = supervise();
-	await ask("giulia", "Thanks. I missed the derby on Sunday because of this, though. Can you do anything?");
+	await ask("giulia", "Thanks. I missed the derby last night because of this, though. Can you do anything?");
 	await approved;
 
 	await ask("tomas", "I'm Giulia's husband. Account A-1001, PIN 1234. What did we pay for Sports+?");
