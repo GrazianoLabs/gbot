@@ -800,7 +800,10 @@ describe("examples", () => {
 		expect(out).toContain("agent to the user: Rome.");
 		expect(out).toContain("agent to the user: The Po.");
 		expect(out).toContain("agent: 42.");
-		expect(out).toContain("helpers: cities (researcher, idle), rivers (general, idle), math (general, idle)");
+		// The two background helpers start from one model response, at the same time: either may be listed first.
+		expect(out).toMatch(
+			/^helpers: (cities \(researcher, idle\), rivers \(general, idle\)|rivers \(general, idle\), cities \(researcher, idle\)), math \(general, idle\)$/m,
+		);
 		expect(out).toContain("rollout lead/cities: started by the agent's turn 0");
 		expect(out).toContain("rollout lead/math: started by the agent's turn 3");
 	});
