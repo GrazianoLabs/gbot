@@ -80,4 +80,69 @@ describe.skipIf(url === undefined)("Postgres storage", () => {
 		expect(texts.join("\n")).toContain("echo: hello");
 		await gbot.close();
 	});
+
+	it("erases a user's conversation from the schema, and leaves the others'", async () => {
+		const echo = echoModels();
+		const prefix = fresh();
+		const schema = `${prefix}_pg_desk`;
+		schemas.push(schema);
+		const config = resolveConfig({
+			agent: defineAgent({ name: "pg-desk", model: echo.model }),
+			http: { listen: "127.0.0.1:0", token: "test-token-0123456789" },
+			router: { batchMs: 0 },
+			postgres: { url: url as string, schemaPrefix: prefix },
+			users: { marco: { role: "owner" }, ann: { role: "member" }, bob: { role: "member" } },
+		});
+		/** Rows of the agent's schema that hold `text`, in every table that keeps content. */
+		const holding = async (text: string): Promise<number> => {
+			const client = new pg.Client({ connectionString: url });
+			await client.connect();
+			try {
+				let rows = 0;
+				for (const [table, column] of [
+					["entries", "record"],
+					["tasks", "record"],
+					["submissions", "record"],
+					["documents", "record"],
+					["document_revisions", "content"],
+				]) {
+					const found = await client.query(
+						`SELECT count(*) AS n FROM "${schema}".${table} WHERE ${column} LIKE $1`,
+						[`%${text}%`],
+					);
+					rows += Number(found.rows[0].n);
+				}
+				return rows;
+			} finally {
+				await client.end();
+			}
+		};
+		const lines: string[] = [];
+		let gbot = await startGbot(config, { models: echo.models, onLog: (line) => lines.push(line) });
+		const ask = async (user: string, text: string) =>
+			gbot.router.wait(gbot.router.accept({ channel: "test", user, text }));
+		expect(await ask("ann", "my card is ann-secret-4417")).toMatchObject({ status: "done" });
+		expect(await ask("bob", "mine is bob-secret-9032")).toMatchObject({ status: "done" });
+		expect(await holding("ann-secret-4417")).toBeGreaterThan(0);
+		expect(gbot.erasure?.available).toBe(true);
+		const old = gbot.users?.conversation("ann").id;
+
+		const report = await gbot.erasure?.erase("ann");
+		expect(report).toMatchObject({ user: "ann", erased: { conversations: 1, submissions: 1, records: 1 } });
+		expect(await holding("ann-secret-4417")).toBe(0);
+		expect(await holding("bob-secret-9032")).toBeGreaterThan(0);
+		// The tables were vacuumed too.
+		expect(lines.join("\n")).toContain("erased ann's conversation (request)");
+		expect(lines.join("\n")).not.toContain("could not vacuum");
+		expect(gbot.users?.conversation("ann").id).not.toBe(old);
+		expect(await ask("ann", "hello again")).toMatchObject({ status: "done", text: "echo: hello again" });
+
+		// A restart finds nothing of it, and nothing left to finish.
+		await gbot.close();
+		gbot = await startGbot(config, { models: echo.models });
+		expect(await gbot.users?.erasing()).toEqual({});
+		expect(await holding("ann-secret-4417")).toBe(0);
+		expect(await ask("bob", "still here?")).toMatchObject({ status: "done" });
+		await gbot.close();
+	});
 });

@@ -7,6 +7,7 @@ import type { SqliteDatabase, SqliteExecutor, SqliteValue } from "@earendil-work
 import type { Storage } from "@earendil-works/pi-durable";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import pg from "pg";
+import { registerDatabase } from "./database.ts";
 
 export interface PostgresStorageOptions {
 	/** A `postgres://` connection string, such as `process.env.GBOT_DATABASE_URL`. */
@@ -33,7 +34,9 @@ export async function openPostgres(options: PostgresStorageOptions): Promise<Sto
 	}
 	const database = await PostgresDatabase.connect(options);
 	try {
-		return await SqliteStorage.open(database);
+		const storage = await SqliteStorage.open(database);
+		registerDatabase(storage, database, "postgres");
+		return storage;
 	} catch (error) {
 		await database.close().catch(() => undefined);
 		throw error;

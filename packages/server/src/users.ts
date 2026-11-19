@@ -231,6 +231,11 @@ type UsersStore = {
 	conversations: Record<string, number>;
 	/** Dollars each user spent, by day (`YYYY-MM-DD`) and name; the last week is kept. */
 	spent?: Record<string, Record<string, number>>;
+	/**
+	 * Conversations that are being erased, by the user they were: no longer anyone's, and still in storage. An erasure
+	 * that a crash cut off is finished at the next start. See `Erasure`.
+	 */
+	erasing?: Record<string, number[]>;
 };
 
 export const UsersDoc = defineDoc<UsersStore>({
@@ -256,6 +261,8 @@ export class UserConversations {
 	private spentToday: { day: string; users: Map<string, number> } = { day: "", users: new Map() };
 	/** Helpers' conversations, to the user who started each. */
 	private readonly helpers = new Map<ConversationId, User>();
+	/** Users whose conversation is being erased now: their messages are refused meanwhile. */
+	private readonly blocked = new Set<string>();
 	/** Settles when `attach()` has; a run resumed before that waits, so no call slips past its user's role. */
 	private readonly attached: Promise<void>;
 	private settleAttached!: (error?: unknown) => void;
@@ -335,15 +342,77 @@ export class UserConversations {
 					}, context);
 				}
 			}
-			// Start from all of the agent's tools, so a role that gained tools since the last start gets them.
-			await conversation.configure({ ...agentChoices(host.agent), tools: null }, context);
-			const offered = (await conversation.agent(context)).tools;
-			const denied = offered.filter((tool) => !this.users.may(user, tool.name));
-			if (denied.length > 0) await conversation.configure({ tools: { remove: denied } }, context);
-			host.addMain(conversation);
-			this.byConversation.set(conversation.id, user);
-			this.conversations.set(user.name, conversation);
+			await this.adopt(host, user, conversation, context);
 		}
+	}
+
+	/** Give a conversation the tools its user may use, and count it as that user's. */
+	private async adopt(host: AgentHost, user: User, conversation: Conversation, context: Context): Promise<void> {
+		// Start from all of the agent's tools, so a role that gained tools since the last start gets them.
+		await conversation.configure({ ...agentChoices(host.agent), tools: null }, context);
+		const offered = (await conversation.agent(context)).tools;
+		const denied = offered.filter((tool) => !this.users.may(user, tool.name));
+		if (denied.length > 0) await conversation.configure({ tools: { remove: denied } }, context);
+		host.addMain(conversation);
+		this.byConversation.set(conversation.id, user);
+		this.conversations.set(user.name, conversation);
+	}
+
+	/** Refuse a user's messages, or take them again: for the moment their conversation is being erased. */
+	block(user: string, blocked: boolean): void {
+		if (blocked) this.blocked.add(user);
+		else this.blocked.delete(user);
+	}
+
+	/**
+	 * Give a user a new, empty conversation and stop counting the old one as theirs. The old conversation's ID is
+	 * recorded as `erasing` in the same commit, so whoever replaces it can still find and remove it after a crash.
+	 * The first owner's conversation is the agent's root and cannot be replaced.
+	 */
+	async replace(
+		name: string,
+		context: Context = BACKGROUND_CONTEXT,
+	): Promise<{ old: Conversation; fresh: Conversation }> {
+		const host = this.host;
+		const user = this.users.get(name);
+		if (host === undefined) throw new Error("users: attach() the host first");
+		if (user === undefined) throw new Error(`no user ${name}`);
+		if (user === this.users.primary)
+			throw new Error(`${name} is the first owner: their conversation is the agent's root`);
+		const old = this.conversation(name);
+		const fresh = await host.harness.createConversation(
+			{ ownership: { kind: "ownerless" }, agent: agentChoices(host.agent) },
+			context,
+		);
+		await host.root.commit(async (tx) => {
+			const doc = await tx.doc(UsersDoc);
+			doc.conversations[name] = fresh.id as unknown as number;
+			doc.erasing = { ...doc.erasing, [name]: [...(doc.erasing?.[name] ?? []), old.id as unknown as number] };
+		}, context);
+		this.byConversation.delete(old.id);
+		host.removeMain(old.id);
+		for (const [helper, owner] of this.helpers) if (owner === user) this.helpers.delete(helper);
+		await this.adopt(host, user, fresh, context);
+		return { old, fresh };
+	}
+
+	/** The conversations recorded as being erased, by the user they were. */
+	async erasing(context: Context = BACKGROUND_CONTEXT): Promise<Record<string, number[]>> {
+		const host = this.host;
+		if (host === undefined) throw new Error("users: attach() the host first");
+		return { ...(await host.harness.snapshot(UsersDoc, context))?.erasing };
+	}
+
+	/** Record that these conversations are gone from storage. */
+	async erased(name: string, ids: readonly number[], context: Context = BACKGROUND_CONTEXT): Promise<void> {
+		const host = this.host;
+		if (host === undefined) throw new Error("users: attach() the host first");
+		await host.root.commit(async (tx) => {
+			const doc = await tx.doc(UsersDoc);
+			const left = (doc.erasing?.[name] ?? []).filter((id) => !ids.includes(id));
+			const rest = Object.fromEntries(Object.entries(doc.erasing ?? {}).filter(([user]) => user !== name));
+			doc.erasing = left.length === 0 ? rest : { ...rest, [name]: left };
+		}, context);
 	}
 
 	/** Add to what a user spent today, such as a request made for them outside their turns. */
@@ -378,8 +447,9 @@ export class UserConversations {
 		return this.spentToday.day === dayOf(this.now()) ? (this.spentToday.users.get(user) ?? 0) : 0;
 	}
 
-	/** Why a user's messages are refused now: their own daily budget is used up. */
+	/** Why a user's messages are refused now: their conversation is being erased, or their daily budget is used up. */
 	refusal(user: string): string | undefined {
+		if (this.blocked.has(user)) return `${user}'s conversation is being erased; send the message again in a moment`;
 		const limit = this.users.get(user)?.budget?.dailyUsd;
 		if (limit === undefined || this.spent(user) < limit) return undefined;
 		return `${user}'s daily budget of $${limit.toFixed(2)} is used up; ask again tomorrow`;
@@ -470,6 +540,11 @@ export class UserRouters implements MessageRouter {
 		this.owners.set(id, user);
 		if (this.owners.size > 5000) this.owners.delete(this.owners.keys().next().value as string);
 		return id;
+	}
+
+	/** Forget whose the messages of one user were, such as after their conversation was erased. */
+	forget(user: string): void {
+		for (const [id, owner] of this.owners) if (owner === user) this.owners.delete(id);
 	}
 
 	private of(id: string): Router | undefined {

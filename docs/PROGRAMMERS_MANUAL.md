@@ -336,6 +336,8 @@ export default defineConfig({
 | `approvals.timeoutMs` | 24 hours | How long the owner has to answer a request before the call is denied, unless the tool says otherwise |
 | `view` | off | `{ listen?, vnc?, control?, token? }`: serve the live view next to the API, as `gbot view` does |
 | `budget` | none | `{ dailyUsd }`: the agent's daily spending limit; see [Telemetry, cost and budgets](#telemetry-cost-and-budgets) |
+| `limits` | none | `{ maxSteps?, maxToolCalls? }`: what one turn may do before it ends unanswered; see [Turn limits](#turn-limits) |
+| `retention` | off | `{ idleDays, everyMinutes? }`: with `users`, erase a user's conversation once it has been idle that long; see [Erasure and retention](#erasure-and-retention) |
 | `gym` | off | `{ verifyUrl?, world?, machine?, concurrency?, timeoutMs? }` or `true`: the NeMo Gym agent endpoint; see [NeMo Gym endpoint](#nemo-gym-endpoint) |
 | `feedback` | on | `{ buttons?, emailHint?, implicit?, implicitWeight?, judge? }`, or `false`: thumbs, implicit signals and the nightly judge; see [Feedback and online evaluation](#feedback-and-online-evaluation) |
 | `telemetry` | off | `{ otlp?, serviceName? }` for the whole server: send spans and metrics to an OpenTelemetry collector, such as `otlp: honeycomb()`; see [Telemetry, cost and budgets](#telemetry-cost-and-budgets) |
@@ -522,6 +524,96 @@ a conversation of their own, the guest's call to the family calendar is refused,
 `/v1/routines`, and the export counts each user's turns. [user-computers](../examples/user-computers/src/main.ts) shows
 the owner working as the machine's account and a member as `gbot-ann`, on a Firecracker VM with `GBOT_FC=1`.
 
+### Erasure and retention
+
+A user's conversation can be erased: on request, with `DELETE /v1/users/<name>/conversation` or
+`gbot.erasure.erase(name)`, and by age, with `retention`. Both need `users`, since a conversation is erased as a whole
+and a user's is the unit. The user stays in the config and keeps their role, addresses and token; they get a new,
+empty conversation, and the agent remembers nothing of the old one.
+
+```typescript
+export default defineConfig({
+	agent: desk,
+	users: {
+		marco: { role: "owner", token: process.env.GBOT_TOKEN_MARCO },
+		ann: { role: "member", email: ["ann@example.com"] },
+	},
+	retention: { idleDays: 30 },   // erase a conversation nobody has written in for 30 days
+});
+```
+
+```bash
+curl -s -X DELETE localhost:8080/v1/users/ann/conversation -H "Authorization: Bearer $GBOT_TOKEN"
+```
+
+The answer is a report in numbers, with nothing of what was erased:
+
+```json
+{
+  "user": "ann",
+  "reason": "request",
+  "at": "2026-11-19T10:02:11.000Z",
+  "erased": { "conversations": 1, "entries": 42, "tasks": 17, "submissions": 6, "documents": 3, "records": 8, "files": 1 },
+  "kept": ["what the agent wrote to its memory from the conversation", "telemetry and rollouts already exported, logs, and backups of the storage"]
+}
+```
+
+pi-durable keeps every entry and has no delete, so gbot removes the rows beneath it, in the SQL database it opened
+for the agent. An erasure goes in this order, and each step holds if the process dies in the middle:
+
+1. The user's new messages are refused (`…'s conversation is being erased; send the message again in a moment`), what
+   the router still held is submitted, and the conversation's running work is aborted: a message that was being
+   answered ends `unanswered`.
+2. The user gets a new conversation, and the old one's ID is recorded as being erased in the same commit. A server
+   that is killed after this step finishes the erasure at its next start, before it takes messages
+   (`reason: "recovery"` in the log).
+3. Answers still on their way to the user's email address or Telegram chat are given up.
+4. gbot's own records of the conversation are removed: its logged messages and their IDs, approval requests made
+   from it, feedback on its turns, and the record of emails it sent with `send_email`.
+5. In one database transaction: the conversation, the conversations of helpers it started and of forks of it, with
+   their entries, tasks, submissions and documents, and the finished deliveries of its answers. The documents of the
+   whole agent (the message log, approvals, feedback and so on) are rewritten as their current value alone, so that
+   no earlier revision keeps a removed record.
+6. Files: tool output that was offloaded from the conversation, and with `computer: "local"` its working directories.
+
+| What | Erased |
+| --- | --- |
+| The conversation's messages, answers, tool calls and results, thinking, summaries | Yes |
+| Helpers the conversation started, with all of theirs | Yes |
+| Logged messages, approval requests, feedback, sent-email records, answers being delivered | Yes |
+| Offloaded tool output; working directories on a local computer | Yes |
+| The agent's memory: notes, daily logs and profile lines it wrote while in the conversation | No: memory is shared by all users. Read and edit it with `/v1/memory`, or keep per-customer facts out of it with `memory: false` |
+| The user's files on a Firecracker computer (their Linux account or their VM) | No: remove the account's home or the VM's state directory |
+| The user's sign-ins to OAuth MCP servers, and their daily spending totals | No |
+| Telemetry and rollouts already exported, the server's logs, backups of the storage | No: they are outside gbot |
+| What SendGrid, Telegram and the model's provider hold of the messages, and approval requests already sent to the owners | No: ask them |
+
+The report's `kept` lists what applies to the agent. The first owner's conversation is the agent's root, where its
+routines run, and is never erased: `409`. So an agent whose customers must be erasable gives each of them a user
+other than the first owner.
+
+**On disk.** With SQLite, gbot opens the database with `secure_delete`, so a deleted row is overwritten with zeros in
+the file, and truncates the write-ahead log after each erasure: the erased text is not in `<agent>.sqlite` or its
+`-wal` file afterwards. A storage made by an earlier gbot may still hold old copies of rows that changed before; run
+`sqlite3 <storage>/<agent>.sqlite VACUUM` once, with the server stopped. With Postgres the rows are deleted and the
+tables vacuumed, which frees the space for reuse; the bytes stay in the data files and the WAL until Postgres
+overwrites them, as with any Postgres delete. Erasure needs a storage gbot opened itself (`openSqlite()`,
+`openPostgres()`, or `startGbot` without `storage`); on any other, such as `MemoryStorage`, it answers `409`.
+
+**Retention.** `retention: { idleDays, everyMinutes? }` looks at start and every `everyMinutes` (default 60) for
+conversations in which nothing has been said, by the user or the agent, for `idleDays` days, and erases them the same
+way, with `reason: "retention"`. A conversation with nothing in it is left alone. `gbot.erasure.sweep()` runs the
+check now and returns the reports. Retention counts idle time, not the age of each message: a customer who writes
+every week keeps their whole conversation. To cap that too, erase on a schedule of your own with `erase()`.
+
+From a program: `gbot.erasure` (or `gbot.agent(name).erasure`) is an `Erasure`: `erase(name)` resolves with the
+report once the rows are gone, and throws `UnknownUser` or `ErasureRefused`; `available` says whether the storage can
+be erased from.
+
+Example: [erase-user](../examples/erase-user/src/main.ts) erases one customer's conversation on a SQLite storage,
+shows that their card number is gone from the database file while another customer's is still there, and lets
+retention erase a conversation that went idle.
+
 ### `gbot serve`
 
 ```bash
@@ -572,6 +664,85 @@ until it is in the log, `router.stored(id)` until its input is submitted, and `r
 events below. `startGbot` calls `router.restore()` before any channel opens; a `Router` you make yourself needs it too. Every message the API takes is the owner's, since the token is the owner's; email and Telegram take messages
 only from the owners listed in the config and drop the rest.
 
+### Turn limits
+
+A turn is the work from an input to its answer: a model request, the tools it calls, the next request, and so on.
+Nothing else bounds that loop, so a model that keeps calling tools keeps spending. `limits` ends such a turn:
+
+```typescript
+export default defineConfig({
+	agent: desk,
+	limits: { maxSteps: 8, maxToolCalls: 12 },
+});
+```
+
+| Limit | The turn ends when | Reason |
+| --- | --- | --- |
+| `maxSteps` | Its last allowed model request still asks for tools. Those calls are not run | `step_limit` |
+| `maxToolCalls` | A request asks for calls that would take the turn past the limit. None of that request's calls is run | `tool_call_limit` |
+
+The message is then `unanswered` with that `reason` and a `detail`, such as
+`the turn made its 8 model requests without a final answer`, over HTTP, the WebSocket and `router.wait()`, also after
+a restart. The conversation gets a `gbot.limit` entry (`{ reason, limit, steps, toolCalls, inputs }`), keeps the
+work the turn did, and takes the next message as usual. Nothing is sent to the user in place of the answer: the
+caller decides what an unanswered message means, such as handing the conversation to a person.
+
+The counts are read from the transcript at every request, so they hold across a restart in the middle of a turn. A
+request that failed and was retried is not a step. A message that steers a running turn joins that turn and its
+counts. Each limit is off unless set, and both apply to every conversation of the agent, routines included. A
+helper's run is a turn of its own under the same limits: when a limit ends it, the agent is told that the helper did
+not answer, and goes on.
+
+Example: [turn-limits](../examples/turn-limits/src/main.ts) caps a turn at three model requests: a question the
+model answers in two goes through, and one it would dig at forever ends `unanswered` with `step_limit`.
+
+### Changing an agent while it runs
+
+An agent's model and instructions can be changed without a restart, and every turn says which definition it ran on:
+
+```bash
+curl -s localhost:8080/v1/definition -H "Authorization: Bearer $GBOT_TOKEN"
+curl -s -X PUT localhost:8080/v1/definition -H "Authorization: Bearer $GBOT_TOKEN" -H 'content-type: application/json' \
+  -d '{"instructions":"Answer only from the knowledge base.","label":"kb-2026-11-19"}'
+```
+
+```json
+{
+  "revision": "9c1f0a7d2b4e",
+  "label": "kb-2026-11-19",
+  "model": { "provider": "anthropic", "modelId": "claude-haiku-5-5" },
+  "instructions": "Answer only from the knowledge base.",
+  "since": "2026-11-19T10:00:00.000Z",
+  "source": "api"
+}
+```
+
+- **What can change.** `model`, `instructions` (`null` for none) and `label`. A field left out keeps what the agent
+  runs on now. Tools, extensions and tasks are code, and change with a restart.
+- **The revision** names the model and the instructions: 12 hex digits of the SHA-256 of
+  `<provider>/<modelId>\n<instructions>`. The same pair has the same revision on every server, and
+  `definitionRevision(model, instructions)` computes it beforehand. `label` is your own name for the definition, such
+  as a release ID, reported next to the revision.
+- **When it applies.** `PUT` changes every conversation people talk to the agent in, in one commit, and answers once
+  that is stored. The next model request of each uses the new definition; a request already being made finishes on
+  the old one. A model that does not exist, or whose provider has no key, is refused with `400` and nothing changes.
+- **How long it holds.** The change is stored with the agent and holds across restarts, until the config's own
+  definition of the agent (its model or instructions) changes: then the config wins again. `DELETE /v1/definition`
+  goes back to the config's definition at once. `source` is `api` while a change is in force, else `config`.
+- **What each turn ran on.** A `done` message carries `definition: { revision, label?, mixed? }`, in
+  `GET /v1/messages/:id`, the `answer` event and `router.wait()`; `mixed: true` means the definition changed while
+  the turn ran, and `revision` is the one it ended on. Rollouts carry it as `gbot.definition`, computed there from
+  the model and instructions of the turn's own requests, so it is exact for every turn in storage. The live status
+  comes from the agent's record of its last 100 definitions and their times.
+
+From a program: `host.definition`, `host.redefine({ model?, instructions?, label? })`, `host.redefine(null)` and
+`host.definitionFor(answeredAt, startedAt?)`. With `users`, only the server's token and an owner's reach
+`/v1/definition`. A helper has its profile's instructions and model; one whose profile names no model takes the
+agent's model as it is when the helper starts.
+
+Example: [live-definition](../examples/live-definition/src/main.ts) changes a running agent's instructions and
+model over the API, shows the revision each answer names, restarts, and goes back to the config's definition.
+
 ### The HTTP and WebSocket API
 
 Every route except `/v1/health` needs `Authorization: Bearer <token>`: the server's token, or with `users` a user's
@@ -584,7 +755,11 @@ WebSocket at `/v1/agents/researcher/events`.
 | `GET /v1/health` | `{ ok: true, agent, agents }` without a token (`agent` only when the server hosts one) |
 | `GET /v1/agents` | `{ agents: [names] }` |
 | `POST /v1/messages` | Body `{ text, id?, wait? }`. Answers `202 { id, status }` once the message is logged, so it survives a restart and a client may stop retrying, or with `wait: true` (or `?wait=true`) `200 { id, status: "done", text }` once answered. `409 { id, error }` for an ID already used for different text |
-| `GET /v1/messages/:id` | The message's status: `waiting` (batching), `submitted`, `done` with `text`, or `unanswered` with `reason`. `?wait=true` waits. `404` for a message the server does not know: it keeps the last 1000, across restarts |
+| `GET /v1/messages/:id` | The message's status: `waiting` (batching), `submitted`, `done` with `text` and `definition`, or `unanswered` with `reason` (and `detail` when a [turn limit](#turn-limits) ended it). `?wait=true` waits. `404` for a message the server does not know: it keeps the last 1000, across restarts |
+| `GET /v1/definition` | What the agent runs on now: `{ revision, label?, model, instructions?, since, source }`; see [Changing an agent while it runs](#changing-an-agent-while-it-runs) |
+| `PUT /v1/definition` | Body `{ model?, instructions?, label? }`. `200` with the new definition; `400` for a bad body or a model that cannot be used |
+| `DELETE /v1/definition` | Go back to the config's definition. `200` with it |
+| `DELETE /v1/users/:name/conversation` | With `users`: erase that user's conversation. `200` with the report, `404` for an unknown user, `409` for the first owner or a storage that cannot be erased from; see [Erasure and retention](#erasure-and-retention) |
 | `GET /v1/transcript` | `{ items: [{ entryId, role, text }] }`: the active transcript's inputs (`user`), answers (`assistant`) and `send_to_user` messages |
 | `GET /v1/sent` | `{ sent: [{ to, cc, subject, text, at, approval }] }`: emails the agent sent with `send_email`, newest first, when `email.send` is set |
 | `GET /v1/memory` | `{ profile, logs, scratchpad, notes: [{ id, title, updatedAt }], skills: [{ name, description, source }] }`; see [Memory](#memory) |
@@ -612,7 +787,7 @@ A WebSocket client sends `{ "type": "message", "text": "...", "id": "..." }` and
 | --- | --- |
 | `{ type: "ready", agent }` | On connect |
 | `{ type: "accepted", id }` | An owner message was taken in and logged: a restart will not lose it |
-| `{ type: "answer", ids, status, text, answerId? }` | Owner messages were answered (`text` is the reason when `status` is `unanswered`). A steer and the input it joined share one answer, so two events can carry the same `answerId`; show it once |
+| `{ type: "answer", ids, status, text, answerId?, definition? }` | Owner messages were answered (`text` is the reason when `status` is `unanswered`). `definition` is the [definition](#changing-an-agent-while-it-runs) the turn ran on. A steer and the input it joined share one answer, so two events can carry the same `answerId`; show it once |
 | `{ type: "message", text }` | The agent called `send_to_user` |
 | `user` on the three above | With `users`: the user the event is for. A user's own WebSocket gets only theirs, and only an owner's gets `approval` |
 | `{ type: "approval", request }` | A gated tool call asks the owner; answer it with `POST /v1/approvals/:code` |
@@ -938,6 +1113,8 @@ Each line has the fields NeMo Gym reads, in OpenAI Responses API shape, plus gbo
   (see [Training an open-weights model](#training-an-open-weights-model)).
 - `--from <file>` reads rollouts from a JSONL file, such as an eval run's `rollouts.jsonl`, instead of an agent.
 - `gbot.requests` gives each model request's model, finish reason, tokens and `cost_usd` (at the model's catalog price).
+- `gbot.definition` is the definition the turn ran on, `{ revision, label?, mixed? }`; see
+  [Changing an agent while it runs](#changing-an-agent-while-it-runs).
 - `gbot.signals` counts tool calls and tool errors, and flags a turn that ended without an answer or with an error.
 - `--no-email-bodies` (or `?email_bodies=drop`) replaces the bodies of emails the agent received, and of emails it
   sent with `send_email`, with `[email body removed]`; subjects stay. It removes the emails themselves, not what the
@@ -3300,6 +3477,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `agentChoices` | `(agent) => AgentChange` | pi-durable agent choices for a conversation |
 | `agentExtensions` | `(agent) => Extension[]` | Every extension to install, in selection order |
 | `agentExtension` | `(agent) => Extension` | The agent's own extension, `gbot.agent.<name>`; the same object every call |
+| `redefineAgent` | `(agent, { model?, instructions? }) => AgentDefinition` | The same agent on another model or instructions (`null` for none), with the same extension; what `host.redefine()` runs |
 | `requireApproval` | `(tool, { timeoutMs? }?) => tool` | Each call waits for the owner's approval; see [Approvals](#approvals) |
 | `approvalOf` | `(tool) => { settings, tool } \| undefined` | The settings and original tool of a gated tool |
 | `requireReview` | `(tool) => tool` | Each call is checked by the server's auto-review, as `bash` is; see [Auto-review](#auto-review) |
@@ -3318,7 +3496,17 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `host.waitForTask` | `(id, context?) => Promise<SettledTask>` | Works across restarts |
 | `host.close` | `(context?) => Promise<void>` | Stops scheduling; unfinished work resumes on the next open |
 | `host.harness`, `host.root` | pi-durable `Harness` and root `Conversation` | Full pi-durable API |
-| `AskResult` | `{ status: "done", text, answerId? } \| { status: "unanswered", reason }` | `answerId` is the answer's entry |
+| `AskResult` | `{ status: "done", text, answerId?, definition? } \| { status: "unanswered", reason, detail? }` | `answerId` is the answer's entry; `definition` is what the turn ran on |
+| `host.definition`, `host.definitions` | `Definition`; `DefinitionSpan[]` | What the agent runs on now, and the last 100 definitions with their times; see [Changing an agent while it runs](#changing-an-agent-while-it-runs) |
+| `host.redefine` | `(change: DefinitionChange \| null, context?) => Promise<Definition>` | Change the model, instructions or label of the running agent; `null` goes back to the config's |
+| `host.definitionFor` | `(answeredAt, startedAt?) => TurnDefinition \| undefined` | The definition in force at a time, in epoch milliseconds |
+| `definitionRevision` | `(model, instructions?) => string` | The revision of a model and instructions |
+| `validateDefinitionChange`, `definitionAt`, `mergeOverride`, `DefinitionDoc` | | The checks and the stored document behind `redefine()` |
+| `Limits` | `new Limits({ maxSteps?, maxToolCalls? }, { onLog? })` | `extension` for the agent and `attach(host)`; `startGbot` makes it from `limits`. See [Turn limits](#turn-limits) |
+| `LIMIT_ENTRY`, `LimitRecord`, `limitFor`, `limitDetail`, `validateLimits` | | The `gbot.limit` entry, its data, and the limit that ended one input's run |
+| `Erasure` | `new Erasure({ host, storage, users, router, outputs?, computerRoots?, kept?, retention?, now?, onLog? })` | `erase(name)`, `sweep()`, `recover()`, `start()`, `close()`, `available`; `startGbot` makes it with `users`. See [Erasure and retention](#erasure-and-retention) |
+| `ErasureReport`, `RetentionSettings`, `UnknownUser`, `ErasureRefused`, `validateRetention` | | What an erasure reports and throws |
+| `registerDatabase`, `databaseOf`, `erasable` | `(storage, database, engine) => void`; `(storage) => StorageDatabase \| undefined`; `(storage) => boolean` | The SQL database behind a storage, which erasure deletes from; `openSqlite()` and `openPostgres()` register theirs |
 | `PendingInput` | `{ submissionId, requestId? }` | |
 | `startViewServer` | `({ vnc?, listen?, control?, token?, onLog? }?) => Promise<ViewServer>` | The live view; see [Watching the agent's screen](#watching-the-agents-screen) |
 | `ViewServer` | `{ url, host, port, token, control, close() }` | `url` includes the token |

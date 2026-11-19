@@ -4,6 +4,7 @@
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
 import type { Conversation, EntryRecord, Harness } from "@earendil-works/pi-durable";
+import { definitionRevision, type TurnDefinition } from "./definition.ts";
 import { FeedbackDoc, type RewardInfo, rewardOf, signalsForTurn, type TurnFeedback } from "./feedback.ts";
 import { HelpersDoc } from "./helpers.ts";
 
@@ -20,6 +21,8 @@ export interface RolloutOptions {
 	readonly dropEmailBodies?: boolean;
 	/** The feedback on the turns, which becomes their `reward`; `exportAgentRollouts()` reads the agent's own. */
 	readonly feedback?: readonly TurnFeedback[];
+	/** The agent's definitions (`AgentHost.definitions`), for the label of each turn's `gbot.definition`. */
+	readonly definitions?: readonly { readonly revision: string; readonly label?: string }[];
 }
 
 type Item = Record<string, unknown>;
@@ -97,6 +100,11 @@ export interface Rollout {
 			readonly error: boolean;
 		};
 		readonly email_bodies_dropped: boolean;
+		/**
+		 * The definition the turn ran on, read from the turn itself: the revision of its last request's model and of the
+		 * instructions in its prompt then. `mixed` when an earlier request of the turn ran on another.
+		 */
+		readonly definition?: TurnDefinition;
 		/** In the rollouts an eval run writes: the suite, case and sample the turn belongs to. */
 		readonly eval?: { readonly suite: string; readonly case: string; readonly sample: number };
 		/** Where an exported turn's reward came from, and the signals behind it; absent when it has none. */
@@ -241,7 +249,7 @@ export async function exportRollouts(
 		// The context of the turn's first request: everything up to the entry before its first answer.
 		const before = turnEntries[first - 1] as EntryRecord;
 		const view = await conversation.context(context, { at: before.id });
-		const { instructions, tools } = replaySystem(view.messages);
+		const { instructions, sections, tools } = replaySystem(view.messages);
 		const history = view.messages.filter((message) => message.role !== "system");
 		const inputItems: Item[] = [
 			...(instructions === "" ? [] : [message("developer", instructions)]),
@@ -253,6 +261,7 @@ export async function exportRollouts(
 			.flatMap((message) => toItems(message, redact, "output"));
 		const answers = after.filter((message) => message.role === "assistant") as AssistantLike[];
 		const last = answers.at(-1);
+		const definition = turnDefinition(sections.get(INSTRUCTIONS), after, options.definitions);
 		const model = last?.model ?? "";
 		const requests = answers.map((answer) => ({
 			model: answer.model,
@@ -337,6 +346,7 @@ export async function exportRollouts(
 					error: answers.some((answer) => answer.stopReason === "error" || answer.stopReason === "aborted"),
 				},
 				email_bodies_dropped: options.dropEmailBodies === true,
+				...(definition === undefined ? {} : { definition }),
 				...(info === undefined ? {} : { reward: info }),
 			},
 		});
@@ -353,6 +363,7 @@ type AssistantLike = {
 	role: "assistant";
 	content: { type: string; text?: string; thinking?: string; id?: string; name?: string; arguments?: unknown }[];
 	model: string;
+	provider?: string;
 	stopReason: string;
 	timestamp: number;
 	usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } };
@@ -376,8 +387,54 @@ function channelsOf(entry: EntryRecord): string[] {
 	return [...new Set(ids.map((id) => String(id).split(":")[0] ?? ""))];
 }
 
+const INSTRUCTIONS = "instructions";
+
+/**
+ * The definition a turn's requests ran on: each request's provider and model, and the instructions section in the
+ * prompt when it was made, which a system message in the middle of the turn can change.
+ */
+function turnDefinition(
+	instructions: string | undefined,
+	messages: readonly Message[],
+	known: RolloutOptions["definitions"],
+): TurnDefinition | undefined {
+	let section = instructions;
+	const revisions: string[] = [];
+	for (const message of messages) {
+		if (message.role === "system") {
+			const changed = message.sections?.[INSTRUCTIONS];
+			if (changed === null) section = undefined;
+			else if (changed !== undefined) section = changed;
+			continue;
+		}
+		if (message.role !== "assistant") continue;
+		const answer = message as unknown as AssistantLike;
+		if (answer.provider === undefined) return undefined;
+		revisions.push(definitionRevision({ provider: answer.provider, modelId: answer.model }, untagged(section)));
+	}
+	const revision = revisions.at(-1);
+	if (revision === undefined) return undefined;
+	const label = known?.findLast((each) => each.revision === revision)?.label;
+	return {
+		revision,
+		...(label === undefined ? {} : { label }),
+		...(revisions.some((each) => each !== revision) ? { mixed: true as const } : {}),
+	};
+}
+
+/** A section's text without the `<instructions>` tags pi-durable renders it in. */
+function untagged(section: string | undefined): string | undefined {
+	return section === undefined
+		? undefined
+		: (/^<instructions>\n([\s\S]*)\n<\/instructions>$/.exec(section)?.[1] ?? section);
+}
+
 /** The system prompt and tools in effect after the system messages so far, as pi-ai replays them. */
-function replaySystem(messages: readonly Message[]): { instructions: string; tools: Item[] } {
+function replaySystem(messages: readonly Message[]): {
+	instructions: string;
+	sections: ReadonlyMap<string, string>;
+	tools: Item[];
+} {
 	const content: string[] = [];
 	const sections = new Map<string, string>();
 	const tools = new Map<string, Item>();
@@ -400,7 +457,7 @@ function replaySystem(messages: readonly Message[]): { instructions: string; too
 		}
 		for (const tool of message.toolsRemoved ?? []) tools.delete((tool as { name: string }).name);
 	}
-	return { instructions: [...content, ...sections.values()].join("\n\n"), tools: [...tools.values()] };
+	return { instructions: [...content, ...sections.values()].join("\n\n"), sections, tools: [...tools.values()] };
 }
 
 function message(role: "developer" | "user" | "assistant", text: string): Item {

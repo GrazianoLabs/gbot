@@ -48,6 +48,17 @@ export {
 	resolveConfig,
 	type TelemetrySettings,
 } from "./config.ts";
+export { databaseOf, erasable, registerDatabase, type StorageDatabase, type StorageEngine } from "./database.ts";
+export {
+	type Definition,
+	type DefinitionChange,
+	DefinitionDoc,
+	type DefinitionSpan,
+	definitionAt,
+	definitionRevision,
+	type TurnDefinition,
+	validateDefinitionChange,
+} from "./definition.ts";
 export {
 	Delivery,
 	type DeliveryInput,
@@ -70,6 +81,15 @@ export {
 	recipients,
 	stripQuoted,
 } from "./email.ts";
+export {
+	Erasure,
+	type ErasureOptions,
+	ErasureRefused,
+	type ErasureReport,
+	type RetentionSettings,
+	UnknownUser,
+	validateRetention,
+} from "./erasure.ts";
 export {
 	type CaseContext,
 	type CaseRun,
@@ -205,6 +225,16 @@ export {
 	rolloutTranscript,
 	type Verdict,
 } from "./judges.ts";
+export {
+	LIMIT_ENTRY,
+	type LimitReason,
+	type LimitRecord,
+	Limits,
+	limitDetail,
+	limitFor,
+	type TurnLimits,
+	validateLimits,
+} from "./limits.ts";
 export {
 	computerScript,
 	type HeaderValue,

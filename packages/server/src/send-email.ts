@@ -39,7 +39,7 @@ export type SentEmail = {
 
 type Store = { emails: { [taskId: string]: SentEmail } };
 
-const SentDoc = defineDoc<Store>({
+export const SentDoc = defineDoc<Store>({
 	kind: "gbot.sent",
 	version: 1,
 	scope: "session",

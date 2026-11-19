@@ -13,6 +13,7 @@ import {
 import { Type } from "typebox";
 import type { AgentHost, AskResult } from "./agent-host.ts";
 import type { RouterSettings } from "./config.ts";
+import type { TurnDefinition } from "./definition.ts";
 
 /** Something that arrived for the agent on a channel. */
 export interface InboundMessage {
@@ -87,6 +88,8 @@ export type RouterEvent =
 			/** The answer, or why there is none. */
 			readonly text: string;
 			readonly answerId?: EntryId;
+			/** The definition the turn ran on, for an answer. */
+			readonly definition?: TurnDefinition;
 			/** The user the answer is for. */
 			readonly user?: string;
 	  }
@@ -104,7 +107,13 @@ export interface ObservedMessage {
 /** Where a message stands. */
 export type MessageStatus =
 	| { readonly id: string; readonly status: "waiting" | "submitted" }
-	| { readonly id: string; readonly status: "done"; readonly text: string }
+	| {
+			readonly id: string;
+			readonly status: "done";
+			readonly text: string;
+			/** The definition the turn ran on: the agent's model and instructions then, by revision and label. */
+			readonly definition?: TurnDefinition;
+	  }
 	| { readonly id: string; readonly status: "unanswered"; readonly reason: string; readonly detail?: string };
 
 /** Delivers the agent's `send_to_user` messages. Make one, pass `outbox.extension` to the agent, then subscribe. */
@@ -197,8 +206,7 @@ export interface MessageRouter {
  */
 export class Router implements MessageRouter {
 	readonly host: AgentHost;
-	/** The conversation its messages go to. Default: the agent's root conversation. */
-	readonly conversation: Conversation;
+	private target: Conversation;
 	readonly batchMs: number;
 	readonly maxBatch: number;
 	private readonly listeners = new Set<(event: RouterEvent) => void>();
@@ -222,7 +230,7 @@ export class Router implements MessageRouter {
 		} = {},
 	) {
 		this.host = host;
-		this.conversation = settings.conversation ?? host.root;
+		this.target = settings.conversation ?? host.root;
 		this.refuseBackground = settings.refuseBackground;
 		this.refuse = settings.refuse;
 		this.batchMs = settings.batchMs ?? 800;
@@ -234,6 +242,32 @@ export class Router implements MessageRouter {
 				(this.conversation.id === host.root.id && !host.isMain(conversationId));
 			if (own) this.emit({ type: "message", text });
 		});
+	}
+
+	/** The conversation its messages go to. Default: the agent's root conversation. */
+	get conversation(): Conversation {
+		return this.target;
+	}
+
+	/** Submit what is batched now and wait until pi-durable has stored it; the router keeps taking messages. */
+	async drain(): Promise<void> {
+		this.flush("owner");
+		this.flush("background");
+		while (this.running.size > 0) await Promise.allSettled([...this.running]);
+	}
+
+	/**
+	 * Send messages to another conversation from now on, and forget every message taken in for the old one, with its
+	 * answer. For a conversation that was erased: `drain()` first, and let no message in between.
+	 */
+	rebind(conversation: Conversation): void {
+		for (const priority of ["owner", "background"] as const) {
+			const batch = this.pending[priority];
+			if (batch?.timer !== undefined) clearTimeout(batch.timer);
+			this.pending[priority] = undefined;
+		}
+		this.records.clear();
+		this.target = conversation;
 	}
 
 	/** Listen to what the owner's clients should hear. Returns a function that stops listening. */
@@ -446,9 +480,7 @@ export class Router implements MessageRouter {
 	/** Take no more messages, submit what is batched now, and wait until pi-durable has stored it. */
 	async close(): Promise<void> {
 		this.closed = true;
-		this.flush("owner");
-		this.flush("background");
-		while (this.running.size > 0) await Promise.allSettled([...this.running]);
+		await this.drain();
 	}
 
 	private flush(priority: "owner" | "background"): void {
@@ -534,7 +566,14 @@ export class Router implements MessageRouter {
 		if (priority !== "owner") return;
 		this.emit(
 			result.status === "done"
-				? { type: "answer", ids: batch.ids, status: "done", text: result.text, answerId: result.answerId }
+				? {
+						type: "answer",
+						ids: batch.ids,
+						status: "done",
+						text: result.text,
+						answerId: result.answerId,
+						...(result.definition === undefined ? {} : { definition: result.definition }),
+					}
 				: { type: "answer", ids: batch.ids, status: "unanswered", text: result.reason },
 		);
 	}
@@ -593,7 +632,12 @@ export class Router implements MessageRouter {
 
 function toStatus(id: string, result: AskResult): MessageStatus {
 	return result.status === "done"
-		? { id, status: "done", text: result.text }
+		? {
+				id,
+				status: "done",
+				text: result.text,
+				...(result.definition === undefined ? {} : { definition: result.definition }),
+			}
 		: {
 				id,
 				status: "unanswered",

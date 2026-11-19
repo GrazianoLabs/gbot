@@ -8,6 +8,8 @@ import { type WebSocket, WebSocketServer } from "ws";
 import type { AgentHost } from "./agent-host.ts";
 import type { ApprovalRequest, Approvals } from "./approvals.ts";
 import type { Compaction } from "./compaction.ts";
+import { validateDefinitionChange } from "./definition.ts";
+import { type Erasure, ErasureRefused, UnknownUser } from "./erasure.ts";
 import { type Feedback, type TurnRef, thumbs } from "./feedback.ts";
 import { type GymEndpoint, GymError } from "./gym.ts";
 import type { Helpers } from "./helpers.ts";
@@ -48,6 +50,8 @@ export interface ApiAgent {
 	readonly usage?: Usage;
 	/** Serves its `/feedback` when given. */
 	readonly feedback?: Feedback;
+	/** Serves `DELETE /users/<name>/conversation` when given. */
+	readonly erasure?: Erasure;
 	/** Serves its `/gym/run` and `/gym/verify` when given. */
 	readonly gym?: GymEndpoint;
 	/** Serves `/oauth` (sign-ins to its OAuth MCP servers) when it has any. */
@@ -462,6 +466,7 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			const excluded = url.searchParams.getAll("exclude_user").flatMap((value) => value.split(","));
 			const result = await exportAgentRollouts(host.harness, host.root, {
 				agent: host.agent.name,
+				definitions: host.definitions,
 				...(users === undefined ? {} : { users: users.list }),
 				...(only === undefined ? {} : { user: only }),
 				...(excluded.length === 0 ? {} : { excludeUsers: excluded }),
@@ -531,6 +536,37 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 				...(body.note === undefined ? {} : { note: body.note as string }),
 			});
 			return json(response, 200, { ref, signal });
+		}
+
+		if (path === "/v1/definition") {
+			if (request.method === "GET") return json(response, 200, host.definition);
+			if (request.method === "DELETE") return json(response, 200, await host.redefine(null));
+			if (request.method !== "PUT") return json(response, 405, { error: "GET, PUT or DELETE" });
+			let body: unknown;
+			try {
+				body = JSON.parse(await readBody(request));
+			} catch (error) {
+				return json(response, 400, { error: `the body must be JSON: ${(error as Error).message}` });
+			}
+			try {
+				validateDefinitionChange(body);
+				return json(response, 200, await host.redefine(body));
+			} catch (error) {
+				return json(response, 400, { error: (error as Error).message });
+			}
+		}
+
+		const erased = /^\/v1\/users\/([^/]+)\/conversation$/.exec(path);
+		if (erased !== null) {
+			if (request.method !== "DELETE") return json(response, 405, { error: "DELETE" });
+			if (agent.erasure === undefined) return json(response, 404, { error: "this agent has no `users`" });
+			try {
+				return json(response, 200, await agent.erasure.erase(decodeURIComponent(erased[1] as string)));
+			} catch (error) {
+				if (error instanceof UnknownUser) return json(response, 404, { error: error.message });
+				if (error instanceof ErasureRefused) return json(response, 409, { error: error.message });
+				throw error;
+			}
 		}
 
 		if (usage !== undefined && request.method === "GET" && path === "/v1/usage") {
