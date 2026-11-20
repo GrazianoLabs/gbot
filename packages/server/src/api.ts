@@ -7,6 +7,7 @@ import type { EntryId, EntryRecord } from "@earendil-works/pi-durable";
 import { type WebSocket, WebSocketServer } from "ws";
 import type { AgentHost } from "./agent-host.ts";
 import type { ApprovalRequest, Approvals } from "./approvals.ts";
+import { type AuditActor, cleanActor } from "./audit.ts";
 import type { Compaction } from "./compaction.ts";
 import { validateDefinitionChange } from "./definition.ts";
 import { type Erasure, ErasureRefused, UnknownUser } from "./erasure.ts";
@@ -18,6 +19,7 @@ import type { Memory } from "./memory.ts";
 import { exportAgentRollouts, rolloutLines } from "./rollouts.ts";
 import { MessageConflict, type MessageRouter, type RouterEvent } from "./router.ts";
 import type { RoutineSpec, Routines } from "./routines.ts";
+import { type RuntimeUsers, UserConflict } from "./runtime-users.ts";
 import type { SendEmail } from "./send-email.ts";
 import type { TelemetryContext } from "./telemetry.ts";
 import type { Usage } from "./usage.ts";
@@ -52,6 +54,8 @@ export interface ApiAgent {
 	readonly feedback?: Feedback;
 	/** Serves `DELETE /users/<name>/conversation` when given. */
 	readonly erasure?: Erasure;
+	/** Serves `/users` and `/users/<name>` when given. */
+	readonly userAdmin?: RuntimeUsers;
 	/** Serves its `/gym/run` and `/gym/verify` when given. */
 	readonly gym?: GymEndpoint;
 	/** Serves `/oauth` (sign-ins to its OAuth MCP servers) when it has any. */
@@ -236,6 +240,15 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		return handleAgent(request, response, url, agent, path, user);
 	}
 
+	/** Who an API request acts as, for the audit trail: the token's holder, and whom the caller says it acts for. */
+	function actorOf(request: IncomingMessage, user: User | undefined): AuditActor {
+		const onBehalfOf = cleanActor(request.headers["x-gbot-actor"]);
+		return {
+			actor: user === undefined ? "server" : `user:${user.name}`,
+			...(onBehalfOf === undefined ? {} : { onBehalfOf }),
+		};
+	}
+
 	async function handleAgent(
 		request: IncomingMessage,
 		response: ServerResponse,
@@ -272,11 +285,22 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		}
 
 		if (request.method === "POST" && path === "/v1/messages") {
-			let body: { text?: unknown; id?: unknown; wait?: unknown };
+			let body: { text?: unknown; id?: unknown; wait?: unknown; user?: unknown };
 			try {
 				body = JSON.parse(await readBody(request)) as typeof body;
 			} catch (error) {
 				return json(response, 400, { error: `the body must be JSON: ${(error as Error).message}` });
+			}
+			// The server's token may write as any user: an application in front of the agent speaks for its customers.
+			let as = user?.name;
+			if (body.user !== undefined) {
+				if (user !== undefined && body.user !== user.name) {
+					return json(response, 403, { error: "only the server's token may send a message as another user" });
+				}
+				if (typeof body.user !== "string" || users?.users.get(body.user) === undefined) {
+					return json(response, 404, { error: `no user ${String(body.user)}` });
+				}
+				as = body.user;
 			}
 			if (typeof body.text !== "string" || body.text.trim() === "") {
 				return json(response, 400, { error: "`text` must be a non-empty string" });
@@ -290,7 +314,7 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 					channel: "http",
 					id: body.id,
 					text: body.text,
-					...(user === undefined ? {} : { user: user.name }),
+					...(as === undefined ? {} : { user: as }),
 				});
 			} catch (error) {
 				if (error instanceof MessageConflict) return json(response, 409, { id: error.id, error: error.message });
@@ -540,7 +564,7 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 
 		if (path === "/v1/definition") {
 			if (request.method === "GET") return json(response, 200, host.definition);
-			if (request.method === "DELETE") return json(response, 200, await host.redefine(null));
+			if (request.method === "DELETE") return json(response, 200, await host.redefine(null, actorOf(request, user)));
 			if (request.method !== "PUT") return json(response, 405, { error: "GET, PUT or DELETE" });
 			let body: unknown;
 			try {
@@ -550,10 +574,25 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			}
 			try {
 				validateDefinitionChange(body);
-				return json(response, 200, await host.redefine(body));
+				return json(response, 200, await host.redefine(body, actorOf(request, user)));
 			} catch (error) {
 				return json(response, 400, { error: (error as Error).message });
 			}
+		}
+
+		if (request.method === "GET" && path === "/v1/audit") {
+			const after = Number(url.searchParams.get("after") ?? 0);
+			const limit = Number(url.searchParams.get("limit") ?? 200);
+			if (!Number.isInteger(after) || after < 0 || !Number.isInteger(limit) || limit < 1 || limit > 1000) {
+				return json(response, 400, { error: "after must be 0 or more, and limit from 1 to 1000" });
+			}
+			return json(response, 200, {
+				events: await host.audit.events({ after, limit }),
+				head: await host.audit.head(),
+			});
+		}
+		if (request.method === "GET" && path === "/v1/audit/verify") {
+			return json(response, 200, await host.audit.verify());
 		}
 
 		const erased = /^\/v1\/users\/([^/]+)\/conversation$/.exec(path);
@@ -561,10 +600,54 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			if (request.method !== "DELETE") return json(response, 405, { error: "DELETE" });
 			if (agent.erasure === undefined) return json(response, 404, { error: "this agent has no `users`" });
 			try {
-				return json(response, 200, await agent.erasure.erase(decodeURIComponent(erased[1] as string)));
+				const name = decodeURIComponent(erased[1] as string);
+				return json(response, 200, await agent.erasure.erase(name, "request", actorOf(request, user)));
 			} catch (error) {
 				if (error instanceof UnknownUser) return json(response, 404, { error: error.message });
 				if (error instanceof ErasureRefused) return json(response, 409, { error: error.message });
+				throw error;
+			}
+		}
+
+		const named = /^\/v1\/users(?:\/([^/]+))?$/.exec(path);
+		if (named !== null) {
+			const admin = agent.userAdmin;
+			if (admin === undefined) return json(response, 404, { error: "this agent has no `users`" });
+			if (named[1] === undefined) {
+				if (request.method !== "GET") return json(response, 405, { error: "GET" });
+				return json(response, 200, { users: admin.list() });
+			}
+			const name = decodeURIComponent(named[1]);
+			if (request.method === "GET") {
+				const found = admin.get(name);
+				return found === undefined ? json(response, 404, { error: `no user ${name}` }) : json(response, 200, found);
+			}
+			if (request.method !== "PUT" && request.method !== "DELETE") {
+				return json(response, 405, { error: "GET, PUT or DELETE" });
+			}
+			// Who may talk to the agent is the application's to say, with the server's token; not a user's, an owner's
+			// included.
+			if (user !== undefined) {
+				return json(response, 403, { error: "only the server's token may make, change or remove users" });
+			}
+			try {
+				if (request.method === "DELETE")
+					return json(response, 200, await admin.remove(name, actorOf(request, user)));
+				let change: unknown;
+				try {
+					const text = await readBody(request);
+					change = text.trim() === "" ? {} : JSON.parse(text);
+				} catch (error) {
+					return json(response, 400, { error: `the body must be JSON: ${(error as Error).message}` });
+				}
+				const result = await admin.put(name, change as never, actorOf(request, user));
+				return json(response, result.created ? 201 : 200, result.user);
+			} catch (error) {
+				if (error instanceof UnknownUser) return json(response, 404, { error: error.message });
+				if (error instanceof ErasureRefused || error instanceof UserConflict) {
+					return json(response, 409, { error: error.message });
+				}
+				if (error instanceof TypeError) return json(response, 400, { error: error.message });
 				throw error;
 			}
 		}
@@ -577,6 +660,15 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			return json(response, 200, await usage.report(days));
 		}
 		if (request.method === "GET" && path === "/v1/transcript") {
+			// The server's token and an owner's may read any user's: `?user=<name>`.
+			const asked = url.searchParams.get("user");
+			if (asked !== null && asked !== user?.name) {
+				if (user !== undefined && user.role !== "owner") {
+					return json(response, 403, { error: `${user.name} (${user.role}) may only read their own transcript` });
+				}
+				if (users?.users.get(asked) === undefined) return json(response, 404, { error: `no user ${asked}` });
+				return json(response, 200, { items: await conversationTranscript(users.conversation(asked)) });
+			}
 			const conversation = user === undefined || users === undefined ? host.root : users.conversation(user.name);
 			return json(response, 200, { items: await conversationTranscript(conversation) });
 		}

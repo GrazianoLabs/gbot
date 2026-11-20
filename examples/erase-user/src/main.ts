@@ -3,6 +3,7 @@
 // card number is no longer anywhere in the SQLite file while Bob's still is, and her next message starts a
 // conversation that knows nothing of the old one. Then `retention` erases Bob's once it has been idle long enough
 // (a fraction of a second here; `idleDays: 30` in a real config). The first owner's conversation is never erased.
+// The audit trail keeps two events for each erasure, with who asked and the counts, and none of what was erased.
 //
 // Offline the model is scripted: it says how many messages its conversation holds. With ANTHROPIC_API_KEY set the
 // agent runs on Claude Haiku 5.5 (GBOT_MODEL overrides).
@@ -13,7 +14,14 @@ import { join } from "node:path";
 import { createModels, type Models, type Provider } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { defineAgent } from "@gbot/sdk";
-import { type ErasureReport, gbotModels, resolveConfig, startGbot } from "@gbot/server";
+import {
+	type AuditEvent,
+	type AuditVerdict,
+	type ErasureReport,
+	gbotModels,
+	resolveConfig,
+	startGbot,
+} from "@gbot/server";
 
 const live = Boolean(process.env.ANTHROPIC_API_KEY);
 
@@ -111,7 +119,8 @@ try {
 
 	const response = await fetch(`${gbot.api.url}/v1/users/ann/conversation`, {
 		method: "DELETE",
-		headers: { authorization: `Bearer ${tokens.server}` },
+		// The caller names the staff member it acts for; the audit trail keeps it.
+		headers: { authorization: `Bearer ${tokens.server}`, "x-gbot-actor": "staff:maria" },
 	});
 	const report = (await response.json()) as ErasureReport;
 	show(report);
@@ -130,6 +139,25 @@ try {
 	await ask("ann", "Still there?");
 	for (const each of (await gbot.erasure?.sweep()) ?? []) show(each);
 	console.log(`card numbers in the database file: ${await onDisk()}`);
+
+	// The audit trail outlives what it describes: who erased whose conversation, and how much, with no content.
+	const audit = async <T>(path: string): Promise<T> =>
+		(await (
+			await fetch(`${gbot.api.url}${path}`, { headers: { authorization: `Bearer ${tokens.server}` } })
+		).json()) as T;
+	const trail = await audit<{ events: AuditEvent[] }>("/v1/audit");
+	for (const event of trail.events) {
+		const who = event.onBehalfOf === undefined ? event.actor : `${event.actor} for ${event.onBehalfOf}`;
+		const erased = event.data.erased as { entries: number } | undefined;
+		const what = erased === undefined ? "" : `, entries erased: ${erased.entries > 0}`;
+		console.log(`audit ${event.seq}: ${event.type} of ${event.data.user} (${event.data.reason}) by ${who}${what}`);
+	}
+	const text = JSON.stringify(trail);
+	const verdict = await audit<AuditVerdict>("/v1/audit/verify");
+	console.log(
+		`the audit trail: ${verdict.events} events, chain intact: ${verdict.ok}, ` +
+			`card numbers in it: ${text.includes(cards.ann) || text.includes(cards.bob)}`,
+	);
 } finally {
 	await gbot.close();
 	await rm(dir, { recursive: true, force: true });

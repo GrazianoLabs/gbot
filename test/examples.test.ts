@@ -127,9 +127,37 @@ describe("examples", () => {
 		expect(out).toMatch(new RegExp(`revisions in the rollouts: ${config}, [0-9a-f]{12}, ${changed}`));
 		expect(out).toContain(`after DELETE: revision ${config}, model faux-small, from the config`);
 		expect(out).toMatch(new RegExp(`owner: Thanks\\.\\n.*\\n {5}ran on ${config}\\n`));
+		expect(out).toContain(
+			`audit 1: definition.changed by server for staff:maria, ${config} -> ${announced} (kb-only-1)`,
+		);
+		expect(out).toContain(`audit 3: definition.changed by server for staff:maria, ${changed} -> ${config}\n`);
+		expect(out).toContain("the audit trail: 3 events, each chained to the one before: true");
 	});
 
-	it("erase-user removes one customer's conversation from the database file", async () => {
+	it("sampling sends an agent's sampling settings and records them for every turn", async () => {
+		const out = await example("sampling");
+		const start = /at start: revision ([0-9a-f]{12}), sampling \{"temperature":0,"maxTokens":400\}/.exec(out)?.[1];
+		const plain = /without settings: revision ([0-9a-f]{12})/.exec(out)?.[1];
+		const changed = /after PUT: revision ([0-9a-f]{12}), sampling \{"temperature":0.7\}/.exec(out)?.[1];
+		expect(start).toBeDefined();
+		expect(new Set([start, plain, changed]).size).toBe(3);
+		expect(out).toContain(`-> I was asked with temperature 0 and maxTokens 400.\n     ran on ${start}`);
+		expect(out).toContain(`-> I was asked with temperature 0.7 and maxTokens undefined.\n     ran on ${changed}`);
+		expect(out).toContain("a temperature of 3: sampling.temperature must be a number from 0 to 2");
+		expect(out).toContain(
+			"temperature 0 on claude-sonnet-5-5: desk: anthropic/claude-sonnet-5-5 takes no `temperature`",
+		);
+		expect(out).toContain(
+			"temperature 0 on claude-haiku-5-5: desk: anthropic/claude-haiku-5-5 takes no `temperature`",
+		);
+		expect(out).toContain("thinkingLevel low on claude-sonnet-5-5: accepted");
+		expect(out).toContain(`rollout 1: revision ${start}, sampling {"temperature":0,"maxTokens":400}`);
+		expect(out).toContain(`rollout 2: revision ${changed}, sampling {"temperature":0.7}`);
+		expect(out).toContain('audit 1: definition.changed by config, sampling {"temperature":0,"maxTokens":400}');
+		expect(out).toContain('audit 2: definition.changed by server for staff:maria, sampling {"temperature":0.7}');
+	});
+
+	it("erase-user removes one customer's conversation from the database file and audits it", async () => {
 		const out = await example("erase-user");
 		expect(out).toContain("card numbers in the database file: ann's and bob's");
 		expect(out).toContain("erased ann's conversation (request): 1 conversation, 2 inputs, 2 logged messages;");
@@ -139,7 +167,40 @@ describe("examples", () => {
 		expect(out).toContain("ann: Hello again.\n  -> Noted. That is message 1 of this conversation.");
 		expect(out).toContain("erasing the first owner: 409");
 		expect(out).toContain("erased bob's conversation (retention): 1 conversation, 1 inputs, 1 logged messages;");
-		expect(out.trimEnd().endsWith("card numbers in the database file: nobody's")).toBe(true);
+		expect(out).toContain("card numbers in the database file: nobody's\naudit 1:");
+		expect(out).toContain("audit 1: conversation.erasure_started of ann (request) by server for staff:maria\n");
+		expect(out).toContain(
+			"audit 2: conversation.erased of ann (request) by server for staff:maria, entries erased: true",
+		);
+		expect(out).toContain("audit 4: conversation.erased of bob (retention) by retention, entries erased: true");
+		expect(out.trimEnd().endsWith("the audit trail: 4 events, chain intact: true, card numbers in it: false")).toBe(
+			true,
+		);
+	});
+
+	it("runtime-users makes, changes and removes users of a running agent and audits it", async () => {
+		const out = await example("runtime-users");
+		expect(out).toContain("PUT cust-17: 201, guest, budget $2 a day");
+		expect(out).toContain("cust-17: Did you get that?\n  -> Noted. That is message 2 of this conversation.");
+		expect(out).toContain("cust-18: Hello.\n  -> Noted. That is message 1 of this conversation.");
+		expect(out).toContain("users: supervisor (owner, config), cust-17 (guest, api), cust-18 (guest, api)");
+		expect(out).toContain("PUT cust-18 again: 200, member");
+		expect(out).toContain("PUT supervisor: 409, supervisor is a user of the config file");
+		expect(out).toContain(
+			"after a restart: supervisor (owner, config), cust-17 (guest, api), cust-18 (member, api)\n" +
+				"cust-17: Still there?\n  -> Noted. That is message 3 of this conversation.",
+		);
+		expect(out).toContain(
+			"the card number is in the database file: true\n" +
+				"DELETE cust-17: 200, erased 1 conversation (removed), entries gone: true\n" +
+				"the card number is in the database file: false\n" +
+				"cust-17: Hello again.\n  -> 404 no user cust-17\n" +
+				"users: supervisor (owner, config), cust-18 (member, api)\n",
+		);
+		expect(out).toContain("audit 1: user.created of cust-17 by server for staff:maria");
+		expect(out).toContain("audit 3: user.changed of cust-18 by server for staff:maria");
+		expect(out).toContain("audit 4: user.removed of cust-17 by server for staff:maria");
+		expect(out.trimEnd().endsWith("audit 5: conversation.erased of cust-17 by server for staff:maria")).toBe(true);
 	});
 
 	it("user-computers runs each user's tools in an account of their own", async () => {
@@ -739,7 +800,10 @@ describe("examples", () => {
 		expect(out).toContain("agent to the user: Rome.");
 		expect(out).toContain("agent to the user: The Po.");
 		expect(out).toContain("agent: 42.");
-		expect(out).toContain("helpers: cities (researcher, idle), rivers (general, idle), math (general, idle)");
+		// The two background helpers start from one model response, at the same time: either may be listed first.
+		expect(out).toMatch(
+			/^helpers: (cities \(researcher, idle\), rivers \(general, idle\)|rivers \(general, idle\), cities \(researcher, idle\)), math \(general, idle\)$/m,
+		);
 		expect(out).toContain("rollout lead/cities: started by the agent's turn 0");
 		expect(out).toContain("rollout lead/math: started by the agent's turn 3");
 	});

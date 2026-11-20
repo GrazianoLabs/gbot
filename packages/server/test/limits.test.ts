@@ -10,10 +10,12 @@ import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	defineConfig,
+	exportAgentRollouts,
 	type Gbot,
 	LIMIT_ENTRY,
 	type LimitRecord,
 	type MessageStatus,
+	type Rollout,
 	resolveConfig,
 	startGbot,
 	type TurnLimits,
@@ -156,6 +158,28 @@ describe("turn limits", () => {
 		// The conversation takes the next message as usual.
 		expect(await ask("hello")).toMatchObject({ status: "done", text: "done after 0 dig(s)" });
 		expect(await ask("dig 1")).toMatchObject({ status: "done", text: "done after 1 dig(s)" });
+	});
+
+	it("exports a turn a limit ended as a rollout, with the limit and what the turn did", async () => {
+		await start({ maxSteps: 3 });
+		await ask("dig forever");
+		await ask("dig 1");
+		const host = (gbot as Gbot).host;
+		const { rollouts, skipped } = await exportAgentRollouts(host.harness, host.root, { agent: "digger" });
+		expect(skipped).toBe(0);
+		expect(rollouts).toHaveLength(2);
+		const [capped, next] = rollouts as [Rollout, Rollout];
+		expect(capped.gbot.limit).toEqual({ reason: "step_limit", limit: 3 });
+		expect(capped.gbot.signals).toMatchObject({ tool_calls: 2, unanswered: true });
+		// The two requests whose calls ran are there with their results; the third, whose calls did not run, is not.
+		expect(capped.gbot.requests).toHaveLength(2);
+		const types = capped.response.output.map((item) => item.type);
+		expect(types.filter((type) => type === "function_call")).toHaveLength(2);
+		expect(types.filter((type) => type === "function_call_output")).toHaveLength(2);
+		// The next turn is whole, and its context holds the capped one.
+		expect(next.gbot.limit).toBeUndefined();
+		expect(next.gbot.signals).toMatchObject({ tool_calls: 1, unanswered: false });
+		expect(JSON.stringify(next.responses_create_params.input)).toContain("dig forever");
 	});
 
 	it("ends a turn that asks for more tool calls than it may make, and runs none of that request's", async () => {

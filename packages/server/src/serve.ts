@@ -38,6 +38,7 @@ import { checkModels, gbotModels, type ModelUse } from "./providers.ts";
 import { Reviewer } from "./review.ts";
 import { type MessageRouter, Outbox, Router } from "./router.ts";
 import { Routines } from "./routines.ts";
+import { RuntimeUsers } from "./runtime-users.ts";
 import { Secrets } from "./secrets.ts";
 import { SendEmail } from "./send-email.ts";
 import { TelegramChannel } from "./telegram.ts";
@@ -101,6 +102,8 @@ export interface GbotAgent {
 	readonly limits?: Limits;
 	/** Erasure of users' conversations, on request and by `retention`, when the config has `users`. */
 	readonly erasure?: Erasure;
+	/** Making, changing and removing users while the server runs, when the config has `users`. */
+	readonly userAdmin?: RuntimeUsers;
 	/** The agent's MCP servers, when `mcp` is set. */
 	readonly mcp?: Mcp;
 	readonly email?: EmailChannel;
@@ -144,6 +147,8 @@ export interface Gbot {
 	readonly feedback?: Feedback;
 	/** The first agent's erasure, when its config has `users`. */
 	readonly erasure?: Erasure;
+	/** The first agent's users as an application manages them, when its config has `users`. */
+	readonly userAdmin?: RuntimeUsers;
 	/** Spans and metrics of every agent: `prometheus()` is what `/metrics` serves. */
 	readonly telemetry: GbotTelemetry;
 	/** One agent by name. */
@@ -277,6 +282,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 		usage: first.usage,
 		feedback: first.feedback,
 		erasure: first.erasure,
+		userAdmin: first.userAdmin,
 		telemetry,
 		agent: (name) => agents.find((agent) => agent.name === name),
 		close: async () => {
@@ -484,6 +490,7 @@ async function openAgent(
 	feedback?.attach(host);
 	feedback?.watch({ router, approvals });
 	let erasure: Erasure | undefined;
+	let userAdmin: RuntimeUsers | undefined;
 	let gym: GymEndpoint | undefined;
 	let email: EmailChannel | undefined;
 	let telegram: TelegramChannel | undefined;
@@ -512,6 +519,16 @@ async function openAgent(
 			});
 			// An erasure the last process was cut off in is finished before anything else reads the storage.
 			await erasure.recover();
+			userAdmin = new RuntimeUsers({
+				host,
+				users,
+				router,
+				erasure,
+				newRouter: (name, conversation) =>
+					new Router(host, { ...routerSettings, conversation, refuse: () => users.refusal(name) }),
+				now: options.now,
+				onLog,
+			});
 		}
 		await router.restore();
 		if (entry.email !== undefined) {
@@ -586,6 +603,7 @@ async function openAgent(
 		usage,
 		feedback,
 		erasure,
+		userAdmin,
 		gym,
 		env,
 		userEnvs,

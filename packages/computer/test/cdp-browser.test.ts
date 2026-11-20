@@ -58,7 +58,7 @@ describe.skipIf(executable === undefined)("cdpBrowser with Chrome", () => {
 		base = `http://127.0.0.1:${port()}`;
 		chrome = await launchChrome(executable as string);
 		browser = cdpBrowser({ endpoint: chrome.endpoint });
-	}, 30_000);
+	}, 60_000);
 
 	afterAll(async () => {
 		browser?.close();

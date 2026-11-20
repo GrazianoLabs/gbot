@@ -489,7 +489,7 @@ starts gets that user's tools.
 | --- | --- | --- |
 | Email | Mail from any user's `email` addresses, DKIM- or SPF-checked as before | A reply to the sender |
 | Telegram | Private messages from any user's `telegram` IDs. With `telegram.groups`, also a user's message in a group the bot was added to that mentions the bot (`@<bot>`, `botUsername` or asked of Telegram at start) or replies to it | The same chat. A group message is background work, so the agent answers it with `send_to_user`, in the user's private chat, if at all |
-| HTTP and WebSocket | The server's token, as the first owner; a user's `token`, as that user | An owner's token reaches every route; a member's or a guest's only `POST /v1/messages`, `GET /v1/messages/:id` (their own), `GET /v1/transcript` (their own), `/v1/approvals` (the requests they may decide) and `/v1/events`, which carries only their own events and those requests. Other routes answer `403` |
+| HTTP and WebSocket | The server's token, as the first owner, or as the user a message names (`"user"`; see [Users at run time](#users-at-run-time)); a user's `token`, as that user | An owner's token reaches every route; a member's or a guest's only `POST /v1/messages`, `GET /v1/messages/:id` (their own), `GET /v1/transcript` (their own), `/v1/approvals` (the requests they may decide) and `/v1/events`, which carries only their own events and those requests. Other routes answer `403` |
 
 **Approvers.** Owners decide every request. `approvals.approvers` names other users who may decide a tool's requests,
 by tool name (`mcp__github__*` matches by prefix); they hear about those requests on their first email address and
@@ -524,12 +524,98 @@ a conversation of their own, the guest's call to the family calendar is refused,
 `/v1/routines`, and the export counts each user's turns. [user-computers](../examples/user-computers/src/main.ts) shows
 the owner working as the machine's account and a member as `gbot-ann`, on a Firecracker VM with `GBOT_FC=1`.
 
+### Users at run time
+
+The config lists the people an agent serves from its start. An application in front of the agent, such as a help
+desk with a conversation for each customer, makes and removes users while the server runs. The config needs `users`
+with at least its owner; the rest is the API, with the server's token:
+
+```bash
+# A customer arrives: a guest with a conversation of their own and two dollars a day.
+curl -s -X PUT localhost:8080/v1/users/cust-17 -H "Authorization: Bearer $GBOT_TOKEN" -H 'x-gbot-actor: staff:maria' \
+  -H 'content-type: application/json' -d '{"budget":{"dailyUsd":2}}'
+# The application writes as the customer, and reads their conversation.
+curl -s 'localhost:8080/v1/messages?wait=true' -H "Authorization: Bearer $GBOT_TOKEN" \
+  -H 'content-type: application/json' -d '{"user":"cust-17","text":"Where is my refund?"}'
+curl -s 'localhost:8080/v1/transcript?user=cust-17' -H "Authorization: Bearer $GBOT_TOKEN"
+# The customer leaves: the user goes, and their conversation is erased.
+curl -s -X DELETE localhost:8080/v1/users/cust-17 -H "Authorization: Bearer $GBOT_TOKEN"
+```
+
+```json
+{
+  "name": "cust-17",
+  "role": "guest",
+  "source": "api",
+  "token": false,
+  "email": [],
+  "telegram": [],
+  "budget": { "dailyUsd": 2 },
+  "conversation": 3,
+  "spentTodayUsd": 0,
+  "created": "2026-11-19T10:00:00.000Z"
+}
+```
+
+| Route | Does |
+| --- | --- |
+| `GET /v1/users` | `{ users: [user] }`: the config's users, then those made with the API. The server's token or an owner's |
+| `GET /v1/users/:name` | One user, or `404` |
+| `PUT /v1/users/:name` | Body `{ role?, token?, tools?, budget? }`, or none. Makes the user (`201`) or changes one made with the API (`200`); answers with the user once the change is stored, so the next request may write as them. The server's token only |
+| `DELETE /v1/users/:name` | Removes a user made with the API and erases their conversation. `200` with the [erasure report](#erasure-and-retention), `reason: "removed"`. The server's token only |
+
+| Field | For a new user | Notes |
+| --- | --- | --- |
+| `role` | `guest` | `member` or `guest`, with the tools of [Users and roles](#users-and-roles). Owners are the config's |
+| `token` | none | An API token of the user's own, at least 16 characters, for a client that talks to gbot itself. gbot stores its SHA-256 and never shows it; `"token": true` says the user has one. Most applications give none and write with the server's token and `"user"` |
+| `tools` | the role's | `{ allow?, deny? }`, as in the config |
+| `budget` | none | `{ dailyUsd }`: the user's own daily limit |
+
+For a user who is there already, a field left out keeps its value and `null` removes it, so `PUT` with
+`{"role":"member"}` changes the role alone. A new role or tool policy applies from the user's next turn.
+
+- **Kept with the agent.** The users are a document in the agent's storage, written in the same commit as the user's
+  new conversation. After a restart they are there again, with their conversations, and nothing has to be made again.
+- **Config wins.** `PUT` and `DELETE` of a user the config lists answer `409`: change the config, and restart. If a
+  later config lists a name that was made with the API, the user becomes the config's and keeps their conversation.
+- **Over HTTP only.** A user made with the API has no email address or Telegram ID (`400`): those channels learn
+  their addresses at start. List in the config whoever writes by email or Telegram.
+- **Who may.** Only the server's token makes, changes and removes users: an owner's token reads the list, and a
+  member's or guest's gets `403`. With the server's token, `POST /v1/messages` takes `"user": "<name>"` and
+  `GET /v1/transcript` takes `?user=<name>` (an owner's token may read any transcript too); a user's own token
+  writes and reads as that user only.
+- **Removal is erasure.** `DELETE` refuses the user's new messages, ends what their conversation was doing, removes
+  the user and marks the conversation for erasure in one commit, then deletes its rows as in
+  [Erasure and retention](#erasure-and-retention). A server killed in between finishes at its next start. Afterwards
+  the name is unknown (`404`) and may be made again, with an empty conversation. It needs a storage gbot can erase
+  from (`409` otherwise). `DELETE /v1/users/:name/conversation` and `retention` erase such a user's conversation and
+  leave the user; retention does not remove users, so remove the ones you are done with.
+- **Audit.** Each change is an event in [the audit trail](#the-audit-trail), in the same commit: `user.created`,
+  `user.changed` and `user.removed`, each with who did it, for whom (`x-gbot-actor`), and the user's role, tools and
+  budget. A token is recorded as `true` or `false`. A `PUT` that changes nothing is not an event.
+- **Rollouts.** A run-time user's turns are in `GET /v1/rollouts` like anyone's, with `gbot.user`; export what you
+  may keep before you remove the user.
+
+**How many.** Each user is a conversation and a router in the server's memory. On one core with SQLite, making 1,000
+users took 2.6 seconds and a start with them 0.4 seconds; with 5,000, a start took 2 seconds and making one more 10
+milliseconds, since each change writes the whole document. gbot refuses more than 10,000 users made with the API
+(`409`). Past a few thousand active customers, remove users when their case closes, or run more than one agent.
+
+From a program: `gbot.userAdmin` (or `gbot.agent(name).userAdmin`) is a `RuntimeUsers`: `list()`, `get(name)`,
+`put(name, change?, by?)`, which resolves with `{ created, user }`, and `remove(name, by?)`, which resolves with the
+report. They throw `TypeError` for settings that would not work, `UserConflict`, `UnknownUser` and `ErasureRefused`.
+
+Example: [runtime-users](../examples/runtime-users/src/main.ts) makes two customers on a running care desk, writes
+as each with the server's token, changes one's role, restarts, removes a customer and shows that their card number
+is gone from the database file, and prints the audit trail of all of it.
+
 ### Erasure and retention
 
 A user's conversation can be erased: on request, with `DELETE /v1/users/<name>/conversation` or
 `gbot.erasure.erase(name)`, and by age, with `retention`. Both need `users`, since a conversation is erased as a whole
 and a user's is the unit. The user stays in the config and keeps their role, addresses and token; they get a new,
-empty conversation, and the agent remembers nothing of the old one.
+empty conversation, and the agent remembers nothing of the old one. A user made with the API can also be removed
+altogether, conversation included: [Users at run time](#users-at-run-time).
 
 ```typescript
 export default defineConfig({
@@ -587,6 +673,16 @@ for the agent. An erasure goes in this order, and each step holds if the process
 | The user's sign-ins to OAuth MCP servers, and their daily spending totals | No |
 | Telemetry and rollouts already exported, the server's logs, backups of the storage | No: they are outside gbot |
 | What SendGrid, Telegram and the model's provider hold of the messages, and approval requests already sent to the owners | No: ask them |
+
+**Rollouts.** An erased conversation's turns are gone from the rollout export too, which is the point. Export what
+you may keep before you erase it: `GET /v1/rollouts?user=<name>` gives one user's turns. Afterwards the export works
+as before: everyone else's turns, and the user's new ones. Retention erases without asking, so an agent whose
+rollouts are collected for evaluation or training needs an export on a schedule shorter than `idleDays`, or no
+`retention`.
+
+**Audit.** Each erasure writes two events to [the audit trail](#the-audit-trail): `conversation.erasure_started`,
+and `conversation.erased` with the report's numbers. The trail is not erased, and holds nothing of the conversation
+but its ID and the user's name.
 
 The report's `kept` lists what applies to the agent. The first owner's conversation is the agent's root, where its
 routines run, and is never erased: `409`. So an agent whose customers must be erasable gives each of them a user
@@ -687,6 +783,10 @@ a restart. The conversation gets a `gbot.limit` entry (`{ reason, limit, steps, 
 work the turn did, and takes the next message as usual. Nothing is sent to the user in place of the answer: the
 caller decides what an unanswered message means, such as handing the conversation to a person.
 
+A turn a limit ended is exported like any other: its rollout holds the requests whose tool calls ran, with their
+results, `gbot.signals.unanswered` is `true`, and `gbot.limit` is `{ reason, limit }`. The last response, whose
+calls did not run, is counted in the `gbot.limit` entry and not kept.
+
 The counts are read from the transcript at every request, so they hold across a restart in the middle of a turn. A
 request that failed and was retried is not a step. A message that steers a running turn joins that turn and its
 counts. Each limit is off unless set, and both apply to every conversation of the agent, routines included. A
@@ -698,7 +798,8 @@ model answers in two goes through, and one it would dig at forever ends `unanswe
 
 ### Changing an agent while it runs
 
-An agent's model and instructions can be changed without a restart, and every turn says which definition it ran on:
+An agent's model, instructions and [sampling settings](#sampling-settings) can be changed without a restart, and
+every turn says which definition it ran on:
 
 ```bash
 curl -s localhost:8080/v1/definition -H "Authorization: Bearer $GBOT_TOKEN"
@@ -717,31 +818,191 @@ curl -s -X PUT localhost:8080/v1/definition -H "Authorization: Bearer $GBOT_TOKE
 }
 ```
 
-- **What can change.** `model`, `instructions` (`null` for none) and `label`. A field left out keeps what the agent
-  runs on now. Tools, extensions and tasks are code, and change with a restart.
-- **The revision** names the model and the instructions: 12 hex digits of the SHA-256 of
-  `<provider>/<modelId>\n<instructions>`. The same pair has the same revision on every server, and
-  `definitionRevision(model, instructions)` computes it beforehand. `label` is your own name for the definition, such
-  as a release ID, reported next to the revision.
+- **What can change.** `model`, `instructions` (`null` for none), `sampling` (`null` for none) and `label`. A field
+  left out keeps what the agent runs on now. Tools, extensions and tasks are code, and change with a restart.
+- **The revision** names the model, the instructions and the sampling settings: 12 hex digits of the SHA-256 of
+  `<provider>/<modelId>\n<instructions>`, followed by a line feed and the canonical JSON of the sampling settings
+  when the agent has any. The same three have the same revision on every server, and
+  `definitionRevision(model, instructions, sampling?)` computes it beforehand. `label` is your own name for the
+  definition, such as a release ID, reported next to the revision.
 - **When it applies.** `PUT` changes every conversation people talk to the agent in, in one commit, and answers once
   that is stored. The next model request of each uses the new definition; a request already being made finishes on
-  the old one. A model that does not exist, or whose provider has no key, is refused with `400` and nothing changes.
+  the old one. A model that does not exist, or whose provider has no key, or that would not get a sampling setting,
+  is refused with `400` and nothing changes.
 - **How long it holds.** The change is stored with the agent and holds across restarts, until the config's own
-  definition of the agent (its model or instructions) changes: then the config wins again. `DELETE /v1/definition`
+  definition of the agent (its model, instructions or sampling settings) changes: then the config wins again. `DELETE /v1/definition`
   goes back to the config's definition at once. `source` is `api` while a change is in force, else `config`.
 - **What each turn ran on.** A `done` message carries `definition: { revision, label?, mixed? }`, in
   `GET /v1/messages/:id`, the `answer` event and `router.wait()`; `mixed: true` means the definition changed while
   the turn ran, and `revision` is the one it ended on. Rollouts carry it as `gbot.definition`, computed there from
-  the model and instructions of the turn's own requests, so it is exact for every turn in storage. The live status
+  the model and instructions of the turn's own requests and the sampling settings the transcript says held then, so
+  it is exact for every turn in storage. The live status
   comes from the agent's record of its last 100 definitions and their times.
 
-From a program: `host.definition`, `host.redefine({ model?, instructions?, label? })`, `host.redefine(null)` and
+Every change is an event in [the audit trail](#the-audit-trail): who made it, from which revision to which, and
+when.
+
+From a program: `host.definition`, `host.redefine({ model?, instructions?, sampling?, label? })`,
+`host.redefine(null)` and
 `host.definitionFor(answeredAt, startedAt?)`. With `users`, only the server's token and an owner's reach
 `/v1/definition`. A helper has its profile's instructions and model; one whose profile names no model takes the
 agent's model as it is when the helper starts.
 
 Example: [live-definition](../examples/live-definition/src/main.ts) changes a running agent's instructions and
 model over the API, shows the revision each answer names, restarts, and goes back to the config's definition.
+
+### Sampling settings
+
+How the model is asked to answer is part of an agent's definition. gbot sends the settings with every model
+request, counts them in the definition's revision, and records which settings each turn ran with:
+
+```ts
+export default defineAgent({
+  name: "desk",
+  model: { provider: "openai", modelId: "gpt-5.2" },
+  instructions: "Answer only from the knowledge base.",
+  sampling: { temperature: 0, maxTokens: 800 },
+});
+```
+
+| Setting | What it is |
+| --- | --- |
+| `temperature` | 0 to 2. Left out: the provider's default |
+| `maxTokens` | The most output tokens of one response. Left out: the model's own maximum |
+| `thinkingLevel` | How much the model thinks before it answers: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; `effort` on Claude models. Left out: `off`, or the nearest level of a model that always thinks |
+| `params` | More parameters by the provider's own names, such as `{ "top_p": 0.9, "seed": 7 }`, added to the request body as they are. Only for models with an OpenAI-compatible API |
+
+**A setting the model would not get is refused.** pi-ai leaves a setting out of a request when the model does not
+take it, and the request then runs on the provider's default without saying so. gbot checks the settings against
+the model catalog when the agent starts and at every change, and refuses instead, so that a setting in the
+definition is a setting in force:
+
+- Claude models from Opus 4.7 on take no `temperature`: that is Claude Sonnet 5.5, Sonnet 5, Haiku 5.5, Opus 5.5,
+  Opus 5, Opus 4.8 and Opus 4.7. The Anthropic API answers a request that sets one with an error. For these models
+  `thinkingLevel` and `maxTokens` are the settings there are. Earlier Claude models take a `temperature` only while
+  they do not think.
+- `params` are sent only by the OpenAI-compatible adapters: the models of `openai` and `xai`, most of
+  `openrouter`'s, and those of [your own servers](#model-providers).
+- A `thinkingLevel` the model does not have is refused: pi-ai would move it to the nearest level the model has.
+
+The check covers what pi-ai would leave out. Anything else gbot sends as you set it, and a provider that does not
+take a setting answers the request with an error, which the turn reports as `model_error`. A temperature of 0 does not make a model deterministic: providers do not promise the same output
+for the same request. It narrows the spread; what a regulated answer may say has to be checked in code.
+
+**Changing them while the agent runs.** `PUT /v1/definition` with `sampling` replaces the settings as a whole, and
+`"sampling": null` removes them, as [Changing an agent while it runs](#changing-an-agent-while-it-runs) describes
+for the model and the instructions. The change gives the agent a new revision and is an event in
+[the audit trail](#the-audit-trail), whose `to.sampling` holds the new settings.
+
+```bash
+curl -s -X PUT localhost:8080/v1/definition -H "Authorization: Bearer $GBOT_TOKEN" -H 'content-type: application/json' \
+  -d '{"sampling":{"temperature":0.2,"maxTokens":800},"label":"kb-2026-11-20"}'
+```
+
+**What each turn ran with.** When an agent's settings are set or change, gbot writes a `gbot.sampling` entry into
+each conversation people talk to the agent in, in the same commit: from there on the conversation's requests are
+sent with these settings. A rollout reads them back from the transcript, so it is exact for every stored turn:
+
+| Rollout field | What it holds |
+| --- | --- |
+| `gbot.sampling` | The settings the turn's last request was sent with. Absent when the agent had none |
+| `gbot.definition.revision` | Covers the settings: two turns with the same model and instructions and other settings have different revisions |
+| `responses_create_params.temperature`, `.max_output_tokens` | The same two settings by the Responses API's names, when set |
+| `gbot.requests[].response_model` | The model version the provider says answered the request, when it says, such as a dated snapshot of the model ID you asked for |
+| `gbot.requests[].thinking_level` | How much the model was asked to think, in the provider's own words, when the provider's adapter reports it |
+
+An agent that never had sampling settings gets no such entries, and its storage is written exactly as before.
+
+**Who gets them.** `temperature`, `maxTokens` and `params` go with every request of the agent's harness: its own
+turns, its helpers' turns and the summaries compaction writes. A helper on a model that takes no temperature runs
+without one. `thinkingLevel` is set on the conversations people talk to the agent in; a helper thinks as its profile
+says. Judges and the reviewer call their models outside the agent's harness and keep their own settings.
+
+**For eval and rollout runs.** The settings are part of the `AgentDefinition`, so `gbot eval` and
+[the NeMo Gym endpoint](#nemo-gym-endpoint) run the agent with them. To collect rollouts with other settings without
+touching the live agent, give them per run: a Gym line's `responses_create_params.temperature` and
+`max_output_tokens` are that run's settings, over the agent's own, and a suite can run
+`redefineAgent(agent, { sampling })`. Each rollout says which settings it ran with.
+
+Example: [sampling](../examples/sampling/src/main.ts) defines a desk with `temperature: 0`, changes the settings
+over the API, shows the revision and the rollout of each turn, and what gbot answers to a temperature for Claude
+Sonnet 5.5.
+
+### The audit trail
+
+Every agent keeps a trail of the administrative changes made to it: who changed its definition, who made, changed
+or removed a user, who erased a conversation, and when. `GET /v1/audit` reads it, and `host.audit` is the same from a program.
+
+```bash
+curl -s -X PUT localhost:8080/v1/definition -H "Authorization: Bearer $GBOT_TOKEN" -H 'x-gbot-actor: staff:17' \
+  -H 'content-type: application/json' -d '{"label":"kb-2026-11-19","instructions":"Answer only from the knowledge base."}'
+curl -s "localhost:8080/v1/audit?after=0&limit=200" -H "Authorization: Bearer $GBOT_TOKEN"
+```
+
+```json
+{
+  "events": [
+    {
+      "seq": 1,
+      "at": "2026-11-19T10:00:00.000Z",
+      "type": "definition.changed",
+      "actor": "server",
+      "onBehalfOf": "staff:17",
+      "data": {
+        "from": { "revision": "17dfa5592594" },
+        "to": { "revision": "9c1f0a7d2b4e", "label": "kb-2026-11-19", "model": "anthropic/claude-haiku-5-5" },
+        "source": "api",
+        "conversations": 3
+      },
+      "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+      "hash": "5f0c…"
+    }
+  ],
+  "head": { "seq": 1, "hash": "5f0c…" }
+}
+```
+
+| Event | Recorded when | `data` |
+| --- | --- | --- |
+| `definition.changed` | The agent's model, instructions, sampling settings or label changed: with the API or `redefine()`, or because the config file defines it differently at a start | `from` and `to` (`revision`, `label`, and for `to` the `model` and the `sampling` settings when it has any), `source` (`api` or `config`), `conversations` it was applied to |
+| `conversation.erasure_started` | An erasure began: the user has a new conversation and the old one will be removed, also if the server dies now | `user`, `reason`, `conversation` (the old one's ID) |
+| `conversation.erased` | The rows are gone | `user`, `reason`, `conversations`, `erased` (the report's numbers) and `kept` |
+| `user.created` | A user was made with `PUT /v1/users/<name>`; see [Users at run time](#users-at-run-time) | `user`, `role`, `token` (whether they have one, never the token), `tools` and `budget` when set, `conversation` (its ID) |
+| `user.changed` | Such a user's role, token, tools or budget changed, or the config file took over their name at a start | The same without `conversation`, `changed` (the fields that changed) and `source` (`api` or `config`) |
+| `user.removed` | Such a user was removed; a `conversation.erased` with `reason: "removed"` follows once the rows are gone | `user`, `role`, `conversation` |
+
+- **Who.** `actor` is `server` for the server's token, `user:<name>` for a user's, `config` for the config file,
+  `retention`, `recovery` (an erasure finished after a crash), or `program` for a call from code that named nobody
+  (`host.redefine(change, { actor })`, `erasure.erase(name, reason, { actor })` and `userAdmin.put(name, change, { actor })`
+  take it). A caller that acts for
+  someone, such as an application that holds the server's token, says for whom in the `x-gbot-actor` header: one line
+  of at most 200 characters, recorded as `onBehalfOf`. gbot does not check it; it trusts the holder of the token.
+- **Stored with the change.** An event is written in the same commit as the change it describes, so neither exists
+  without the other. A change that changes nothing, such as a `PUT` of the definition already in force, is not an
+  event.
+- **No content.** Events hold IDs, revisions, labels, counts and user names, never message text or instructions. A
+  revision names the instructions; the text is in the config, in the caller's own records and in the rollouts of the
+  turns that ran on it. User names stay in the trail after an erasure, so name users by an ID and not by what would
+  be personal data.
+- **Append-only and chained.** Events are entries of a conversation of their own, which nothing else writes to;
+  pi-durable never changes or removes an entry, and erasure does not touch that conversation. Each event carries
+  `prev`, the hash of the event before it (64 zeros for the first), and `hash`: the SHA-256, in hex, of `prev`, a
+  line feed, and the canonical JSON of the event without `prev` and `hash` (object keys in code-point order, no white
+  space). So a changed, removed or inserted event breaks the chain from there on.
+- **Checking it.** `GET /v1/audit/verify` (`host.audit.verify()`) reads the trail back and recomputes the chain:
+  `{ ok, events, head }`, with `brokenAt` and `problem` when it does not hold. `verifyAuditChain(events, from?)`
+  checks a list you hold, such as a page that continues after an event you checked before, and `auditHash()` and
+  `canonicalJson()` are the two functions behind it. Whoever can write to the database can still rewrite a whole
+  chain, so copy `head` somewhere else from time to time: an event you have the hash of cannot be changed without
+  `verify` showing it.
+
+What the trail does not hold is in the transcript, and so in the rollouts: every model request with its model,
+tokens and cost, every tool call and result, the definition each turn ran on (`gbot.definition`) and the limit that
+ended it (`gbot.limit`). Approvals keep their own record of who decided what (`GET /v1/approvals`).
+
+Examples: [live-definition](../examples/live-definition/src/main.ts) prints the trail of its changes and checks the
+chain; [erase-user](../examples/erase-user/src/main.ts) shows the two events of each erasure, and
+[runtime-users](../examples/runtime-users/src/main.ts) who made, changed and removed each user.
 
 ### The HTTP and WebSocket API
 
@@ -754,13 +1015,18 @@ WebSocket at `/v1/agents/researcher/events`.
 | --- | --- |
 | `GET /v1/health` | `{ ok: true, agent, agents }` without a token (`agent` only when the server hosts one) |
 | `GET /v1/agents` | `{ agents: [names] }` |
-| `POST /v1/messages` | Body `{ text, id?, wait? }`. Answers `202 { id, status }` once the message is logged, so it survives a restart and a client may stop retrying, or with `wait: true` (or `?wait=true`) `200 { id, status: "done", text }` once answered. `409 { id, error }` for an ID already used for different text |
+| `POST /v1/messages` | Body `{ text, id?, wait?, user? }`. With the server's token, `user` names the user the message is from (`404` for an unknown one, `403` with a user's token for anyone but themselves). Answers `202 { id, status }` once the message is logged, so it survives a restart and a client may stop retrying, or with `wait: true` (or `?wait=true`) `200 { id, status: "done", text }` once answered. `409 { id, error }` for an ID already used for different text |
 | `GET /v1/messages/:id` | The message's status: `waiting` (batching), `submitted`, `done` with `text` and `definition`, or `unanswered` with `reason` (and `detail` when a [turn limit](#turn-limits) ended it). `?wait=true` waits. `404` for a message the server does not know: it keeps the last 1000, across restarts |
 | `GET /v1/definition` | What the agent runs on now: `{ revision, label?, model, instructions?, since, source }`; see [Changing an agent while it runs](#changing-an-agent-while-it-runs) |
-| `PUT /v1/definition` | Body `{ model?, instructions?, label? }`. `200` with the new definition; `400` for a bad body or a model that cannot be used |
+| `PUT /v1/definition` | Body `{ model?, instructions?, sampling?, label? }`. `200` with the new definition; `400` for a bad body, a model that cannot be used, or sampling settings the model would not get |
 | `DELETE /v1/definition` | Go back to the config's definition. `200` with it |
+| `GET /v1/users`, `GET /v1/users/:name` | With `users`: `{ users: [user] }`, or one user; see [Users at run time](#users-at-run-time) |
+| `PUT /v1/users/:name` | Body `{ role?, token?, tools?, budget? }`. Make a user (`201`) or change one made with the API (`200`). `400` for settings that would not work, `403` for any token but the server's, `409` for a user of the config file, a token someone else has, or too many users |
+| `DELETE /v1/users/:name` | Remove a user made with the API and erase their conversation. `200` with the erasure report, `404` for an unknown user, `409` for a user of the config file or a storage that cannot be erased from |
 | `DELETE /v1/users/:name/conversation` | With `users`: erase that user's conversation. `200` with the report, `404` for an unknown user, `409` for the first owner or a storage that cannot be erased from; see [Erasure and retention](#erasure-and-retention) |
-| `GET /v1/transcript` | `{ items: [{ entryId, role, text }] }`: the active transcript's inputs (`user`), answers (`assistant`) and `send_to_user` messages |
+| `GET /v1/audit` | `{ events, head }`: the audit trail, oldest first; `?after=<seq>` and `?limit=` (1 to 1000, default 200). See [The audit trail](#the-audit-trail) |
+| `GET /v1/audit/verify` | `{ ok, events, head, brokenAt?, problem? }`: the trail read back and its chain recomputed |
+| `GET /v1/transcript` | `{ items: [{ entryId, role, text }] }`: the active transcript's inputs (`user`), answers (`assistant`) and `send_to_user` messages. `?user=<name>` reads that user's, with the server's token or an owner's |
 | `GET /v1/sent` | `{ sent: [{ to, cc, subject, text, at, approval }] }`: emails the agent sent with `send_email`, newest first, when `email.send` is set |
 | `GET /v1/memory` | `{ profile, logs, scratchpad, notes: [{ id, title, updatedAt }], skills: [{ name, description, source }] }`; see [Memory](#memory) |
 | `PUT /v1/memory/profile` | Body `{ text }`: replace the agent's core profile |
@@ -1115,6 +1381,9 @@ Each line has the fields NeMo Gym reads, in OpenAI Responses API shape, plus gbo
 - `gbot.requests` gives each model request's model, finish reason, tokens and `cost_usd` (at the model's catalog price).
 - `gbot.definition` is the definition the turn ran on, `{ revision, label?, mixed? }`; see
   [Changing an agent while it runs](#changing-an-agent-while-it-runs).
+- `gbot.sampling` is the [sampling settings](#sampling-settings) the turn ran with, when the agent had any, and
+  each of `gbot.requests` has the `response_model` the provider reported.
+- `gbot.limit` is `{ reason, limit }` on a turn that a [turn limit](#turn-limits) ended.
 - `gbot.signals` counts tool calls and tool errors, and flags a turn that ended without an answer or with an error.
 - `--no-email-bodies` (or `?email_bodies=drop`) replaces the bodies of emails the agent received, and of emails it
   sent with `send_email`, with `[email body removed]`; subjects stay. It removes the emails themselves, not what the
@@ -1213,6 +1482,9 @@ curl -s -H "Authorization: Bearer $GBOT_TOKEN" -H 'content-type: application/jso
   `error`, `turns`, `cost_usd` and the rollout's `gbot` fields.
 - The request's `tools` are ignored: the agent runs with its own, since a gbot agent is its tools.
   `gbot.tools_ignored` counts them.
+- The request's `temperature` and `max_output_tokens` are that run's [sampling settings](#sampling-settings), over
+  the agent's own; the rollout's `gbot.sampling` says what the run was sent with. Settings the model would not get
+  are refused with `400`.
 - `POST /v1/agents/<name>/gym/verify` passes a request on to the resources server and returns its answer.
 - The endpoint is behind the owner's token and off unless `gym` is set. Runs count against the daily budget, and at
   most `gym.concurrency` (default 2) run at once.
@@ -3477,7 +3749,8 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `agentChoices` | `(agent) => AgentChange` | pi-durable agent choices for a conversation |
 | `agentExtensions` | `(agent) => Extension[]` | Every extension to install, in selection order |
 | `agentExtension` | `(agent) => Extension` | The agent's own extension, `gbot.agent.<name>`; the same object every call |
-| `redefineAgent` | `(agent, { model?, instructions? }) => AgentDefinition` | The same agent on another model or instructions (`null` for none), with the same extension; what `host.redefine()` runs |
+| `redefineAgent` | `(agent, { model?, instructions?, sampling? }) => AgentDefinition` | The same agent on another model, instructions or sampling settings (`null` for none), with the same extension; what `host.redefine()` runs |
+| `Sampling` | `{ temperature?, maxTokens?, thinkingLevel?, params? }` | An agent's `sampling`: see [Sampling settings](#sampling-settings) |
 | `requireApproval` | `(tool, { timeoutMs? }?) => tool` | Each call waits for the owner's approval; see [Approvals](#approvals) |
 | `approvalOf` | `(tool) => { settings, tool } \| undefined` | The settings and original tool of a gated tool |
 | `requireReview` | `(tool) => tool` | Each call is checked by the server's auto-review, as `bash` is; see [Auto-review](#auto-review) |
@@ -3498,14 +3771,22 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `host.harness`, `host.root` | pi-durable `Harness` and root `Conversation` | Full pi-durable API |
 | `AskResult` | `{ status: "done", text, answerId?, definition? } \| { status: "unanswered", reason, detail? }` | `answerId` is the answer's entry; `definition` is what the turn ran on |
 | `host.definition`, `host.definitions` | `Definition`; `DefinitionSpan[]` | What the agent runs on now, and the last 100 definitions with their times; see [Changing an agent while it runs](#changing-an-agent-while-it-runs) |
-| `host.redefine` | `(change: DefinitionChange \| null, context?) => Promise<Definition>` | Change the model, instructions or label of the running agent; `null` goes back to the config's |
+| `host.redefine` | `(change: DefinitionChange \| null, by?: AuditActor, context?) => Promise<Definition>` | Change the model, instructions, sampling settings or label of the running agent; `null` goes back to the config's. `by` is who, for the audit trail |
+| `host.audit` | `Audit` | The audit trail: `record(tx, event)` inside a commit, `append(event)`, `events({ after?, limit? })`, `head()`, `verify()`; see [The audit trail](#the-audit-trail) |
+| `AuditEvent`, `AuditEventDraft`, `AuditActor`, `AuditVerdict` | | `{ seq, at, type, actor, onBehalfOf?, data, prev, hash }`; what to record; who; what a check found |
+| `verifyAuditChain`, `auditHash`, `canonicalJson`, `cleanActor` | `(events, from?) => AuditVerdict`; `(prev, event) => string`; `(value) => string`; `(value) => string \| undefined` | Check a list of events; one event's hash; JSON with sorted keys; a caller's `x-gbot-actor` as it is recorded |
+| `AUDIT_ENTRY`, `AUDIT_GENESIS`, `AuditDoc` | | The entry kind `gbot.audit`, the first event's `prev`, and the document that holds the head |
 | `host.definitionFor` | `(answeredAt, startedAt?) => TurnDefinition \| undefined` | The definition in force at a time, in epoch milliseconds |
-| `definitionRevision` | `(model, instructions?) => string` | The revision of a model and instructions |
+| `definitionRevision` | `(model, instructions?, sampling?) => string` | The revision of a model, instructions and sampling settings |
+| `validateSampling`, `checkSampling` | `(sampling, where?) => void`, `(models, model, sampling, where) => void` | Throw for settings that are not ones, and for settings the model would not get |
+| `SAMPLING_ENTRY`, `SamplingDoc` | `"gbot.sampling"`, document token | The entry that says which settings a conversation's requests are sent with from there on, and the conversation's record of the last one |
 | `validateDefinitionChange`, `definitionAt`, `mergeOverride`, `DefinitionDoc` | | The checks and the stored document behind `redefine()` |
 | `Limits` | `new Limits({ maxSteps?, maxToolCalls? }, { onLog? })` | `extension` for the agent and `attach(host)`; `startGbot` makes it from `limits`. See [Turn limits](#turn-limits) |
 | `LIMIT_ENTRY`, `LimitRecord`, `limitFor`, `limitDetail`, `validateLimits` | | The `gbot.limit` entry, its data, and the limit that ended one input's run |
-| `Erasure` | `new Erasure({ host, storage, users, router, outputs?, computerRoots?, kept?, retention?, now?, onLog? })` | `erase(name)`, `sweep()`, `recover()`, `start()`, `close()`, `available`; `startGbot` makes it with `users`. See [Erasure and retention](#erasure-and-retention) |
+| `Erasure` | `new Erasure({ host, storage, users, router, outputs?, computerRoots?, kept?, retention?, now?, onLog? })` | `erase(name, reason?, by?)`, `remove(name, by?)` (a user made with the API, with their conversation), `sweep()`, `recover()`, `start()`, `close()`, `available`; `startGbot` makes it with `users`. See [Erasure and retention](#erasure-and-retention) |
 | `ErasureReport`, `RetentionSettings`, `UnknownUser`, `ErasureRefused`, `validateRetention` | | What an erasure reports and throws |
+| `RuntimeUsers` | `new RuntimeUsers({ host, users, router, erasure, newRouter, max?, now?, onLog? })` | `list()`, `get(name)`, `put(name, change?, by?)`, `remove(name, by?)`; `startGbot` makes it with `users`, as `gbot.userAdmin`. `max` is the most users made with the API, default 10,000. See [Users at run time](#users-at-run-time) |
+| `RuntimeUserChange`, `UserInfo`, `UserConflict`, `StoredUser`, `RuntimeUsersDoc`, `validateUser` | | What `put` takes, what the API shows of a user, what a refused change throws, and how the users are stored (`gbot.users.runtime`) |
 | `registerDatabase`, `databaseOf`, `erasable` | `(storage, database, engine) => void`; `(storage) => StorageDatabase \| undefined`; `(storage) => boolean` | The SQL database behind a storage, which erasure deletes from; `openSqlite()` and `openPostgres()` register theirs |
 | `PendingInput` | `{ submissionId, requestId? }` | |
 | `startViewServer` | `({ vnc?, listen?, control?, token?, onLog? }?) => Promise<ViewServer>` | The live view; see [Watching the agent's screen](#watching-the-agents-screen) |
@@ -3529,9 +3810,9 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `Router` | `new Router(host, { batchMs?, maxBatch?, outbox?, conversation? })` | `accept(message)`, `status(id)`, `wait(id)`, `subscribe(listener)`, `close()`; its messages go to `conversation` (default the root); see [The router](#the-router) |
 | `MessageRouter` | interface | What channels and the API need of a router: `Router`, or `UserRouters` |
 | `Users` | `new Users(users, roles?)` | An agent's users: `list`, `primary` (the first owner), `owners`, `get(name)`, `byEmail`, `byTelegram`, `byToken`, `may(user, tool)`. See [Users and roles](#users-and-roles) |
-| `UserConversations` | `new UserConversations(users, { now? }?)` | Each user's conversation: `extension` (refuses what a user may not call, and counts what each user spends), `attach(host)`, `conversation(name)`, `userOf(conversationId)`, `ownerOf(conversationId, read)` (helpers included), `list`, `spent(name)`, `charge(name, usd)`, `refusal(name)`; `gbot.users` is the server's |
+| `UserConversations` | `new UserConversations(users, { now? }?)` | Each user's conversation: `extension` (refuses what a user may not call, and counts what each user spends), `attach(host)`, `conversation(name)`, `userOf(conversationId)`, `ownerOf(conversationId, read)` (helpers included), `list`, `spent(name)`, `charge(name, usd)`, `refusal(name)`, and for users made while the server runs `create(name, stored, context, also?)`, `change(…)` and `remove(name, context, also?)`; `gbot.users` is the server's |
 | `userComputers` | `({ users, computer, perUser, build? }) => env` | The agent's computer per user, as `computerPerUser` sets it; `accountOf(name)` is `gbot-<name>` |
-| `UserRouters` | `new UserRouters(users, routers)` | A `MessageRouter` with a `Router` per user: `accept({ ..., user })`, `router(name)`, `userOf(messageId)` |
+| `UserRouters` | `new UserRouters(users, routers)` | A `MessageRouter` with a `Router` per user: `accept({ ..., user })`, `router(name)`, `userOf(messageId)`, `add(name, router)`, `remove(name)` |
 | `validateUsers`, `ROLES`, `GUEST_TOOLS`, `OWNER_TOOLS`, `UsersDoc` | | The config check, the roles, what guests get, what only owners get, the session doc of user conversations |
 | `EmailChannel` | `new EmailChannel({ ...settings, router, agentName, outbox?, apiBase?, fetch?, onLog? })` | `webhook`, `receive(email)`, `send(email)`, `close()`; `gbot.email` is the server's. See [Email](#email) |
 | `Delivery` | `new Delivery({ retryDelaysMs?, onLog? })` | Durable sends for an agent's channels: `extension`, `attach(host)`, `register(channel, send)`, `deliver({ channel, target, key?, submissionId? \| text })`, `wait(id)`. See [Delivery](#delivery) |

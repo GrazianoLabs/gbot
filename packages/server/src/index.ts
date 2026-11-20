@@ -21,6 +21,20 @@ export {
 	requestText,
 } from "./approvals.ts";
 export {
+	AUDIT_ENTRY,
+	AUDIT_GENESIS,
+	Audit,
+	type AuditActor,
+	AuditDoc,
+	type AuditEvent,
+	type AuditEventDraft,
+	type AuditVerdict,
+	auditHash,
+	canonicalJson,
+	cleanActor,
+	verifyAuditChain,
+} from "./audit.ts";
+export {
 	Compaction,
 	type CompactionOptions,
 	type CompactionSettings,
@@ -50,14 +64,20 @@ export {
 } from "./config.ts";
 export { databaseOf, erasable, registerDatabase, type StorageDatabase, type StorageEngine } from "./database.ts";
 export {
+	checkSampling,
 	type Definition,
 	type DefinitionChange,
 	DefinitionDoc,
 	type DefinitionSpan,
 	definitionAt,
 	definitionRevision,
+	SAMPLING_ENTRY,
+	SamplingDoc,
+	type StoredSampling,
+	samplingKey,
 	type TurnDefinition,
 	validateDefinitionChange,
+	validateSampling,
 } from "./definition.ts";
 export {
 	Delivery,
@@ -345,6 +365,13 @@ export {
 	RoutineTask,
 	routineInput,
 } from "./routines.ts";
+export {
+	type RuntimeUserChange,
+	RuntimeUsers,
+	type RuntimeUsersOptions,
+	UserConflict,
+	type UserInfo,
+} from "./runtime-users.ts";
 export { type SecretSettings, Secrets, type SecretsOptions, variableOf } from "./secrets.ts";
 export { baseSubject, SendEmail, type SendEmailOptions, type SendEmailSettings, type SentEmail } from "./send-email.ts";
 export {
@@ -390,6 +417,8 @@ export {
 	ROLES,
 	type Role,
 	type RolesSettings,
+	RuntimeUsersDoc,
+	type StoredUser,
 	type ToolPolicy,
 	type User,
 	UserConversations,
@@ -398,6 +427,7 @@ export {
 	Users,
 	UsersDoc,
 	type UsersSettings,
+	validateUser,
 	validateUsers,
 } from "./users.ts";
 export {

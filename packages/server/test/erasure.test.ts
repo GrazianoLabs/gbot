@@ -176,6 +176,35 @@ describe("erasure", () => {
 		expect(await onDisk()).not.toContain(ANN_SECRET);
 	});
 
+	it("still exports rollouts: everyone else's turns, and the erased user's new ones", async () => {
+		await start();
+		const erasure = (gbot as Gbot).erasure as Erasure;
+		const turns = async () => {
+			const response = await api("/v1/rollouts");
+			expect(response.status).toBe(200);
+			const lines = (await response.text()).trim().split("\n").filter(Boolean);
+			return lines.map((line) => JSON.parse(line) as { gbot: { user?: string }; response: { output: unknown } });
+		};
+		const users = async () => (await turns()).map((turn) => turn.gbot.user);
+		await ask("ann", `my card is ${ANN_SECRET}`);
+		await ask("bob", `mine is ${BOB_SECRET}`);
+		await ask("marco", "hello");
+		// What must be kept is exported before the erasure: one user's turns on their own.
+		const kept = await (await api("/v1/rollouts?user=ann")).text();
+		expect(kept).toContain(ANN_SECRET);
+		expect((await users()).sort()).toEqual(["ann", "bob", "marco"]);
+
+		await erasure.erase("ann");
+		const after = await turns();
+		expect(after.map((turn) => turn.gbot.user).sort()).toEqual(["bob", "marco"]);
+		expect(JSON.stringify(after)).not.toContain(ANN_SECRET);
+		expect(JSON.stringify(after)).toContain(BOB_SECRET);
+
+		await ask("ann", "hello again");
+		expect((await users()).sort()).toEqual(["ann", "bob", "marco"]);
+		expect(await (await api("/v1/rollouts?user=ann")).text()).toContain("message 1: hello again");
+	});
+
 	it("erases over the API, for the server's token and an owner's only", async () => {
 		await start();
 		await ask("ann", `my card is ${ANN_SECRET}`);

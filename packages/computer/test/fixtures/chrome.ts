@@ -20,6 +20,9 @@ export function findChrome(): string | undefined {
 	return candidates.find((path) => existsSync(path));
 }
 
+/** How long Chrome gets to open its DevTools port. */
+const START_MS = 45_000;
+
 export interface TestChrome {
 	readonly endpoint: string;
 	close(): Promise<void>;
@@ -47,7 +50,12 @@ export async function launchChrome(executable: string, port = 0): Promise<TestCh
 	const child: ChildProcess = spawn(executable, args, { stdio: ["ignore", "ignore", "pipe"], detached: true });
 	const endpoint = await new Promise<string>((resolve, reject) => {
 		let output = "";
-		const timer = setTimeout(() => reject(new Error(`Chrome did not start:\n${output}`)), 15_000);
+		// A loaded CI runner can take much longer than a desktop to bring Chrome up.
+		const timer = setTimeout(() => {
+			// Do not leave a Chrome that came up too late running after the tests.
+			if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
+			reject(new Error(`Chrome did not start in ${START_MS / 1000} seconds:\n${output}`));
+		}, START_MS);
 		child.stderr?.on("data", (chunk: Buffer) => {
 			output += chunk.toString();
 			const match = /DevTools listening on (ws:\/\/\S+)/.exec(output);
