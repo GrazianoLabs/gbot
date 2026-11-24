@@ -1,9 +1,9 @@
 // Layered memory: what the agent keeps between conversations. A core profile and the last few days' logs are in every
 // prompt, a scratchpad holds notes that expire, long-term notes are searched with SQLite full-text search, and
-// Markdown skills are loaded by name. Everything lives in the agent's own storage. See "Memory" in
-// docs/PROGRAMMERS_MANUAL.md.
+// Markdown skills are loaded by name: one file each, or a folder with a SKILL.md and the files it needs, as Claude
+// Code has them. Everything else lives in the agent's own storage. See "Memory" in docs/PROGRAMMERS_MANUAL.md.
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
@@ -21,8 +21,12 @@ import { type Approvals, refused } from "./approvals.ts";
 
 /** Memory settings, `memory` in the config. */
 export interface MemorySettings {
-	/** A directory of Markdown skills (`<name>.md`, with `description:` in front matter) the agent can load. */
-	readonly skills?: string;
+	/**
+	 * A directory of skills the agent can load, or several. A skill is a Markdown file (`<name>.md`, with
+	 * `description:` in front matter) or a folder (`<name>/SKILL.md`, with `name:` and `description:` in front matter,
+	 * and any files the skill needs beside it).
+	 */
+	readonly skills?: string | readonly string[];
 	/** Days of logs in every prompt, today included. Default 3. */
 	readonly logDays?: number;
 	/** Days a scratchpad entry lasts unless the agent says otherwise. Default 7. */
@@ -90,7 +94,14 @@ const LOG_ENTRY_MAX = 1000;
 const LOG_DAY_SHOWN = 4000;
 const LOG_DAYS_KEPT = 365;
 const NOTE_MAX = 20_000;
-const SKILL_NAME = /^[a-z][a-z0-9-]{0,62}$/;
+const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const SKILL_DESCRIPTION_MAX = 1024;
+/** The most files a skill folder may hold beside its SKILL.md. */
+const SKILL_FILES_MAX = 200;
+/** The most characters of a skill's file that `skill_load` returns. */
+const SKILL_FILE_SHOWN = 100_000;
+/** The most bytes `skill_copy` puts on the agent's computer for one skill. */
+const SKILL_COPY_MAX = 20 * 1024 * 1024;
 const DAY_MS = 86_400_000;
 
 /** A skill: Markdown instructions the agent loads by name when its description fits the task. */
@@ -100,6 +111,12 @@ export interface Skill {
 	readonly body: string;
 	/** `config`: from the skills directory; `agent`: written by the agent with the owner's approval. */
 	readonly source: "config" | "agent";
+	/** A folder skill's own directory on this machine; `undefined` for a skill that is one file. */
+	readonly dir?: string;
+	/** A folder skill's other files (scripts, references, templates), as paths below `dir` with `/` between parts. */
+	readonly files: readonly string[];
+	/** The name of the folder's skill file where it is not spelled `SKILL.md`, such as `skill.md`. */
+	readonly entry?: string;
 }
 
 /** A search hit: a note, or a day's log. */
@@ -312,13 +329,99 @@ export class Memory {
 				}),
 				defineTool({
 					name: "skill_load",
-					description: "Load a skill's full instructions by its name, from the list of skills.",
-					parameters: Type.Object({ name: Type.String() }),
+					description:
+						"Load a skill's full instructions by its name, from the list of skills. With `file`, read one of the " +
+						"files that come with the skill instead.",
+					parameters: Type.Object({
+						name: Type.String(),
+						file: Type.Optional(
+							Type.String({ description: "A path from the skill's list of files, such as reference/rates.md." }),
+						),
+					}),
 					replay: "safe",
-					execute: async ({ name }) => {
+					execute: async ({ name, file }) => {
 						await this.ready;
 						const skill = this.skills.get(name.trim());
-						return skill === undefined ? failed(`There is no skill ${name}.`) : text(skill.body);
+						if (skill === undefined) return failed(`There is no skill ${name}.`);
+						if (file === undefined || file.trim() === "") return text(renderSkill(skill));
+						const path = file.trim().replace(/^\.\//, "");
+						if (skill.dir === undefined || !skill.files.includes(path)) {
+							return failed(
+								skill.files.length === 0
+									? `Skill ${skill.name} has no files.`
+									: `Skill ${skill.name} has no file ${file}. Its files:\n${skill.files.map((item) => `- ${item}`).join("\n")}`,
+							);
+						}
+						let bytes: Buffer;
+						try {
+							bytes = await readFile(join(skill.dir, path));
+						} catch (error) {
+							return failed(`Cannot read ${path}: ${(error as Error).message}`);
+						}
+						if (bytes.includes(0)) {
+							return failed(
+								`${path} is not text. Copy the skill's files to your computer with skill_copy to use it.`,
+							);
+						}
+						const content = bytes.toString("utf8");
+						return text(
+							content.length <= SKILL_FILE_SHOWN
+								? content
+								: `${content.slice(0, SKILL_FILE_SHOWN)}\n\n[Cut: the first ${SKILL_FILE_SHOWN} of ${content.length} ` +
+										"characters. Copy the skill's files to your computer with skill_copy to read the rest.]",
+						);
+					},
+				}),
+				defineTool({
+					name: "skill_copy",
+					description:
+						"Copy a skill's folder (its instructions and the files that come with it) to your computer, so you can " +
+						"run its scripts and open its files with your own tools. Returns the directory.",
+					parameters: Type.Object({ name: Type.String() }),
+					replay: "safe",
+					execute: async ({ name }, api, context) => {
+						await this.ready;
+						const skill = this.skills.get(name.trim());
+						if (skill === undefined) return failed(`There is no skill ${name}.`);
+						if (skill.dir === undefined || skill.files.length === 0) {
+							return failed(`Skill ${skill.name} has no files to copy; skill_load has all of it.`);
+						}
+						const env = api.env;
+						if (env === undefined) return failed("You have no computer to copy to.");
+						const target = `${env.cwd.replace(/\/+$/, "")}/skills/${skill.name}`;
+						try {
+							const files: { path: string; bytes: Buffer; executable: boolean }[] = [];
+							let size = 0;
+							for (const path of [skill.entry ?? "SKILL.md", ...skill.files]) {
+								const source = join(skill.dir, path);
+								const bytes = await readFile(source);
+								size += bytes.length;
+								if (size > SKILL_COPY_MAX) {
+									return failed(`Skill ${skill.name} is larger than ${SKILL_COPY_MAX / 1024 / 1024} MB.`);
+								}
+								files.push({ path, bytes, executable: ((await stat(source)).mode & 0o111) !== 0 });
+							}
+							const dirs = new Set(files.map((file) => dirOf(`${target}/${file.path}`)));
+							for (const dir of [...dirs].sort()) {
+								const made = await env.createDir(dir, { recursive: true }, context);
+								if (!made.ok) throw made.error;
+							}
+							for (const file of files) {
+								const written = await env.writeFile(`${target}/${file.path}`, file.bytes, context);
+								if (!written.ok) throw written.error;
+							}
+							const executable = files.filter((file) => file.executable).map((file) => `${target}/${file.path}`);
+							if (executable.length > 0) {
+								const marked = await env.exec(["chmod", "+x", ...executable], undefined, context);
+								if (!marked.ok) throw marked.error;
+							}
+						} catch (error) {
+							return failed(`Could not copy skill ${skill.name}: ${(error as Error).message}`);
+						}
+						return text(
+							`Copied skill ${skill.name} to ${target} (skills/${skill.name} in your working directory): ` +
+								`SKILL.md and ${skill.files.length} ${skill.files.length === 1 ? "file" : "files"}.`,
+						);
 					},
 				}),
 				defineTool({
@@ -359,7 +462,13 @@ export class Memory {
 							join(dir, `${args.name}.md`),
 							`---\ndescription: ${description}\n---\n\n${args.body.trim()}\n`,
 						);
-						this.skills.set(args.name, { name: args.name, description, body: args.body.trim(), source: "agent" });
+						this.skills.set(args.name, {
+							name: args.name,
+							description,
+							body: args.body.trim(),
+							source: "agent",
+							files: [],
+						});
 						return text(`Saved skill ${args.name}.`);
 					},
 				}),
@@ -380,8 +489,9 @@ export class Memory {
 		for (const [date, day] of Object.entries(core?.logs ?? {}))
 			this.indexLog(date, logText(day, this.options.timezone), true);
 		this.skills = new Map();
-		if (this.options.skills !== undefined) await this.loadSkills(this.options.skills, "config");
-		if (this.options.ownSkills !== undefined) await this.loadSkills(this.options.ownSkills, "agent");
+		const seen = new Map<string, string>();
+		for (const dir of [this.options.skills ?? []].flat()) await this.loadSkills(dir, "config", seen);
+		if (this.options.ownSkills !== undefined) await this.loadSkills(this.options.ownSkills, "agent", new Map());
 		this.resolveReady();
 	}
 
@@ -472,37 +582,133 @@ export class Memory {
 			.run(date, `Log of ${date}`, body);
 	}
 
-	private async loadSkills(dir: string, source: Skill["source"]): Promise<void> {
-		let files: string[];
+	/**
+	 * Load a directory's skills: each `<name>.md` file, and each folder that holds a `SKILL.md`. `seen` has where each
+	 * name of this source came from, so that two skills with one name fail at start, not silently.
+	 */
+	private async loadSkills(dir: string, source: Skill["source"], seen: Map<string, string>): Promise<void> {
+		let entries: string[];
 		try {
-			files = await readdir(dir);
+			entries = await readdir(dir);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code === "ENOENT" && source === "agent") return;
 			throw new Error(`memory.skills: cannot read ${dir}: ${(error as Error).message}`);
 		}
-		for (const file of files.sort()) {
-			const name = file.replace(/\.md$/, "");
-			if (!file.endsWith(".md") || !SKILL_NAME.test(name)) continue;
-			if (source === "agent" && this.skills.get(name)?.source === "config") continue;
-			const skill = parseSkill(name, await readFile(join(dir, file), "utf8"), source);
-			this.skills.set(name, skill);
+		for (const entry of entries.sort()) {
+			if (entry.startsWith(".")) continue;
+			const path = join(dir, entry);
+			let skill: Skill | undefined;
+			// stat() follows a link, so a skills directory can link to folders kept elsewhere.
+			const isFolder = await stat(path).then(
+				(info) => info.isDirectory(),
+				(error: Error) => {
+					throw new Error(`memory.skills: cannot read ${path}: ${error.message}`);
+				},
+			);
+			if (isFolder) {
+				skill = await readSkillFolder(path, entry, source);
+			} else if (entry.endsWith(".md") && SKILL_NAME.test(entry.slice(0, -3))) {
+				skill = parseSkill(entry.slice(0, -3), await readFile(path, "utf8"), source);
+			}
+			if (skill === undefined) continue;
+			if (source === "agent" && this.skills.get(skill.name)?.source === "config") continue;
+			const other = seen.get(skill.name);
+			if (other !== undefined) {
+				throw new Error(`memory.skills: two skills are named ${skill.name}: ${other} and ${path}`);
+			}
+			seen.set(skill.name, path);
+			this.skills.set(skill.name, skill);
 		}
 	}
 }
 
+/**
+ * A skill folder, as Claude Code has them: `SKILL.md` with `name:` and `description:` in front matter, and beside it
+ * the files its instructions point to. `undefined` for a folder with no `SKILL.md`. The name is the front matter's,
+ * else the folder's.
+ */
+async function readSkillFolder(dir: string, folder: string, source: Skill["source"]): Promise<Skill | undefined> {
+	const entry = (await readdir(dir)).find((name) => /^skill\.md$/i.test(name));
+	if (entry === undefined) return undefined;
+	const text = await readFile(join(dir, entry), "utf8");
+	const name = frontMatter(text).fields.get("name") ?? folder;
+	if (!SKILL_NAME.test(name)) {
+		throw new Error(
+			`memory.skills: ${join(dir, entry)}: the skill's name is ${JSON.stringify(name)}; ` +
+				"a name is lowercase letters, digits and dashes, 64 characters at most",
+		);
+	}
+	const files: string[] = [];
+	const walk = async (below: string): Promise<void> => {
+		const items = await readdir(join(dir, below), { withFileTypes: true });
+		for (const item of items.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+			// Hidden files stay out, and links are not followed: the folder is all there is to the skill.
+			if (item.name.startsWith(".")) continue;
+			const path = below === "" ? item.name : `${below}/${item.name}`;
+			if (item.isDirectory()) await walk(path);
+			else if (item.isFile() && path !== entry) files.push(path);
+			if (files.length > SKILL_FILES_MAX) {
+				throw new Error(`memory.skills: ${dir} holds more than ${SKILL_FILES_MAX} files`);
+			}
+		}
+	};
+	await walk("");
+	return { ...parseSkill(name, text, source), dir, files, ...(entry === "SKILL.md" ? {} : { entry }) };
+}
+
+/**
+ * A skill file's front matter and body. The front matter is read as `key: value` lines, which is all a skill needs
+ * of YAML: a value may be quoted, and may run over indented lines (plain, or after `>` or `|`).
+ */
+function frontMatter(text: string): { fields: Map<string, string>; body: string } {
+	const front = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(text);
+	const fields = new Map<string, string>();
+	const lines = (front?.[1] ?? "").split(/\r?\n/);
+	for (let at = 0; at < lines.length; at++) {
+		const match = /^([A-Za-z][\w-]*):[ \t]*(.*)$/.exec(lines[at] as string);
+		if (match === null) continue;
+		const first = (match[2] as string).trim();
+		const parts = /^[>|][+-]?$/.test(first) ? [] : [first];
+		while (at + 1 < lines.length && /^(\s+\S|\s*$)/.test(lines[at + 1] as string)) {
+			parts.push((lines[++at] as string).trim());
+		}
+		const value = parts.filter((part) => part !== "").join(" ");
+		const quoted = /^"([\s\S]*)"$/.exec(value) ?? /^'([\s\S]*)'$/.exec(value);
+		const plain = (quoted?.[1] ?? value).trim();
+		if (plain !== "" && !fields.has(match[1] as string)) fields.set(match[1] as string, plain);
+	}
+	return { fields, body: (front === null ? text : text.slice(front[0].length)).trim() };
+}
+
 /** A skill file: optional front matter with `description:`, then the Markdown body. */
 export function parseSkill(name: string, text: string, source: Skill["source"] = "config"): Skill {
-	const front = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(text);
-	const body = (front === null ? text : text.slice(front[0].length)).trim();
-	const description =
-		/^description:\s*(.+)$/m.exec(front?.[1] ?? "")?.[1]?.trim() ??
+	const { fields, body } = frontMatter(text);
+	const description = (
+		fields.get("description") ??
 		body
 			.split("\n")
 			.find((line) => line.trim() !== "")
 			?.replace(/^#+\s*/, "")
 			.trim() ??
-		name;
-	return { name, description, body, source };
+		name
+	)
+		.replace(/\s+/g, " ")
+		.slice(0, SKILL_DESCRIPTION_MAX);
+	return { name, description, body, source, files: [] };
+}
+
+/** What `skill_load` returns for a skill: its instructions, then the files that come with it. */
+function renderSkill(skill: Skill): string {
+	if (skill.files.length === 0) return skill.body;
+	return (
+		`${skill.body}\n\n---\nFiles that come with this skill:\n${skill.files.map((file) => `- ${file}`).join("\n")}\n` +
+		"Read one with skill_load (name and file). To run a script or open a file with your own tools, first copy " +
+		`the skill to your computer with skill_copy; the files are then in skills/${skill.name}/.`
+	);
+}
+
+function dirOf(path: string): string {
+	return path.slice(0, path.lastIndexOf("/"));
 }
 
 /** The memory section of the prompt. */

@@ -88,7 +88,7 @@ export interface AgentConfig {
 	readonly approvals?: ApprovalConfig;
 	/**
 	 * Layered memory: a core profile, dated logs, a scratchpad, searchable notes and Markdown skills. On by default;
-	 * `false` turns it off. `skills` is a directory of skill files, relative to the config file.
+	 * `false` turns it off. `skills` is a directory of skills, or several, relative to the config file.
 	 */
 	readonly memory?: MemorySettings | false;
 	/**
@@ -328,9 +328,7 @@ export function configuredMemory(
 	const skills =
 		settings.skills === undefined
 			? undefined
-			: isAbsolute(settings.skills)
-				? settings.skills
-				: join(base, settings.skills);
+			: [settings.skills].flat().map((dir) => (isAbsolute(dir) ? dir : join(base, dir)));
 	return new Memory({
 		...settings,
 		skills,

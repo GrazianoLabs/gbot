@@ -1028,7 +1028,7 @@ WebSocket at `/v1/agents/researcher/events`.
 | `GET /v1/audit/verify` | `{ ok, events, head, brokenAt?, problem? }`: the trail read back and its chain recomputed |
 | `GET /v1/transcript` | `{ items: [{ entryId, role, text }] }`: the active transcript's inputs (`user`), answers (`assistant`) and `send_to_user` messages. `?user=<name>` reads that user's, with the server's token or an owner's |
 | `GET /v1/sent` | `{ sent: [{ to, cc, subject, text, at, approval }] }`: emails the agent sent with `send_email`, newest first, when `email.send` is set |
-| `GET /v1/memory` | `{ profile, logs, scratchpad, notes: [{ id, title, updatedAt }], skills: [{ name, description, source }] }`; see [Memory](#memory) |
+| `GET /v1/memory` | `{ profile, logs, scratchpad, notes: [{ id, title, updatedAt }], skills: [{ name, description, source, files }] }` (`files`: what a skill folder holds beside its `SKILL.md`); see [Memory](#memory) |
 | `PUT /v1/memory/profile` | Body `{ text }`: replace the agent's core profile |
 | `GET /v1/memory/search?q=` | `{ hits: [{ kind, id, title, snippet }] }`: full-text search over notes and logs |
 | `GET /v1/memory/notes/:id` | One note `{ id, title, text, createdAt, updatedAt }`, or `404` |
@@ -1986,13 +1986,13 @@ A gbot server gives every agent a memory in its own storage, in layers, unless t
 | Dated logs: a line per thing done or learned, filed under the local date | The last `logDays` days (default 3) | `memory_log` |
 | Scratchpad: short working notes under a key, each expiring (default after 7 days) | Until they expire | `scratchpad_set` (empty text removes) |
 | Notes: long-term facts and documents, any number | No: found with `memory_search` | `note_save`, `note_delete`; `note_read` reads one, or a day's log |
-| Skills: Markdown instructions for a kind of task | Their names and descriptions | `skill_load` reads one; `skill_save` writes one, with the owner's approval |
+| Skills: Markdown instructions for a kind of task, with the files they need | Their names and descriptions | `skill_load` reads one, or one of its files; `skill_copy` puts its folder on the agent's computer; `skill_save` writes one, with the owner's approval |
 
 ```typescript
 export default defineConfig({
 	agent,
 	memory: {
-		skills: "skills",        // a directory of <name>.md files, relative to the config file
+		skills: "skills",        // a directory of skills, or several: ["skills/finance", "skills/travel"]
 		logDays: 3,              // days of logs in every prompt, today included
 		scratchpadDays: 7,       // how long a scratchpad entry lasts unless the agent says otherwise
 		timezone: "Europe/Rome", // what dates the logs; default the server's time zone
@@ -2009,8 +2009,19 @@ changes; expect one cache miss when the agent edits its memory, or when the date
 best first, with a snippet. The notes and logs are stored as pi-durable documents in the agent's SQLite file, and the
 search index is rebuilt from them at each start, so nothing extra is kept on disk. Logs are kept for a year.
 
-A skill file has optional front matter with a `description:` line (else its first line is the description), then the
-instructions:
+#### Skills
+
+A skill teaches the agent one kind of task. Give an agent as many as it has kinds of work, each on its own domain:
+only a skill's name and description are in the prompt, a line each, and the agent loads the instructions with
+`skill_load` when the description fits the task. So the description is what the agent chooses by: say what the skill
+does and when to use it. A description is cut at 1024 characters.
+
+`memory.skills` names a directory, or several (one per domain, or one shared by several agents), relative to the
+config file. An entry of a skills directory is a skill in one of two forms. Two skills with one name stop the server
+at start.
+
+**A file**, `<name>.md`: optional front matter with a `description:` line (else its first line is the description),
+then the instructions.
 
 ```markdown
 ---
@@ -2021,14 +2032,56 @@ description: Make a packing list for a trip.
 1. Ask where and for how many nights, unless the profile or the logs say.
 ```
 
-Skills the agent writes with `skill_save` go to `<storage>/skills/<agent name>/` once the owner approves the request
-(see [Approvals](#approvals)); they cannot replace a skill from the config's directory.
+**A folder**, `<name>/SKILL.md` with the files the skill needs beside it. This is the layout of Claude Code's skills
+(Agent Skills), so a skill folder written for Claude Code works in gbot as it is, and the other way round.
+
+```text
+skills/finance/
+  invoice-review/
+    SKILL.md                  the instructions, with name: and description: in front matter
+    reference/vat-rates.md    read only when needed
+    scripts/check-totals.mjs  run on the agent's computer
+  expense-report.md           a skill that is one file
+```
+
+```markdown
+---
+name: invoice-review
+description: Check a supplier invoice before it is paid. Use it whenever the owner sends or mentions an invoice.
+---
+
+# Invoice review
+1. Save the invoice as invoice.json, then copy this skill to your computer with skill_copy and run
+   `node skills/invoice-review/scripts/check-totals.mjs invoice.json`.
+2. Read reference/vat-rates.md only when the supplier's country is new to you.
+```
+
+- The skill's name is the front matter's `name:`, else the folder's name: lowercase letters, digits and dashes, 64
+  characters at most. A folder with no `SKILL.md` is not a skill and is skipped.
+- gbot reads `name` and `description` from the front matter; a value may be quoted or run over indented lines. Other
+  fields, such as `allowed-tools` or `license`, are ignored: what an agent may call is set by its
+  [roles](#users-and-roles), [approvals](#approvals) and [auto-review](#auto-review), not by a skill.
+- A skill is loaded in three steps, each only when needed. The name and description are always in the prompt.
+  `skill_load` with the name returns the instructions and the list of the folder's files. `skill_load` with the name
+  and `file` returns one of those files, as text (up to 100,000 characters).
+- To run a script, the agent calls `skill_copy`: gbot copies the folder to `skills/<name>/` in the working directory
+  of the agent's [computer](#10-the-agents-computer), a local directory or a microVM alike, and keeps the files'
+  executable bits. From there the agent uses its own tools, such as `bash` and `read` from `CodingTools`. Nothing
+  is copied until the agent asks, so a skill that only reads never starts a machine. A role with a tool list needs
+  `skill_copy` on it to copy; `guest` has only `skill_load`.
+- A folder holds up to 200 files, and `skill_copy` copies up to 20 MB. Hidden files are left out and links inside a
+  folder are not followed; a link in the skills directory to a folder kept elsewhere is.
+- The skill files are read when the server starts; restart it after you add or edit a skill.
+
+Skills the agent writes with `skill_save` are single files. They go to `<storage>/skills/<agent name>/` once the owner
+approves the request (see [Approvals](#approvals)); they cannot replace a skill from the config's directories.
 
 The owner reads and edits memory through the API: `GET /v1/memory`, `PUT /v1/memory/profile`,
 `GET /v1/memory/search?q=` and `GET /v1/memory/notes/:id`.
 
-Example: [memory-agent](../examples/memory-agent/src/main.ts) saves a profile, a log line and a note, restarts, and
-finds them again.
+Examples: [memory-agent](../examples/memory-agent/src/main.ts) saves a profile, a log line and a note, restarts, and
+finds them again. [skills-agent](../examples/skills-agent/src/main.ts) has four skills in three domain directories; it
+loads the invoice-review skill folder, copies it to its computer and runs the script that came with it.
 
 ### Context and compaction
 
@@ -3818,7 +3871,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `Delivery` | `new Delivery({ retryDelaysMs?, onLog? })` | Durable sends for an agent's channels: `extension`, `attach(host)`, `register(channel, send)`, `deliver({ channel, target, key?, submissionId? \| text })`, `wait(id)`. See [Delivery](#delivery) |
 | `RETRY_DELAYS_MS` | | The default waits between attempts |
 | `Approvals` | `new Approvals({ agent, tools?, timeoutMs?, delivery?, onLog?, now?, setTimer?, approvers?, userOf? })` | An agent's approval gates (on the Harness clock when `now` and `setTimer` are given): `extension`, `attach(host)`, `notifyOn(channel, target)`, `notifyUserOn(user, channel, target)`, `mayDecide(request, user)`, `subscribe(listener)`, `list()`, `get(code)`, `decide(code, "approve" \| "deny", by)`, `tools`; `gbot.approvals` is the server's. See [Approvals](#approvals) |
-| `Memory` | `new Memory({ skills?, logDays?, scratchpadDays?, timezone?, ownSkills?, approvals?, now? })` | An agent's memory: `extension`, `attach(host)`, `core()`, `setProfile(text)`, `notes()`, `search(query, limit?)`, `listSkills()`; `now` is the clock that dates the prompt (an eval world passes its own); `gbot.memory` is the server's. See [Memory](#memory) |
+| `Memory` | `new Memory({ skills?, logDays?, scratchpadDays?, timezone?, ownSkills?, approvals?, now? })` | An agent's memory: `extension`, `attach(host)`, `core()`, `setProfile(text)`, `notes()`, `search(query, limit?)`, `listSkills()` (each `Skill` has `name`, `description`, `body`, `source`, `files` and, for a folder, `dir`); `skills` is a directory or a list of them; `now` is the clock that dates the prompt (an eval world passes its own); `gbot.memory` is the server's. See [Memory](#memory) |
 | `configuredMemory` | `(config, agentConfig, approvals?) => Memory \| undefined` | The memory a config gives an agent |
 | `Compaction` | `new Compaction({ outputs, at?, keepTurns?, model?, keepRecentTokens?, reserveTokens?, offloadBytes?, onLog? })` | An agent's context management: `extension` (the hooks and `output_read`), `settings(model, models)` (pi-durable's `compaction` settings), `attach(host)`, `compact(instructions?)`; `gbot.compaction` is the server's. See [Context and compaction](#context-and-compaction) |
 | `Mcp` | `await Mcp.open({ servers, cache, connectTimeoutMs?, onLog?, computer?, secret?, oauth?, userOf?, owner? })` | An agent's MCP servers: `extension` (their tools and the `mcp` section), `gated` (tools that need approval), `tools` (names by server), `oauthServers`, `signInLink(server, user)`, `signedIn()`, `oauthCallback(agent)`, `close()`; `gbot.mcp` is the server's. See [MCP servers](#mcp-servers) |

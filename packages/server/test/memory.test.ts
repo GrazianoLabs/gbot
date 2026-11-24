@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -208,6 +208,89 @@ describe("memory", () => {
 		]);
 	});
 
+	it("loads skill folders, reads their files and copies them to the agent's computer", async () => {
+		const billing = join(dir, "skills", "billing");
+		await mkdir(join(billing, "Invoice Review", "reference"), { recursive: true });
+		await mkdir(join(billing, "Invoice Review", "scripts"));
+		await writeFile(
+			join(billing, "Invoice Review", "SKILL.md"),
+			"---\nname: invoice-review\ndescription: >\n  Check an invoice's totals and VAT\n  before it is paid.\n" +
+				"allowed-tools: Bash\n---\n\n# Invoice review\n\nRun scripts/total.sh, then see reference/vat.md.\n",
+		);
+		await writeFile(join(billing, "Invoice Review", "reference", "vat.md"), "Italy: 22%.\n");
+		await writeFile(join(billing, "Invoice Review", "scripts", "total.sh"), "#!/bin/sh\necho 122\n", { mode: 0o755 });
+		await writeFile(join(billing, "Invoice Review", "scripts", "logo.bin"), Buffer.from([1, 0, 2]));
+		await writeFile(join(billing, "Invoice Review", ".DS_Store"), "hidden");
+		await mkdir(join(billing, "notes")); // no SKILL.md: not a skill
+		await writeFile(join(billing, "notes", "todo.md"), "Later.");
+		await mkdir(join(dir, "skills", "travel"), { recursive: true });
+		await writeFile(
+			join(dir, "skills", "travel", "packing.md"),
+			'---\ndescription: "Pack for a trip."\n---\n\nSocks.\n',
+		);
+
+		const { models, prompts } = scripted([
+			[{ tool: "skill_load", args: { name: "invoice-review" } }],
+			[{ tool: "skill_load", args: { name: "invoice-review", file: "./reference/vat.md" } }],
+			[{ tool: "skill_load", args: { name: "invoice-review", file: "../../travel/packing.md" } }],
+			[{ tool: "skill_load", args: { name: "invoice-review", file: "scripts/logo.bin" } }],
+			[{ tool: "skill_copy", args: { name: "invoice-review" } }],
+			[{ tool: "skill_copy", args: { name: "packing" } }],
+		]);
+		await start(models, { memory: { skills: ["skills/billing", "skills/travel"] } });
+		const files = ["reference/vat.md", "scripts/logo.bin", "scripts/total.sh"];
+		expect(await ask("Review this invoice")).toBe(
+			"# Invoice review\n\nRun scripts/total.sh, then see reference/vat.md.\n\n---\n" +
+				"Files that come with this skill:\n- reference/vat.md\n- scripts/logo.bin\n- scripts/total.sh\n" +
+				"Read one with skill_load (name and file). To run a script or open a file with your own tools, first copy " +
+				"the skill to your computer with skill_copy; the files are then in skills/invoice-review/.",
+		);
+		expect(prompts[0]).toContain("- invoice-review: Check an invoice's totals and VAT before it is paid.");
+		expect(prompts[0]).toContain("- packing: Pack for a trip.");
+		expect(await ask("What is the VAT?")).toBe("Italy: 22%.\n");
+		expect(await ask("Read another skill's file")).toContain(
+			"Skill invoice-review has no file ../../travel/packing.md.",
+		);
+		expect(await ask("Read the logo")).toContain("scripts/logo.bin is not text.");
+
+		const copied = await ask("Run the script");
+		const target = /^Copied skill invoice-review to (\S+) /.exec(copied)?.[1] as string;
+		expect(copied).toContain("SKILL.md and 3 files.");
+		expect(target.startsWith(join(dir, "computer"))).toBe(true);
+		expect(await readFile(join(target, "reference", "vat.md"), "utf8")).toBe("Italy: 22%.\n");
+		expect(await readFile(join(target, "SKILL.md"), "utf8")).toContain("name: invoice-review");
+		expect((await stat(join(target, "scripts", "total.sh"))).mode & 0o111).not.toBe(0);
+		expect((await stat(join(target, "reference", "vat.md"))).mode & 0o111).toBe(0);
+		expect([...(await readFile(join(target, "scripts", "logo.bin")))]).toEqual([1, 0, 2]);
+		expect(await ask("Copy the packing skill")).toBe("Skill packing has no files to copy; skill_load has all of it.");
+
+		const listed = (await (await api("/v1/memory")).json()) as { skills: unknown[] };
+		expect(listed.skills).toEqual([
+			{
+				name: "invoice-review",
+				description: "Check an invoice's totals and VAT before it is paid.",
+				source: "config",
+				files,
+			},
+			{ name: "packing", description: "Pack for a trip.", source: "config", files: [] },
+		]);
+	});
+
+	it("refuses two skills with one name, and a skill folder with a bad name", async () => {
+		await mkdir(join(dir, "skills", "weekly-report"), { recursive: true });
+		await writeFile(join(dir, "skills", "weekly-report", "SKILL.md"), "# Weekly report\n");
+		await writeFile(join(dir, "skills", "weekly-report.md"), "# Weekly report\n");
+		const { models } = scripted([]);
+		await expect(start(models, { memory: { skills: "skills" } })).rejects.toThrow(
+			/two skills are named weekly-report/,
+		);
+		await rm(join(dir, "skills", "weekly-report.md"));
+		await writeFile(join(dir, "skills", "weekly-report", "SKILL.md"), "---\nname: Weekly Report\n---\n\nSteps.\n");
+		await expect(start(scripted([]).models, { memory: { skills: "skills" } })).rejects.toThrow(
+			/the skill's name is "Weekly Report"/,
+		);
+	});
+
 	it("is off with memory: false", async () => {
 		const { models, prompts } = scripted([["answer"]]);
 		await start(models, { memory: false });
@@ -245,5 +328,20 @@ describe("memory", () => {
 			description: "Do the thing",
 			body: "# Do the thing\n\nSteps.",
 		});
+		expect(
+			parseSkill(
+				"x",
+				"---\nname: y\ndescription: |\n  Fill in a form.\n  Use it for PDFs.\nlicense: MIT\n---\nSteps.\n",
+			),
+		).toEqual({
+			name: "x",
+			description: "Fill in a form. Use it for PDFs.",
+			body: "Steps.",
+			source: "config",
+			files: [],
+		});
+		expect(parseSkill("x", "---\ndescription: 'Quoted: with a colon'\n---\nSteps.").description).toBe(
+			"Quoted: with a colon",
+		);
 	});
 });
