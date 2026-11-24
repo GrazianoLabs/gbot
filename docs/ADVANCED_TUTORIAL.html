@@ -2121,7 +2121,7 @@ first example roles: system, user, assistant</script>
     ["Dated logs", "The last logDays days (default 3)", "memory_log", "A line per thing done or learned, filed under the local date. Kept for a year; older days are found with memory_search.", "2026-11-14: - 05:25 Sam asked me to remember their passport number location."],
     ["Scratchpad", "Until each entry expires", "scratchpad_set (empty text removes)", "Short working notes under a key, each expiring, by default after 7 days.", "(none in this run)"],
     ["Notes", "No: found with memory_search", "note_save, note_delete, note_read", "Long-term facts and documents, any number. SQLite FTS5 full-text search: all words must appear, OR gives either, quotes give a phrase.", "note nc2356069: Passport · Sam's passport is in the blue folder, top drawer."],
-    ["Skills", "Their names and descriptions", "skill_load; skill_save with approval", "Markdown instructions for a kind of task, from the config's directory or saved by the agent.", "packing-list (Make a packing list for a trip.)"]
+    ["Skills", "Their names and descriptions", "skill_load; skill_copy; skill_save with approval", "Markdown instructions for a kind of task, a file or a folder with a SKILL.md and its files, from the config's directories or saved by the agent.", "packing-list (Make a packing list for a trip.)"]
   ];
   var memTabs = document.getElementById("mem-tabs"), memDetail = document.getElementById("mem-detail");
   memTabs.innerHTML = MEM.map(function (m, i) { return '<button type="button" class="btn" data-i="' + i + '">' + m[0] + "</button>"; }).join("");

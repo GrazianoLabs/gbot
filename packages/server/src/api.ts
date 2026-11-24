@@ -428,7 +428,12 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 					logs: core.logs,
 					scratchpad: core.scratch,
 					notes: Object.entries(notes).map(([id, note]) => ({ id, title: note.title, updatedAt: note.updatedAt })),
-					skills: memory.listSkills().map(({ name, description, source }) => ({ name, description, source })),
+					skills: memory.listSkills().map(({ name, description, source, files }) => ({
+						name,
+						description,
+						source,
+						files,
+					})),
 				});
 			}
 			if (request.method === "PUT" && path === "/v1/memory/profile") {

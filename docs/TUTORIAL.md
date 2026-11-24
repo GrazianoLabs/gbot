@@ -891,7 +891,7 @@ sqlite3 -readonly .data/chat.sqlite "select record from entries where json_extra
 ```
 
 ```json
-{"sections":["instructions","memory"],"tools":["send_to_user","schedule","helper","memory_profile","memory_log","scratchpad_set","note_save","note_delete","memory_search","note_read","skill_load","skill_save","output_read"]}
+{"sections":["instructions","memory"],"tools":["send_to_user","schedule","helper","memory_profile","memory_log","scratchpad_set","note_save","note_delete","memory_search","note_read","skill_load","skill_copy","skill_save","output_read"]}
 ```
 
 - `send_to_user`: the agent's way to message you through a channel (lesson 6 onward).

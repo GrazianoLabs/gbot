@@ -498,6 +498,21 @@ describe("examples", () => {
 		expect(out).toContain("recorded: ann@friends.example.org (allowlisted), bob@elsewhere.example (approved)");
 	});
 
+	it("skills-agent loads a skill folder, copies it to its computer and runs its script", async () => {
+		const out = await example("skills-agent");
+		expect(out).toContain(
+			"  invoice-review [reference/vat-rates.md, scripts/check-totals.mjs]: Check a supplier invoice",
+		);
+		expect(out).toContain("  trip-planning [templates/itinerary.md]: Plan a trip");
+		expect(out).toContain("  expense-report: Turn a list of receipts");
+		expect(out).toContain("  meeting-notes: Write up meeting notes");
+		expect(out).toContain("net 515.00, VAT 22% 113.30, total 628.30\nWRONG: total is 638.30, should be 628.30");
+		expect(out).toContain(
+			"on the agent's computer: invoice.json, skills/invoice-review/SKILL.md, " +
+				"skills/invoice-review/reference/vat-rates.md, skills/invoice-review/scripts/check-totals.mjs",
+		);
+	});
+
 	it("memory-agent remembers its profile and finds its note after a restart", async () => {
 		const out = await example("memory-agent");
 		expect(out).toContain('stored: profile "The owner is Sam, a nurse in Lisbon, who works night shifts.", notes 1');
