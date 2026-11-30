@@ -105,11 +105,58 @@ What runs where:
 To run an agent around the clock, reachable by email and from your phone, follow
 [Running gbot on a server](#running-gbot-on-a-server).
 
-**Building an agent with Claude Code.** The [build-gbot-agent](../skills/build-gbot-agent/SKILL.md) skill takes Claude
-Code from a description of the agent to a tested package under `examples/`: it copies a
-[working template](../skills/build-gbot-agent/template) (agent, config, offline program and eval suite), grows it one
-feature at a time following the matching example, and registers it with the tests. Install it with
-`/plugin install gbot --marketplace marcoeg/gbot` in Claude Code; see [Using Claude Code](../README.md#using-claude-code).
+### Building agents with Claude Code
+
+The repository is also a [Claude Code](https://claude.com/claude-code) plugin, named `gbot`, for developers who build
+their own agents on gbot. Installed once, it teaches Claude Code how to build a gbot agent the way this manual
+describes: as a package under `examples/`, running offline before it runs live, with an eval suite and a test. You
+describe the agent; Claude Code asks for what it is missing, builds it in small steps, and stops at a pull request.
+
+**What the plugin holds.** One skill, `build-gbot-agent`, in [skills/build-gbot-agent](../skills/build-gbot-agent):
+
+| File | What it gives Claude Code |
+| --- | --- |
+| [SKILL.md](../skills/build-gbot-agent/SKILL.md) | The method, in seven steps: get oriented (CLAUDE.md, the sections of this manual that matter, the closest examples), get the specifics, scaffold the package, make it run offline, write the eval suite, register it with the tests and `pnpm check`, run it live. Then the facts that are easy to get wrong: pinned versions, `.ts` imports, one process per storage, `replay: "safe"`, request IDs, stable tool and task names |
+| [template/](../skills/build-gbot-agent/template) | A small working agent to start from: `package.json`, `src/agent.ts` (one tool), `gbot.config.ts`, `src/main.ts` (starts the server from the config and asks over the HTTP API) and `src/suite.ts` (two eval cases and `fauxModels()`, the scripted offline model). [test/skill-template.test.ts](../test/skill-template.test.ts) runs it as an example, so it keeps working as gbot changes |
+| [references/examples.md](../skills/build-gbot-agent/references/examples.md) | For each feature (approvals, memory, routines, email, Telegram, users, MCP, the computer, evals, training), the example to copy and the section of this manual that explains it |
+
+The plugin's manifests are [.claude-plugin/plugin.json](../.claude-plugin/plugin.json) and
+[.claude-plugin/marketplace.json](../.claude-plugin/marketplace.json): the repository is a plugin marketplace with
+this one plugin. The skill's description costs about 160 tokens in every Claude Code session; the skill itself, about
+4,000 tokens, loads only when it is used.
+
+**Install it.** You need Claude Code and read access to the gbot repository on GitHub. In Claude Code, run:
+
+```text
+/plugin install gbot --marketplace marcoeg/gbot
+```
+
+This adds the repository as a marketplace named `gbot` and installs the `gbot` plugin from it, for every project on
+your machine. `/plugin` lists what is installed; `/plugin update gbot` picks up a newer version and
+`/plugin uninstall gbot` removes it.
+
+**Use it.**
+
+1. Clone gbot and run `pnpm install`, as in [Setup](#2-setup). Your agent lives in this checkout: a
+   `gbot.config.ts` must be in a workspace package under `examples/`.
+2. Start Claude Code in the checkout, so it reads the docs and examples and picks up
+   [CLAUDE.md](../CLAUDE.md), the repo's rules for coding agents.
+3. Ask for an agent in your own words, for example "Build a gbot agent that answers questions about our orders from
+   our REST API and asks me before it issues a refund." The skill starts when you ask for a gbot agent;
+   `/gbot:build-gbot-agent` starts it by name.
+4. Answer its questions. Before it writes code it needs six things: the agent's purpose and what a good outcome is;
+   its users, their roles and channels; its tools, MCP servers and whether it needs a computer; which actions wait for
+   the owner's approval; its routines; and the eval cases that show it works, including attacks it must refuse.
+5. Review each step as it lands: the package running offline on the scripted model (`node src/main.ts`), then the eval
+   suite passing offline (`pnpm eval:faux`), then a row in [examples/README.md](../examples/README.md), a case in
+   `test/examples.test.ts` and `pnpm check` passing. Then set `ANTHROPIC_API_KEY` for a live run on Claude Haiku 5.5;
+   `GBOT_MODEL=claude-sonnet-5-5` picks Sonnet 5.5.
+6. Ask it for a pull request, and to run it as a service with `pnpm serve` or as in
+   [Running gbot on a server](#running-gbot-on-a-server).
+
+**Working on the plugin.** From a gbot checkout, `claude --plugin-dir .` loads the plugin from your working tree for
+one session, without installing it, and `claude plugin validate .` checks the manifests. A change to how agents are
+defined, configured, run or tested updates the skill, its template and its example map in the same pull request.
 
 Packages are TypeScript sources run directly by Node's type stripping; there is no build step yet. Import local files
 with their `.ts` extension.

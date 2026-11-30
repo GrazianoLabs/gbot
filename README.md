@@ -23,6 +23,7 @@ The system has three parts:
 | [Tutorial](docs/TUTORIAL.md) | A guided tour of gbot, one example at a time |
 | [Advanced tutorial](docs/ADVANCED_TUTORIAL.html) | Interactive HTML lessons on the advanced examples (approvals, auto-review, secrets, memory, compaction, helpers, MCP, a real agent on Firecracker, evals, chaos, training data); open it in a browser |
 | [Examples](examples/README.md) | Runnable programs, tested in CI |
+| [The gbot plugin for Claude Code](#using-claude-code) | Building your own agent on gbot with Claude Code |
 | [Setting up a Firecracker host](docs/PROGRAMMERS_MANUAL.md#on-a-new-machine) | Preparing a new Linux machine with KVM for the agent's computer |
 | [Architecture](docs/ARCHITECTURE.md) | The design, decisions and milestones |
 
@@ -87,22 +88,29 @@ offline on a scripted model; with `ANTHROPIC_API_KEY` set the model-backed ones 
 
 ## Using Claude Code
 
-gbot ships a [Claude Code](https://claude.com/claude-code) skill for building agents on it:
-[build-gbot-agent](skills/build-gbot-agent/SKILL.md). It walks Claude Code through the whole job: read the right parts
-of the docs, ask you what the agent should do, scaffold it as a package under `examples/` from a
-[working template](skills/build-gbot-agent/template), run it offline on a scripted model, write its eval suite,
-register it with the tests, and run it live on Claude Haiku 5.5. It also maps each feature to the example that shows
-it ([references/examples.md](skills/build-gbot-agent/references/examples.md)).
+gbot is also a [Claude Code](https://claude.com/claude-code) plugin. The `gbot` plugin teaches Claude Code to build an
+agent on gbot the way the [Programmer's Manual](docs/PROGRAMMERS_MANUAL.md) describes: you describe the agent, and
+Claude Code asks for what it is missing, then builds it as a package under `examples/`, running offline before it runs
+live, with an eval suite and a test, and stops at a pull request.
 
-1. Clone gbot and install it, as in [Getting started](#getting-started). Your agent lives in this checkout.
-2. Install the skill once. In Claude Code, run:
+The plugin holds one skill, [build-gbot-agent](skills/build-gbot-agent/SKILL.md):
+
+| Part | What it gives Claude Code |
+| --- | --- |
+| [SKILL.md](skills/build-gbot-agent/SKILL.md) | The method in seven steps, from reading the right docs to a live run, plus the facts that are easy to get wrong |
+| [template/](skills/build-gbot-agent/template) | A small working agent to start from (agent, config, offline program, eval suite with a scripted model), tested in CI |
+| [references/examples.md](skills/build-gbot-agent/references/examples.md) | The example and manual section to follow for each feature |
+
+To use it:
+
+1. Clone gbot and run `pnpm install`, as in [Getting started](#getting-started). Your agent lives in this checkout.
+2. Install the plugin once. In Claude Code, run:
 
    ```text
    /plugin install gbot --marketplace marcoeg/gbot
    ```
 
-   This adds the repository as a plugin marketplace and installs its `gbot` plugin, which holds the skill. Claude Code
-   needs read access to the repository on GitHub. `/plugin update gbot` picks up later versions.
+   Claude Code needs read access to the repository on GitHub. `/plugin update gbot` picks up later versions.
 
 3. Start Claude Code in your gbot checkout, so it can read the docs and examples and picks up [CLAUDE.md](CLAUDE.md),
    the repo's rules for coding agents.
@@ -126,7 +134,9 @@ Before it writes code, Claude Code asks for anything it is missing from this lis
 
 It works in small steps: the agent and its config first, running offline on the scripted model; then the eval suite;
 then a live run with `ANTHROPIC_API_KEY` set (`GBOT_MODEL` picks Sonnet 5.5 instead of the default Haiku 5.5). Ask it
-for a pull request when `pnpm check` passes.
+for a pull request when `pnpm check` passes. The manual's
+[Building agents with Claude Code](docs/PROGRAMMERS_MANUAL.md#building-agents-with-claude-code) has the details,
+including how to work on the plugin itself.
 
 ## Keeping gbot running after a reboot
 
