@@ -105,6 +105,12 @@ What runs where:
 To run an agent around the clock, reachable by email and from your phone, follow
 [Running gbot on a server](#running-gbot-on-a-server).
 
+**Building an agent with Claude Code.** The [build-gbot-agent](../skills/build-gbot-agent/SKILL.md) skill takes Claude
+Code from a description of the agent to a tested package under `examples/`: it copies a
+[working template](../skills/build-gbot-agent/template) (agent, config, offline program and eval suite), grows it one
+feature at a time following the matching example, and registers it with the tests. Install it with
+`/plugin install gbot --marketplace marcoeg/gbot` in Claude Code; see [Using Claude Code](../README.md#using-claude-code).
+
 Packages are TypeScript sources run directly by Node's type stripping; there is no build step yet. Import local files
 with their `.ts` extension.
 

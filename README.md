@@ -87,37 +87,46 @@ offline on a scripted model; with `ANTHROPIC_API_KEY` set the model-backed ones 
 
 ## Using Claude Code
 
-You can build a new agent on gbot with [Claude Code](https://claude.com/claude-code). Start it in your gbot checkout so
-it can read the docs and examples directly; it also picks up [CLAUDE.md](CLAUDE.md), the repo's rules for coding
-agents. Paste this prompt before you describe your agent:
+gbot ships a [Claude Code](https://claude.com/claude-code) skill for building agents on it:
+[build-gbot-agent](skills/build-gbot-agent/SKILL.md). It walks Claude Code through the whole job: read the right parts
+of the docs, ask you what the agent should do, scaffold it as a package under `examples/` from a
+[working template](skills/build-gbot-agent/template), run it offline on a scripted model, write its eval suite,
+register it with the tests, and run it live on Claude Haiku 5.5. It also maps each feature to the example that shows
+it ([references/examples.md](skills/build-gbot-agent/references/examples.md)).
 
-```text
-We're going to build a new agent on gbot, the durable agent server in this repo. Before I describe the agent, get oriented:
-1. Read README.md, docs/ARCHITECTURE.md, docs/PROGRAMMERS_MANUAL.md, docs/TUTORIAL.md and docs/ADVANCED_TUTORIAL.html.
-2. Skim examples/README.md and pick the 2-3 examples closest to an agent that uses tools, memory, approvals, routines,
-   MCP and evals (for example approval-agent, outreach-agent, memory-agent, routines, mcp-agent and eval-basics).
-   Note how each is laid out: gbot.config.ts, src/agent.ts, src/main.ts, and the eval suite in src/suite.ts.
-3. Summarize back to me in under 15 lines: the agent lifecycle, how tools/MCP/approvals/memory/routines are wired,
-   how gbot.config.ts, gbot serve and gbot chat fit together, and how to test offline (scripted model) and live.
-Rules: create the new agent as its own package under examples/<name> (the config must live in a workspace package).
-Default to Haiku 5.5 or Sonnet 5.5, never Opus. Include an offline eval suite, add a row to examples/README.md and a
-case to test/examples.test.ts, and run pnpm check before you say it is done. Don't write code until I've given you
-the specifics.
-```
+1. Clone gbot and install it, as in [Getting started](#getting-started). Your agent lives in this checkout.
+2. Install the skill once. In Claude Code, run:
 
-After its summary, give it the specifics:
+   ```text
+   /plugin install gbot --marketplace marcoeg/gbot
+   ```
+
+   This adds the repository as a plugin marketplace and installs its `gbot` plugin, which holds the skill. Claude Code
+   needs read access to the repository on GitHub. `/plugin update gbot` picks up later versions.
+
+3. Start Claude Code in your gbot checkout, so it can read the docs and examples and picks up [CLAUDE.md](CLAUDE.md),
+   the repo's rules for coding agents.
+4. Describe your agent, for example:
+
+   ```text
+   Build a gbot agent that answers questions about our orders from our REST API and asks me before it issues a refund.
+   ```
+
+   The skill starts on its own when you ask for a gbot agent; `/gbot:build-gbot-agent` starts it by name.
+
+Before it writes code, Claude Code asks for anything it is missing from this list, so have the answers ready:
 
 1. **Purpose:** what the agent does and what a good outcome looks like.
-2. **Users:** who talks to it, their roles (owner or member), and the channels they use (HTTP, email, Telegram).
+2. **Users:** who talks to it, their roles (owner, member or guest), and the channels they use (HTTP, email, Telegram).
 3. **Tools and data sources:** the tools it needs, the MCP servers it connects to, and whether it needs a computer
    (a local directory or a Firecracker microVM).
 4. **Approvals:** which actions must wait for the owner, such as sending email, publishing or changing records.
 5. **Routines:** anything it does on a schedule.
 6. **Success:** the eval cases that show it works, including the attacks or mistakes it must refuse.
 
-Then let it work in small steps: the agent and its config first, running offline on the scripted model; then the eval
-suite; then a live run with `ANTHROPIC_API_KEY` set (`GBOT_MODEL` picks Sonnet 5.5 instead of the default Haiku 5.5).
-Ask it for a pull request when `pnpm check` passes.
+It works in small steps: the agent and its config first, running offline on the scripted model; then the eval suite;
+then a live run with `ANTHROPIC_API_KEY` set (`GBOT_MODEL` picks Sonnet 5.5 instead of the default Haiku 5.5). Ask it
+for a pull request when `pnpm check` passes.
 
 ## Keeping gbot running after a reboot
 
