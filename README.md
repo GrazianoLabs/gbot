@@ -62,6 +62,7 @@ pnpm check          # biome, typecheck, tests (including every example)
 pnpm hello          # faux model; set ANTHROPIC_API_KEY to use Claude
 pnpm gbot chat examples/cli-chat/src/agent.ts --faux             # chat in the terminal
 pnpm --filter @gbot/example-http-api serve:faux                  # gbot serve: the HTTP and WebSocket API
+pnpm gbot attach                                                 # follow and steer the running agent (GBOT_TOKEN)
 ```
 
 Every example runs offline. To run an agent around the clock, reachable over HTTP, email and Telegram through a
@@ -199,7 +200,7 @@ service from [On a new machine](docs/PROGRAMMERS_MANUAL.md#on-a-new-machine) (st
 
 | Runs on | What |
 | --- | --- |
-| Linux or macOS | `pnpm check`, every example without `GBOT_FC`, `gbot chat`, `gbot serve` with `computer: "local"`, `gbot view` (pointed at a VNC server it can reach), the tunnel and the channels |
+| Linux or macOS | `pnpm check`, every example without `GBOT_FC`, `gbot chat`, `gbot serve` with `computer: "local"`, `gbot attach`, `gbot view` (pointed at a VNC server it can reach), the tunnel and the channels |
 | Linux x86_64 with KVM | `infra/firecracker/setup.sh`, `firecrackerComputer()`, any example with `GBOT_FC=1`, `GBOT_FC_TEST=1` tests |
 
 ## Defining an agent

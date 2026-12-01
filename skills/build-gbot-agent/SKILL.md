@@ -1,6 +1,6 @@
 ---
 name: build-gbot-agent
-description: Build a new agent on gbot, the TypeScript server for durable, always-on agents. Use when the user wants to create, scaffold, test, evaluate or deploy an agent with gbot (defineAgent, gbot.config.ts, gbot serve, gbot chat, gbot eval), or add tools, approvals, memory, routines, MCP servers, users, channels (HTTP, email, Telegram) or a Firecracker computer to one.
+description: Build a new agent on gbot, the TypeScript server for durable, always-on agents. Use when the user wants to create, scaffold, test, evaluate or deploy an agent with gbot (defineAgent, gbot.config.ts, gbot serve, gbot chat, gbot attach, gbot eval), or add tools, approvals, memory, routines, MCP servers, users, channels (HTTP, email, Telegram) or a Firecracker computer to one.
 ---
 
 # Build an agent on gbot
@@ -120,7 +120,13 @@ With `ANTHROPIC_API_KEY` set:
 node src/main.ts                          # the same program, now on Claude Haiku 5.5
 GBOT_MODEL=claude-sonnet-5-5 pnpm eval    # the suite on Sonnet 5.5
 pnpm serve                                # gbot serve with gbot.config.ts, the HTTP API on 127.0.0.1:8080
+pnpm attach                               # in a second terminal: watch it work and steer it (same GBOT_TOKEN)
 ```
+
+`gbot attach` follows the running agent in the terminal: the answer as it streams, each tool call and its result,
+approvals waiting. Enter sends a message (it joins the running turn), Esc interrupts, `/approve <code>` answers a
+request, Ctrl+D leaves while the agent keeps running. From a program or a test, `AttachClient` from `@gbot/server` does
+the same; see "Attaching to a running agent" in the manual and `examples/attach-agent`.
 
 Default to Claude Haiku 5.5 (`claude-haiku-5-5`), and let `GBOT_MODEL` pick Sonnet 5.5 (`claude-sonnet-5-5`). Do
 not default an agent or example to an Opus model: it costs more and is not needed. Other providers (OpenAI, xAI,
@@ -134,10 +140,12 @@ KVM and run with `GBOT_FC=1`.
 
 - pi-durable and pi-ai are pinned to an exact version (see the template's `package.json` and the other examples').
   Use the same version, and check their APIs in the README and `.d.ts` files under `node_modules/@earendil-works/`, not on GitHub, which is ahead of
-  the release. Tool schemas use `typebox`.
+  the release (1.7.0 today). Tool parameters are any JSON Schema; the examples build them with `typebox`, and
+  `@earendil-works/pi-schema` works too.
 - Source runs directly under Node 22 type stripping: import local files with `.ts` extensions, and use no TypeScript
   syntax that needs a compiler (no `enum`, no parameter properties, no `namespace`). There is no build step.
-- One process owns a storage. Stop `gbot serve` before `gbot chat` or `gbot export` on the same agent.
+- One process owns a storage. Stop `gbot serve` before `gbot chat` on the same agent; to watch or steer an agent while
+  the server runs, use `gbot attach`, which talks to the server instead.
 - Give every input from outside a `requestId` derived from its source ID, so a retry never answers twice.
 - Code in a tool or task phase may run twice after a crash: make side effects idempotent, or leave the tool without
   `replay: "safe"`.

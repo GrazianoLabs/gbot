@@ -151,7 +151,7 @@ log probabilities are not available from Anthropic's API and are left out.
      and pinned Chrome for Testing, run by an unprivileged `agent` user; `firecrackerComputer({ image: "desktop" })`
      boots it. *(#7)*
    - Computer use: `ComputerUse` runs Claude's `computer_toolset_20260801` members on the desktop through xdotool,
-     in order, halting a batch at the first failure. pi-ai 1.4.0 sends only plain tools, so the bridge (now
+     in order, halting a batch at the first failure. pi-ai (1.7.0 too) sends only plain tools, so the bridge (now
      `withClientToolsets()`) rewrites each Anthropic request in pi-ai's `onPayload` hook into the toolset form. *(#8)*
    - Live view: `gbot view` and `startViewServer()` serve noVNC and a WebSocket bridge to the desktop's x11vnc, behind
      a random token. Viewers only watch unless `--control`: the bridge parses the viewer's RFB stream and passes only
@@ -247,6 +247,9 @@ log probabilities are not available from Anthropic's API and are left out.
    agent's machine, or a VM per user, with `computerPerUser`; MCP servers on the agent's machine over SSH with
    `runOn: "computer"`, installed once, secrets only by name, Playwright's in the desktop image; OAuth 2.1 sign-in
    to MCP servers per user, with dynamic client registration and tokens encrypted under `GBOT_SECRET_KEY`.)*
+
+After M8: the pi packages moved to 1.7.0, and `gbot attach` (a terminal client on pi-tui that follows and steers a
+running server's agent through `/v1/events?live=1`) was added. *(#84)*
 
 Every milestone updates the Programmer's Manual and the examples.
 

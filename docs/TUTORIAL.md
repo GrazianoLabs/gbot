@@ -1341,6 +1341,18 @@ A message the agent sends with `send_to_user`, such as a reminder (lesson 5), ar
 `{"type":"message","text":...}`. A WebSocket client can also send messages itself, as
 `{"type":"message","id":"...","text":"..."}`.
 
+**Attach in the terminal.** `gbot attach` is a ready-made client of this socket, the terminal counterpart of
+`gbot chat` for a server that is running. It opens `/v1/events?live=1`, which also streams what the agent is doing:
+the answer as it is written, each tool call while it runs and its result. In a third terminal, in the same directory:
+
+```bash
+gbot attach        # reads http.listen from gbot.config.ts; the token from GBOT_TOKEN
+```
+
+Type a message and press Enter. Esc interrupts a running turn, `/approve <code>` answers an approval request, and
+Ctrl+D leaves; the server and the agent keep running. With the echo model there is not much to watch; the
+[attach-agent](../examples/attach-agent/src/main.ts) example has a slow tool, so you can see calls as they run.
+
 ### Check it in one go
 
 [`smoke.sh`](../examples/http-api/smoke.sh) walks through the steps above against a running server. For each one it
@@ -1471,7 +1483,8 @@ applied to the router.
 - Ask it about something you told the lesson 5 agent, such as your todo note. It doesn't know: this is a different
   agent (`assistant`), and each agent has its own storage, so its own memory.
 - With the server stopped, run `gbot chat --config gbot.config.ts --faux` in the same directory. Chat opens the same
-  storage, so the curl conversation is there to continue.
+  storage, so the curl conversation is there to continue. With the server running, `gbot attach` shows the same
+  conversation without stopping it.
 
 ## Lesson 7: `routines`, prompts on a schedule
 

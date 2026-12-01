@@ -354,7 +354,7 @@ input[type="text"], select { font: inherit; font-family: var(--font-mono); font-
       <li><b>No <code>pnpm --filter</code>.</b> The repository's README shows <code>pnpm --filter @gbot/example-&lt;name&gt; start</code> from the root. This tutorial does the same thing more directly: <code>cd "$GBOT_REPO/examples/&lt;name&gt;"</code>, then <code>node src/main.ts</code>. Either works; the result is identical.</li>
       <li><b>The <code>gbot</code> alias</b> replaces <code>pnpm gbot ...</code> and the <code>eval</code>/<code>chaos</code> package scripts, for example <code>gbot eval run src/suite.ts --faux</code>.</li>
       <li><b><code>node src/main.ts</code> is a scripted demo.</b> It plays the model offline (or calls Claude with your key) and prints what happened.</li>
-      <li><b><code>gbot chat</code> and <code>gbot serve</code> run the agent from the example's <code>gbot.config.ts</code></b>, so you talk to it yourself. They are only useful live, with <code>ANTHROPIC_API_KEY</code> set: with <code>--faux</code> the model just echoes your message back. One process owns a storage, so don't run both at once in the same directory.</li>
+      <li><b><code>gbot chat</code> and <code>gbot serve</code> run the agent from the example's <code>gbot.config.ts</code></b>, so you talk to it yourself. They are only useful live, with <code>ANTHROPIC_API_KEY</code> set: with <code>--faux</code> the model just echoes your message back. One process owns a storage, so don't run both at once in the same directory. While <code>gbot serve</code> runs, <code>gbot attach</code> in a second terminal follows the agent and lets you steer it without stopping the server.</li>
       <li><b>approval-agent:</b> its config turns on Telegram, so <code>gbot serve</code> there also needs <code>TELEGRAM_BOT_TOKEN</code>. <code>gbot chat</code> works without it; approve by typing <code>approve CODE</code>.</li>
     </ul>
   </div>
@@ -436,7 +436,7 @@ input[type="text"], select { font: inherit; font-family: var(--font-mono); font-
   <h4>Talk to it yourself</h4>
   <p>The program above is a scripted demo. To chat with the agent yourself, live on Haiku 5.5 with your key set, run <code>gbot chat</code> in the example's directory. It reads the agent from <code>gbot.config.ts</code> and keeps its storage in <code>.data</code>. When the agent calls <code>publish_post</code>, chat prints an <code>approval&gt;</code> line with a code; type <code>approve CODE</code> or <code>deny CODE</code>. (<code>gbot serve</code> for this example also needs <code>TELEGRAM_BOT_TOKEN</code>, since its config turns on Telegram.)</p>
   <div class="cmd" data-where="dev"><pre>gbot chat</pre></div>
-  <p>To run it as a long-lived server with the HTTP API instead, use <code>gbot serve</code> from the same directory. One process owns a storage, so stop <code>gbot chat</code> first.</p>
+  <p>To run it as a long-lived server with the HTTP API instead, use <code>gbot serve</code> from the same directory. One process owns a storage, so stop <code>gbot chat</code> first. Then <code>gbot attach</code> in a second terminal (same <code>GBOT_TOKEN</code>) shows each <code>publish_post</code> request as it waits; answer it with <code>/approve CODE</code>.</p>
   <div class="cmd" data-where="dev"><pre>gbot serve</pre></div>
 
   <h3>Read the code</h3>

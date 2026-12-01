@@ -62,6 +62,7 @@ ANTHROPIC_API_KEY=sk-... pnpm --filter @gbot/example-hello-agent start   # with 
 pnpm gbot chat examples/cli-chat/src/agent.ts --faux                      # chat in the terminal (section 6)
 pnpm gbot view                                                            # watch the desktop VM's screen (section 10)
 pnpm --filter @gbot/example-http-api serve:faux                          # the HTTP and WebSocket API (section 6)
+pnpm gbot attach                                                          # follow and steer a running server's agent (section 6)
 ```
 
 <a id="running-the-examples"></a>**Running the examples.** Each of the 52 programs under `examples/` is listed, with
@@ -100,7 +101,7 @@ What runs where:
 
 | Platform | Runs |
 | --- | --- |
-| Linux or macOS | `pnpm check`; every example without `GBOT_FC`, using `localComputer()` or `testVm()`; `gbot chat`; `gbot serve` with `computer: "local"`; `gbot view` pointed at a VNC server it can reach; the tunnel, email and Telegram. CI runs on Linux |
+| Linux or macOS | `pnpm check`; every example without `GBOT_FC`, using `localComputer()` or `testVm()`; `gbot chat`; `gbot serve` with `computer: "local"`; `gbot attach`; `gbot view` pointed at a VNC server it can reach; the tunnel, email and Telegram. CI runs on Linux |
 | Linux x86_64 with KVM | `infra/firecracker/setup.sh`, `firecrackerComputer()`, the examples with `GBOT_FC=1`, and the `GBOT_FC_TEST=1` tests. Not macOS, WSL 1 or a container; see [On a new machine](#on-a-new-machine) |
 
 To run an agent around the clock, reachable by email and from your phone, follow

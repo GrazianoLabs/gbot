@@ -277,7 +277,7 @@ type OnEvent = (event: unknown, model: never) => void | Promise<void>;
 const bridged = new WeakSet<object>();
 
 /**
- * `models`, speaking Claude's client toolsets on every Anthropic Messages request. pi-ai 1.4.0 sends only plain tools,
+ * `models`, speaking Claude's client toolsets on every Anthropic Messages request. pi-ai (1.7.0 too) sends only plain tools,
  * so before each request is sent, after any `onPayload` the caller gave, it goes through `toClientToolsetRequest()`.
  * And since pi-ai ignores `toolset_name` in the response, each browser member call is renamed to its gbot tool name
  * (`browser_<member>`) as pi-ai reads it. Requests without members, and other providers, are unchanged. Applying it
