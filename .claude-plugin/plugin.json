@@ -1,0 +1,8 @@
+{
+	"name": "gbot",
+	"description": "Build durable, always-on agents on gbot with Claude Code: the build-gbot-agent skill scaffolds an agent, runs it offline, writes its eval suite and takes it live.",
+	"version": "0.1.0",
+	"author": { "name": "Graziano Labs" },
+	"repository": "https://github.com/marcoeg/gbot",
+	"skills": "./skills/"
+}

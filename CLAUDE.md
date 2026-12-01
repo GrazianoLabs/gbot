@@ -10,6 +10,11 @@ User guide: `docs/PROGRAMMERS_MANUAL.md`.
   `examples/README.md` and a case in `test/examples.test.ts`.
 - Examples must run offline: use pi-ai's faux provider when `ANTHROPIC_API_KEY` is not set.
 - Run `pnpm check` (biome, tsc, vitest) before pushing.
+- `skills/build-gbot-agent/` is the Claude Code skill outside developers use to build agents on gbot, shipped as the
+  `gbot` plugin (`.claude-plugin/`). When a change alters how an agent is defined, configured, run or tested, update
+  its `SKILL.md`, `references/examples.md` and `template/` in the same pull request. `test/skill-template.test.ts`
+  runs the template as an example. Load the plugin from the checkout with `claude --plugin-dir .`, and check it with
+  `claude plugin validate .`.
 
 ## Facts that are easy to get wrong
 
