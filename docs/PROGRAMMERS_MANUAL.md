@@ -64,7 +64,7 @@ pnpm gbot view                                                            # watc
 pnpm --filter @gbot/example-http-api serve:faux                          # the HTTP and WebSocket API (section 6)
 ```
 
-<a id="running-the-examples"></a>**Running the examples.** Each of the 51 programs under `examples/` is listed, with
+<a id="running-the-examples"></a>**Running the examples.** Each of the 52 programs under `examples/` is listed, with
 what it shows and how to run it, in [examples/README.md](../examples/README.md), and has an `Example:` link in the
 section of this manual it illustrates. All of them follow the same rules:
 
@@ -91,7 +91,8 @@ section of this manual it illustrates. All of them follow the same rules:
 | `GBOT_CDP` | browser-use | Drive a Chrome you started with remote debugging |
 | `GBOT_DATABASE_URL` | postgres-agent | Postgres instead of SQLite |
 | `GITHUB_TOKEN` | mcp-agent, multi-agent2 (`gbot.config.ts`) | Adds GitHub's MCP server, read-only |
-| `GBOT_CHAOS_SEED` | eval-chaos | Another seed for the kill points (default 12) |
+| `GBOT_CHAOS_SEED` | eval-chaos | Another seed for the kill points (default 60) |
+| `GBOT_CHECK_MS` | attach-agent | How long one `check_service` call takes (default 3000 ms) |
 | `CRM_TOKEN`, `CRM_PORT`, `CRM_MCP_URL`, `GBOT_TOKEN_SUPERVISOR`, `GBOT_TOKEN_GIULIA`, `GBOT_TOKEN_TOMAS` | subscriber-care (`pnpm crm` and `gbot.config.ts`) | The CRM server's token and port (default 8091), its URL for gbot, and the users' API tokens |
 | `GBOT_TOKEN`, `GBOT_EMAIL_*`, `SENDGRID_API_KEY`, `TELEGRAM_BOT_TOKEN`, `GBOT_TELEGRAM_*` | The `gbot.config.ts` files run with `serve` | The real channels; see [Running gbot on a server](#running-gbot-on-a-server) |
 
@@ -289,6 +290,9 @@ pnpm gbot view                          # this machine only, on 127.0.0.1:6080
 pnpm gbot view --listen 0.0.0.0:6080    # other machines on the network too
 pnpm gbot view --control                # viewers may use the mouse and keyboard
 ```
+
+`gbot attach` follows an agent that a running `gbot serve` hosts; see
+[Attaching to a running agent](#attaching-to-a-running-agent).
 
 ### The config file
 
@@ -737,6 +741,55 @@ closes the agent. `startGbot(config, { models?, storage? })` does the same from 
 `{ agents, agent(name), host, router, routines, email, telegram, api, view, close() }` (`host` to `telegram` are the
 first agent's); load the config with `loadConfig(path)` or build one with `resolveConfig()`.
 
+### Attaching to a running agent
+
+`gbot chat` hosts the agent itself, so it needs the server stopped (one process owns a storage). `gbot attach` is a
+client of the server instead: it follows the agent's conversation in the terminal while the server keeps it, and lets
+you steer it. Leaving it changes nothing on the server; the agent keeps running, and you can attach again from
+another terminal or machine.
+
+```bash
+pnpm gbot attach                                          # the config's http.listen and http.token, else GBOT_TOKEN
+pnpm gbot attach --url https://gbot.example.com --token "$GBOT_TOKEN"
+pnpm gbot attach --agent researcher                       # a server with several agents
+```
+
+The URL is `--url`, else `GBOT_URL`, else the `http.listen` of `gbot.config.ts` in the current directory (or
+`--config`), else `http://127.0.0.1:8080`. The token is `--token`, else `GBOT_TOKEN`, else the config's `http.token`.
+The server's token, or an owner's, follows the agent's main conversation; a user's token follows that user's own.
+
+It shows the last 40 stored lines, then everything as it happens: your messages and the agent's answers (as Markdown,
+the answer greyed out while it streams), each tool call with its arguments and a few lines of its result, the tool
+calls running now with the tail of their output, requests waiting for approval, and a status line (idle, working,
+running tools, tool rounds so far, compaction, retries, and why the last run ended when it ended without an answer).
+
+| Key or command | What it does |
+| --- | --- |
+| Enter | Send the message. While the agent works, an owner's message joins the running turn, as on every channel |
+| Alt+Enter | New line |
+| Esc | Interrupt the agent's current run: its model request and running tool calls are aborted, and the turn ends unanswered |
+| `/approve <code>`, `/deny <code>` | Answer a request waiting for approval |
+| `/approvals` | List the requests waiting |
+| `/help` | Keys and commands |
+| `/quit`, Ctrl+D on an empty line, Ctrl+C on an empty line | Leave; the agent keeps running |
+
+From a program, `AttachClient` is the same client without the terminal: `connect()`, `transcript()`, `send(text)`,
+`interrupt()`, `decide(code, "approve" | "deny")`, `approvals()`, and `on(listener)` for the events below. It reads
+the WebSocket at `/v1/events?live=1` (see [The HTTP and WebSocket API](#the-http-and-websocket-api)), which any client
+can use:
+
+| Frame | When |
+| --- | --- |
+| `{ type: "live", busy, turns, text?, thinking?, tools: [{ id, name, status, output? }], compacting, retry?, failure? }` | On connect, then whenever the conversation's live state changes, at most every 50 ms. `text` is the answer as it streams; `status` is `pending`, `running`, `sleeping` or `waiting` (parked), or `done`; `output` is the last lines of a running call's output; `failure` is `{ reason, detail? }`, why the last run ended without an answer, such as `aborted` |
+| `{ type: "activity", items }` | Entries were stored. Each item is `{ kind: "user" \| "assistant", text }`, `{ kind: "tool_call", id, name, args }`, `{ kind: "tool_result", id, name, text, isError }`, or `{ kind: "summary", text }` (a compaction) |
+
+A live client may send `{ "type": "interrupt" }` to stop the current run of the conversation it follows.
+
+Example: [attach-agent](../examples/attach-agent/src/main.ts) runs an on-call agent whose tool takes a few seconds,
+follows a turn with `AttachClient` (the call while it runs, its progress, the result, the answer), and interrupts a
+second one. `node src/main.ts --stay` keeps its server running and prints the `gbot attach` command to watch it; or run
+`pnpm gbot serve` in `examples/attach-agent` and `pnpm gbot attach` next to it, with the same `GBOT_TOKEN`.
+
 ### The router
 
 Every message from a channel goes through the router before it reaches the agent:
@@ -1055,7 +1108,7 @@ WebSocket at `/v1/agents/researcher/events`.
 | `GET /metrics` | Every agent's metrics in Prometheus's text format, with the token; not under `/v1/agents/<name>/` |
 | `GET /v1/helpers` | `{ helpers: [{ name, profile, model, status, conversationId, createdAt, messages, tokens }] }`; see [Helpers](#helpers) |
 | `GET /v1/helpers/:name` | One helper, with its transcript as `items`, or `404` |
-| `GET /v1/events` (WebSocket) | Pushes events as JSON; takes the token as `?token=` too, since browsers cannot set its headers |
+| `GET /v1/events` (WebSocket) | Pushes events as JSON; takes the token as `?token=` too, since browsers cannot set its headers. With `?live=1` it also follows the conversation live, as `gbot attach` does; see [Attaching to a running agent](#attaching-to-a-running-agent) |
 
 A WebSocket client sends `{ "type": "message", "text": "...", "id": "..." }` and receives:
 
@@ -1068,6 +1121,7 @@ A WebSocket client sends `{ "type": "message", "text": "...", "id": "..." }` and
 | `user` on the three above | With `users`: the user the event is for. A user's own WebSocket gets only theirs, and only an owner's gets `approval` |
 | `{ type: "approval", request }` | A gated tool call asks the owner; answer it with `POST /v1/approvals/:code` |
 | `{ type: "error", error }` | A message the server could not take: not JSON, no text, or an ID already used for different text |
+| `{ type: "live", ... }`, `{ type: "activity", items }` | With `?live=1`: the conversation's live state and new entries; see [Attaching to a running agent](#attaching-to-a-running-agent) |
 
 ```bash
 curl -s localhost:8080/v1/messages -H "Authorization: Bearer $GBOT_TOKEN" \

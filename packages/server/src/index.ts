@@ -20,6 +20,14 @@ export {
 	type DecideResult,
 	requestText,
 } from "./approvals.ts";
+export { type AttachAppOptions, runAttach } from "./attach.ts";
+export {
+	AttachClient,
+	type AttachEvent,
+	type AttachOptions,
+	type TranscriptLine,
+} from "./attach-client.ts";
+export { AttachView } from "./attach-view.ts";
 export {
 	AUDIT_ENTRY,
 	AUDIT_GENESIS,
@@ -255,6 +263,16 @@ export {
 	type TurnLimits,
 	validateLimits,
 } from "./limits.ts";
+export {
+	type ActivityFrame,
+	type ActivityItem,
+	activityOf,
+	type LiveFrame,
+	type LiveTool,
+	type LiveWatchOptions,
+	liveFrame,
+	watchLive,
+} from "./live.ts";
 export {
 	computerScript,
 	type HeaderValue,
