@@ -11,8 +11,9 @@ User guide: `docs/PROGRAMMERS_MANUAL.md`.
 - Examples must run offline: use pi-ai's faux provider when `ANTHROPIC_API_KEY` is not set.
 - Run `pnpm check` (biome, tsc, vitest) before pushing.
 - gbot has one version (root, `packages/sdk`, `packages/server`, `packages/computer`; examples stay `0.0.0`). Add
-  each user-visible change to `## Unreleased` in `CHANGELOG.md`. A release bumps all four `package.json` files together,
-  renames the section, and tags the merge commit `v<version>`. Before 1.0, a breaking change bumps the minor version.
+  each user-visible change to `## Unreleased` in `CHANGELOG.md`. A release bumps all four `package.json` files together
+  and renames the section; on merge, `.github/workflows/release.yml` tags the commit `v<version>` and publishes the
+  release from that section (cloud sessions cannot push tags). Before 1.0, a breaking change bumps the minor version.
 - `skills/build-gbot-agent/` is the Claude Code skill outside developers use to build agents on gbot, shipped as the
   `gbot` plugin (`.claude-plugin/`). When a change alters how an agent is defined, configured, run or tested, update
   its `SKILL.md`, `references/examples.md` and `template/` in the same pull request. `test/skill-template.test.ts`
