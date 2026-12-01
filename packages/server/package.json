@@ -1,6 +1,6 @@
 {
 	"name": "@gbot/server",
-	"version": "0.0.0",
+	"version": "0.1.0",
 	"private": true,
 	"type": "module",
 	"description": "The gbot server: hosts each agent on its own pi-durable Harness, with channels, routines, memory, and context",

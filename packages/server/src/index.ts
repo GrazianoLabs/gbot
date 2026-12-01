@@ -455,6 +455,7 @@ export {
 	validateUser,
 	validateUsers,
 } from "./users.ts";
+export { VERSION } from "./version.ts";
 export {
 	type HostPort,
 	startViewServer,

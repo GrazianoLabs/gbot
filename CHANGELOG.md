@@ -1,0 +1,31 @@
+# Changelog
+
+gbot has one version, shared by `@gbot/sdk`, `@gbot/server` and `@gbot/computer` and tagged `v<version>` in this
+repository. `gbot --version` prints it and `GET /v1/health` returns it. Before 1.0, a breaking change bumps the minor
+version.
+
+## Unreleased
+
+## 0.1.0 (2026-12-01)
+
+The first numbered version. It covers everything built so far:
+
+- **Agents and the server.** `defineAgent()`, `AgentHost` with recovery on open, `gbot serve` with a config file, the
+  router, the HTTP and WebSocket API, routines, email (SendGrid) and Telegram channels with durable replies, and
+  several agents on one server.
+- **The agent's computer.** A Firecracker microVM (optionally jailed) or the local machine, with shell, files,
+  computer use, browser use, snapshots on idle and `gbot view`.
+- **Context and safety.** Approval gates, `send_email`, layered memory, compaction, MCP servers (also inside the VM,
+  with OAuth), telemetry, budgets, shell-command review, secrets, helpers, Postgres storage, turn limits, an audit
+  trail, erasure and retention, users with roles and a computer per user, and skills.
+- **Models.** Anthropic, OpenAI, xAI's Grok, OpenRouter and OpenAI-compatible servers, with a model per job.
+- **Evaluation and training.** Suites, graders, clean machines per sample, a simulated world, an LLM judge, baselines,
+  durability evals, feedback as rewards, a NeMo Gym endpoint, rollout export (SFT, DPO, RLVR), training rounds and
+  model sweeps.
+- **pi-durable 1.7.0.** pi-durable, pi-ai, chord, pi-env and pi-telemetry move from 1.4.0 to 1.7.0. A storage that
+  1.7.0 has opened can no longer be opened by a gbot on 1.4.0: copy storage directories before upgrading.
+- **`gbot attach`.** A terminal client that follows a running agent live (streaming text, tool calls and their output)
+  and steers it: send messages, interrupt with Esc, approve or deny gated calls. `AttachClient` does the same from a
+  program.
+- **The `build-gbot-agent` Claude Code skill**, shipped as the `gbot` plugin.
+- **`gbot --version`**, and `version` in `GET /v1/health`.
