@@ -74,9 +74,8 @@ describe.skipIf(url === undefined)("Postgres storage", () => {
 		expect(await gbot.host.ask("hello")).toMatchObject({ status: "done", text: "echo: hello" });
 		await gbot.close();
 		gbot = await startGbot(config, { models: echo.models });
-		const view = await gbot.host.root.viewState(BACKGROUND_CONTEXT);
-		const texts = view.value.entries.flatMap((entry) => (entry.model ?? []).map((m) => JSON.stringify(m.content)));
-		view.dispose();
+		const view = await gbot.host.root.context(BACKGROUND_CONTEXT);
+		const texts = view.entries.flatMap((entry) => (entry.model ?? []).map((m) => JSON.stringify(m.content)));
 		expect(texts.join("\n")).toContain("echo: hello");
 		await gbot.close();
 	});

@@ -289,7 +289,14 @@ export {
 	type Skill,
 } from "./memory.ts";
 export { type RefreshingTokenOptions, refreshingToken } from "./oauth.ts";
-export { agentSchema, openPostgres, PostgresDatabase, type PostgresStorageOptions, translate } from "./postgres.ts";
+export {
+	agentSchema,
+	expand,
+	openPostgres,
+	PostgresDatabase,
+	type PostgresStorageOptions,
+	translate,
+} from "./postgres.ts";
 export {
 	type CompatibleModelSettings,
 	type CompatibleProviderSettings,

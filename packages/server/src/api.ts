@@ -776,14 +776,9 @@ export async function transcript(host: AgentHost): Promise<TranscriptItem[]> {
 
 /** The transcript of any conversation of the agent, such as a helper's. */
 export async function conversationTranscript(conversation: {
-	viewState: AgentHost["root"]["viewState"];
+	context: AgentHost["root"]["context"];
 }): Promise<TranscriptItem[]> {
-	const view = await conversation.viewState(BACKGROUND_CONTEXT);
-	try {
-		return view.value.entries.flatMap(transcriptItems);
-	} finally {
-		view.dispose();
-	}
+	return (await conversation.context(BACKGROUND_CONTEXT)).entries.flatMap(transcriptItems);
 }
 
 function transcriptItems(entry: EntryRecord): TranscriptItem[] {

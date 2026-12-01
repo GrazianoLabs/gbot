@@ -56,7 +56,7 @@ when the process is killed or the machine reboots. gbot is built on a few rules 
 
 ### What gbot is built on
 
-gbot is a thin layer. Most of the machinery is the **pi** family of packages from Earendil, pinned to 1.4.0 (read
+gbot is a thin layer. Most of the machinery is the **pi** family of packages from Earendil, pinned to 1.7.0 (read
 their READMEs and `.d.ts` files in `node_modules`; GitHub `main` is ahead of the release).
 
 - **pi-durable** (`@earendil-works/pi-durable`): the durable agent harness, and the heart of gbot. Its vocabulary

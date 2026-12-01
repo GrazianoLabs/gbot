@@ -108,9 +108,14 @@ To run an agent around the clock, reachable by email and from your phone, follow
 Packages are TypeScript sources run directly by Node's type stripping; there is no build step yet. Import local files
 with their `.ts` extension.
 
-pi-durable, pi-ai and chord are pinned to exact versions (1.4.0) because their APIs change without notice. Read the
-pi-durable README that ships in `node_modules`, not the one on GitHub `main`, which is ahead of the release: for
-example, the release defines tool parameters with `typebox`.
+pi-durable, pi-ai, chord, pi-env and pi-telemetry are pinned to exact versions (1.7.0) because their APIs change
+without notice. Read the pi-durable README and CHANGELOG that ship in `node_modules`, not the ones on GitHub `main`,
+which is ahead of the release. Tool parameters are any JSON Schema: gbot's examples build them with `typebox`, and
+`@earendil-works/pi-schema` (what pi's own tools use) works too.
+
+**Upgrading storage from gbot before 1.7.0.** Opening a SQLite file or Postgres schema with this gbot migrates it to
+pi-durable's newer task formats; a gbot on pi-durable 1.4.0 cannot open it afterwards. Copy the storage directory first
+if you might go back.
 
 ## 3. Concepts
 
@@ -695,6 +700,11 @@ the file, and truncates the write-ahead log after each erasure: the erased text 
 tables vacuumed, which frees the space for reuse; the bytes stay in the data files and the WAL until Postgres
 overwrites them, as with any Postgres delete. Erasure needs a storage gbot opened itself (`openSqlite()`,
 `openPostgres()`, or `startGbot` without `storage`); on any other, such as `MemoryStorage`, it answers `409`.
+
+**In memory.** pi-durable keeps recently read records in the server's memory and has no way to drop them, so until
+the server restarts the process may still hold a copy of an erased conversation's newest records. Nothing in gbot
+serves them (the user's new conversation, the transcript and rollout routes never reach the old one); restart the
+server when even the process's memory must be clean.
 
 **Retention.** `retention: { idleDays, everyMinutes? }` looks at start and every `everyMinutes` (default 60) for
 conversations in which nothing has been said, by the user or the agent, for `idleDays` days, and erases them the same
@@ -2701,7 +2711,7 @@ How it behaves:
 - **Logs:** `onLog` receives boots, saves, restores, adoptions and shutdowns, and why a snapshot was not used. The
   guest's serial console goes to `stateDir/console.log`.
 
-Under the hood, tools reach the guest through [pi-env](https://www.npmjs.com/package/@earendil-works/pi-env) 1.4.0. It
+Under the hood, tools reach the guest through [pi-env](https://www.npmjs.com/package/@earendil-works/pi-env) 1.7.0. It
 is pi's remote execution environment: a small daemon that the computer deploys into the guest over SSH, checking its
 SHA-256, and a `RemoteExecutionEnv` that behaves like pi-durable's `NodeExecutionEnv` running on that machine. SSH uses
 the key and the host key that `setup.sh install` generated, with strict host-key checking.
@@ -2905,7 +2915,7 @@ How it works:
   `right_click`, `middle_click`, `double_click`, `triple_click`, `left_click_drag`, `mouse_move`, `left_mouse_down`,
   `left_mouse_up`, `cursor_position`, `scroll`, `type`, `key`, `hold_key` and `wait`. Coordinates are in screenshot
   pixels, which on the desktop image are screen pixels, since its 1280×800 screen needs no scaling.
-- **Sent as the toolset:** Claude Opus 5.5 accepts computer use only as that toolset, and pi-ai 1.4.0 sends only plain
+- **Sent as the toolset:** Claude Opus 5.5 accepts computer use only as that toolset, and pi-ai 1.7.0 sends only plain
   tools. `AgentHost.open()` wraps the models it is given with `withClientToolsets()`. That rewrites each Anthropic
   request just before it is sent: the member tools become one `{ "type": "computer_toolset_20260801" }` entry, and their
   calls and results carry `"toolset_name": "computer"`. Requests without these tools are not changed. Use
@@ -3652,11 +3662,11 @@ execute: async ({ customer, cents }, api) => {
 },
 
 // The suite grades with effectsOnce({ min: 1 }); run it from its module, which a child process loads too:
-const run = await runChaos("src/suite.ts", { kills: 3, events: 30, seed: 12, faux: true });
+const run = await runChaos("src/suite.ts", { kills: 3, events: 30, seed: 60, faux: true });
 ```
 
 ```bash
-gbot eval chaos src/suite.ts --kills 3 --seed 12 --faux
+gbot eval chaos src/suite.ts --kills 3 --seed 60 --faux
 ```
 
 - Each sample's messages run in a child process that SIGKILLs itself right after a random event: a storage commit, or

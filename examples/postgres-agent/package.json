@@ -7,7 +7,7 @@
 		"start": "node src/main.ts"
 	},
 	"dependencies": {
-		"@earendil-works/chord": "1.4.0",
+		"@earendil-works/chord": "1.7.0",
 		"@gbot/sdk": "workspace:*",
 		"@gbot/server": "workspace:*"
 	}

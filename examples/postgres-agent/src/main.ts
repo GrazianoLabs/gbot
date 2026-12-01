@@ -45,9 +45,8 @@ try {
 	// 3. Restart: a new server reads the same storage and finds the conversation.
 	await gbot.close();
 	gbot = await startGbot(config, options);
-	const view = await gbot.host.root.viewState(BACKGROUND_CONTEXT);
-	const turns = view.value.entries.filter((entry) => entry.model !== undefined).length;
-	view.dispose();
+	const view = await gbot.host.root.context(BACKGROUND_CONTEXT);
+	const turns = view.entries.filter((entry) => entry.model !== undefined).length;
 	console.log(`after restart: ${turns} stored messages`);
 
 	// The same request ID returns the stored answer instead of asking the model again.

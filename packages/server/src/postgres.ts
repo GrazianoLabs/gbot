@@ -1,7 +1,7 @@
 // Postgres storage: pi-durable's SQL storage on a Postgres database instead of a SQLite file. pi-durable's
 // `SqliteStorage` talks to a small async database facade; this module implements that facade over one `pg` connection
 // and translates the few SQLite-only bits of its SQL (STRICT tables, json_valid checks, INSERT OR IGNORE, `?`
-// placeholders, 64-bit integers). Each agent lives in its own Postgres schema, and a session advisory lock keeps a
+// placeholders, 64-bit integers, and the rows its commits pass as one JSON array read through `json_each(?)`). Each agent lives in its own Postgres schema, and a session advisory lock keeps a
 // second process from opening the same agent. See "Postgres storage" in docs/PROGRAMMERS_MANUAL.md.
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from "@earendil-works/chord/sqlite";
 import type { Storage } from "@earendil-works/pi-durable";
@@ -111,6 +111,10 @@ export class PostgresDatabase implements SqliteDatabase {
 		});
 	}
 
+	runCounted(sql: string, ...params: SqliteValue[]): Promise<number> {
+		return this.#serial(() => count(this.#client, sql, params));
+	}
+
 	get<T extends object>(sql: string, ...params: SqliteValue[]): Promise<T | undefined> {
 		return this.#serial(async () => (await query<T>(this.#client, sql, params))[0]);
 	}
@@ -134,6 +138,10 @@ export class PostgresDatabase implements SqliteDatabase {
 				run: async (sql, ...params) => {
 					guard();
 					await query(client, sql, params);
+				},
+				runCounted: async (sql, ...params) => {
+					guard();
+					return await count(client, sql, params);
 				},
 				get: async <R extends object>(sql: string, ...params: SqliteValue[]) => {
 					guard();
@@ -186,13 +194,104 @@ async function exec(client: pg.Client, sql: string): Promise<void> {
 }
 
 async function query<T>(client: pg.Client, sql: string, params: readonly SqliteValue[]): Promise<T[]> {
-	const result = await client.query(
-		translate(sql),
-		params.map((value) =>
-			typeof value === "bigint" ? value.toString() : value instanceof Uint8Array ? Buffer.from(value) : value,
-		),
+	const rows: T[] = [];
+	for (const statement of expand(sql, params)) {
+		rows.push(...((await client.query(translate(statement.sql), values(statement.params))).rows as T[]));
+	}
+	return rows;
+}
+
+/** The rows a statement changed. */
+async function count(client: pg.Client, sql: string, params: readonly SqliteValue[]): Promise<number> {
+	let changed = 0;
+	for (const statement of expand(sql, params)) {
+		changed += (await client.query(translate(statement.sql), values(statement.params))).rowCount ?? 0;
+	}
+	return changed;
+}
+
+function values(params: readonly unknown[]): unknown[] {
+	return params.map((value) =>
+		typeof value === "bigint" ? value.toString() : value instanceof Uint8Array ? Buffer.from(value) : value,
 	);
-	return result.rows as T[];
+}
+
+interface Statement {
+	readonly sql: string;
+	readonly params: readonly unknown[];
+}
+
+/** Postgres binds at most 65,535 parameters in one statement. */
+const MAX_PARAMETERS = 30_000;
+
+/**
+ * pi-durable's commits pass many rows as one JSON array parameter read through SQLite's `json_each(?)` (and
+ * `json_extract(item.value, '$[i]')` for a row's cells). Postgres gets the same rows as bound parameters instead: an
+ * `INSERT ... SELECT ... FROM json_each(?)` becomes multi-row `VALUES`, `IN (SELECT value FROM json_each(?))` becomes
+ * `= ANY(?)`, and `json_each(?) AS alias` a `VALUES` list with one column per cell. No statement for an empty array.
+ */
+export function expand(sql: string, params: readonly unknown[]): Statement[] {
+	if (!sql.includes("json_each(?)")) return [{ sql, params }];
+	if (params.length !== 1 || typeof params[0] !== "string") {
+		throw new Error(`postgres: json_each(?) needs one JSON array parameter: ${sql}`);
+	}
+	const items = JSON.parse(params[0]) as unknown[];
+	if (!Array.isArray(items)) throw new Error("postgres: json_each(?) needs a JSON array");
+	if (items.length === 0) return [];
+
+	const insert =
+		/^\s*INSERT INTO (\S+) \(([^)]*)\) SELECT [\s\S]*? FROM json_each\(\?\) AS item WHERE true([\s\S]*)$/.exec(sql);
+	if (insert !== null) {
+		const [, table, columns, conflict] = insert as unknown as [string, string, string, string];
+		const width = columns.split(",").length;
+		const row = `(${new Array(width).fill("?").join(", ")})`;
+		const size = Math.max(1, Math.floor(MAX_PARAMETERS / width));
+		const statements: Statement[] = [];
+		for (let start = 0; start < items.length; start += size) {
+			const chunk = items.slice(start, start + size) as unknown[][];
+			statements.push({
+				sql: `INSERT INTO ${table} (${columns}) VALUES ${chunk.map(() => row).join(", ")}${conflict}`,
+				params: chunk.flatMap((cells) => cells.map(cell)),
+			});
+		}
+		return statements;
+	}
+
+	const member = "IN (SELECT value FROM json_each(?))";
+	if (sql.includes(member)) return [{ sql: sql.replace(member, "= ANY(?)"), params: [items.map(cell)] }];
+
+	const aliased = /json_each\(\?\) AS (\w+)/.exec(sql);
+	if (aliased !== null) {
+		const alias = aliased[1] as string;
+		const extract = new RegExp(`json_extract\\(${alias}\\.value, '\\$\\[(\\d+)\\]'\\)`, "g");
+		const rows = items.map((item) => (Array.isArray(item) ? item : [item]));
+		const width = Math.max(...rows.map((cells) => cells.length));
+		const names = width === 1 && !extract.test(sql) ? ["value"] : rows[0]?.map((_, index) => `c${index}`);
+		extract.lastIndex = 0;
+		const list = rows.map((cells) => `(${cells.map(typed).join(", ")})`).join(", ");
+		return [
+			{
+				sql: sql
+					.replace(aliased[0], `(VALUES ${list}) AS ${alias}(${(names ?? []).join(", ")})`)
+					.replace(extract, (_, index: string) => `${alias}.c${index}`),
+				params: rows.flatMap((cells) => cells.map(cell)),
+			},
+		];
+	}
+	throw new Error(`postgres: no translation for json_each(?) in: ${sql}`);
+}
+
+/** A JSON cell as a bound value: objects and arrays as their JSON text. */
+function cell(value: unknown): unknown {
+	return value !== null && typeof value === "object" ? JSON.stringify(value) : value;
+}
+
+/** A placeholder typed by its value, since a `VALUES` list in `FROM` has no column to infer it from. */
+function typed(value: unknown): string {
+	if (typeof value === "number") return Number.isInteger(value) ? "?::bigint" : "?::double precision";
+	if (typeof value === "boolean") return "?::boolean";
+	if (value === null) return "?";
+	return "?::text";
 }
 
 const translated = new Map<string, string>();

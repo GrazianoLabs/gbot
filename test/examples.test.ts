@@ -1042,7 +1042,7 @@ describe("examples", () => {
 
 	it("eval-chaos kills samples at seeded points and catches the tool that sends twice", async () => {
 		const out = await example("eval-chaos");
-		expect(out).toContain("model: faux, scripted; seed 12");
+		expect(out).toContain("model: faux, scripted; seed 60");
 		expect(out).toMatch(/fail invoice #\d: done more than once: invoice:Ann:1200 ×\d/);
 		expect(out).toMatch(/pass charge #\d: 1 effects, each once \(\d kills\)/);
 		expect(out).toContain("invoice: 0/2 passed");

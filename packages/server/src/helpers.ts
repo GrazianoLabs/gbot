@@ -532,19 +532,15 @@ export class Helpers {
 	private async lastAnswer(name: string, context: Context): Promise<string> {
 		const conversation = await this.conversation(name, context);
 		if (conversation === undefined) return `No helper named ${name}.`;
-		const view = await conversation.viewState(context);
-		try {
-			for (const entry of [...view.value.entries].reverse()) {
-				for (const message of entry.model ?? []) {
-					if ((message as { role?: string }).role === "assistant") {
-						const text = textOf(message as AssistantMessage);
-						if (text !== "") return `[helper ${name} answered] ${text}`;
-					}
+		const view = await conversation.context(context);
+		for (const entry of [...view.entries].reverse()) {
+			for (const message of entry.model ?? []) {
+				if ((message as { role?: string }).role === "assistant") {
+					const text = textOf(message as AssistantMessage);
+					if (text !== "") return `[helper ${name} answered] ${text}`;
 				}
 			}
-			return `${name} has not answered yet.`;
-		} finally {
-			view.dispose();
 		}
+		return `${name} has not answered yet.`;
 	}
 }

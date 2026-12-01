@@ -262,7 +262,8 @@ async function serve(values: Values): Promise<number> {
 	const gbot = await startGbot(chosen.config, {
 		models: chosen.models,
 		onLog: (line) => console.error(`gbot: ${line}`),
-		onReport: (error, info) => console.error(`gbot: ${info.type}: ${(error as Error)?.message ?? String(error)}`),
+		onReport: (report) =>
+			console.error(`gbot: ${report.kind}: ${(report.error as Error)?.message ?? String(report.error)}`),
 	});
 	const { api } = gbot;
 	const names = gbot.agents.map((agent) => agent.name).join(", ");
