@@ -1,0 +1,19 @@
+{
+	"name": "@gbot/example-my-agent",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"start": "node src/main.ts",
+		"serve": "node ../../packages/server/src/cli.ts serve",
+		"eval": "node ../../packages/server/src/cli.ts eval run src/suite.ts",
+		"eval:faux": "node ../../packages/server/src/cli.ts eval run src/suite.ts --faux"
+	},
+	"dependencies": {
+		"@earendil-works/pi-ai": "1.4.0",
+		"@earendil-works/pi-durable": "1.4.0",
+		"@gbot/sdk": "workspace:*",
+		"@gbot/server": "workspace:*",
+		"typebox": "1.3.27"
+	}
+}

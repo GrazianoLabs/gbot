@@ -1,0 +1,14 @@
+{
+	"name": "gbot",
+	"owner": {
+		"name": "Graziano Labs"
+	},
+	"description": "Claude Code plugins for building agents on gbot, the durable agent server.",
+	"plugins": [
+		{
+			"name": "gbot",
+			"source": "./",
+			"description": "The build-gbot-agent skill: build a durable agent on gbot with Claude Code."
+		}
+	]
+}
