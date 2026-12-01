@@ -316,6 +316,7 @@ pnpm gbot chat examples/cli-chat/src/agent.ts --faux     # offline echo model
 pnpm gbot chat path/to/agent.ts --data /var/lib/gbot     # storage directory (default .data)
 pnpm gbot chat --config examples/http-api/gbot.config.ts --faux   # no module: the config's agent, model and computer
 pnpm gbot --help                                         # usage
+pnpm gbot --version                                      # gbot 0.1.0
 ```
 
 The module exports an agent made with `defineAgent()`, as its default export or as `agent`:
@@ -1130,7 +1131,7 @@ WebSocket at `/v1/agents/researcher/events`.
 
 | Route | Does |
 | --- | --- |
-| `GET /v1/health` | `{ ok: true, agent, agents }` without a token (`agent` only when the server hosts one) |
+| `GET /v1/health` | `{ ok: true, version, agents, agent }` without a token (`version` is gbot's, as `gbot --version` prints it; `agent` only when the server hosts one) |
 | `GET /v1/agents` | `{ agents: [names] }` |
 | `POST /v1/messages` | Body `{ text, id?, wait?, user? }`. With the server's token, `user` names the user the message is from (`404` for an unknown one, `403` with a user's token for anyone but themselves). Answers `202 { id, status }` once the message is logged, so it survives a restart and a client may stop retrying, or with `wait: true` (or `?wait=true`) `200 { id, status: "done", text }` once answered. `409 { id, error }` for an ID already used for different text |
 | `GET /v1/messages/:id` | The message's status: `waiting` (batching), `submitted`, `done` with `text` and `definition`, or `unanswered` with `reason` (and `detail` when a [turn limit](#turn-limits) ended it). `?wait=true` waits. `404` for a message the server does not know: it keeps the last 1000, across restarts |
@@ -1772,7 +1773,7 @@ cd ~/gbot
 check each link of the chain:
 
 ```bash
-curl -s localhost:8080/v1/health                         # gbot: {"ok":true,"agent":"..."}
+curl -s localhost:8080/v1/health                         # gbot: {"ok":true,"version":"0.1.0","agent":"..."}
 curl -s https://gbot.<your domain>/v1/health             # the tunnel, from any network
 (set -a; . ~/.config/gbot/gbot.env; curl -s https://gbot.<your domain>/v1/messages \
   -H "Authorization: Bearer $GBOT_TOKEN" -H 'content-type: application/json' \

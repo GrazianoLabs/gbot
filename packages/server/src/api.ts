@@ -25,6 +25,7 @@ import type { SendEmail } from "./send-email.ts";
 import type { TelemetryContext } from "./telemetry.ts";
 import type { Usage } from "./usage.ts";
 import type { User, UserConversations } from "./users.ts";
+import { VERSION } from "./version.ts";
 import type { HostPort } from "./view.ts";
 
 /** One agent the API serves. */
@@ -182,7 +183,12 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 	async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
 		const url = new URL(request.url ?? "/", "http://gbot");
 		if (request.method === "GET" && url.pathname === "/v1/health") {
-			return json(response, 200, { ok: true, ...(agents.length === 1 ? { agent: names[0] } : {}), agents: names });
+			return json(response, 200, {
+				ok: true,
+				version: VERSION,
+				...(agents.length === 1 ? { agent: names[0] } : {}),
+				agents: names,
+			});
 		}
 		const webhook = options.webhooks?.find(
 			(candidate) => url.pathname === candidate.path || url.pathname.startsWith(`${candidate.path}/`),

@@ -102,6 +102,7 @@ import { Secrets } from "./secrets.ts";
 import { SendEmail } from "./send-email.ts";
 import { agentStorageName, configuredModels, echoModels, hostPort, openAgentStorage, startGbot } from "./serve.ts";
 import { Users, UsersDoc } from "./users.ts";
+import { VERSION } from "./version.ts";
 import { type HostPort, startViewServer, viewUrl } from "./view.ts";
 
 const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
@@ -206,7 +207,8 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
                        0.05) below the baseline's on any suite; --before-variant runs a shell command before each
                        variant ({variant} is its name), such as training/round.sh serve-variant {variant} --yes
 
-  -h, --help           show this text`;
+  -h, --help           show this text
+  -v, --version        print gbot's version`;
 
 async function main(argv: string[]): Promise<number> {
 	let parsed: ReturnType<typeof parseCli>;
@@ -217,6 +219,10 @@ async function main(argv: string[]): Promise<number> {
 		return 2;
 	}
 	const { values, positionals } = parsed;
+	if (values.version || positionals[0] === "version") {
+		console.log(`gbot ${VERSION}`);
+		return 0;
+	}
 	if (values.help || positionals[0] === "help") {
 		console.log(USAGE);
 		return 0;
@@ -796,6 +802,7 @@ function parseCli(argv: string[]) {
 			url: { type: "string" },
 			token: { type: "string" },
 			help: { type: "boolean", short: "h", default: false },
+			version: { type: "boolean", short: "v", default: false },
 		},
 	});
 }

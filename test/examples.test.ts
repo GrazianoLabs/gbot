@@ -219,6 +219,11 @@ describe("examples", () => {
 		expect(out).toContain("gbot view [--listen <host:port>]");
 	});
 
+	it("the CLI prints its version for --version", async () => {
+		const out = await cli("cli-chat", ["--version"], "");
+		expect(out.trim()).toMatch(/^gbot \d+\.\d+\.\d+$/);
+	});
+
 	it("cli-chat answers each line on stdin", async () => {
 		const data = await mkdtemp(join(tmpdir(), "gbot-cli-"));
 		try {

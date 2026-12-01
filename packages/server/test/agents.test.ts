@@ -14,6 +14,7 @@ import {
 	recipients,
 	resolveConfig,
 	startGbot,
+	VERSION,
 } from "../src/index.ts";
 
 const alpha = defineAgent({ name: "alpha", model: { provider: "faux", modelId: "faux-1" } });
@@ -127,7 +128,11 @@ describe("a server with several agents", () => {
 
 	it("serves each agent's API under its name", async () => {
 		await start();
-		expect(await (await fetch(`${gbot!.api.url}/v1/health`)).json()).toEqual({ ok: true, agents: ["alpha", "beta"] });
+		expect(await (await fetch(`${gbot!.api.url}/v1/health`)).json()).toEqual({
+			ok: true,
+			version: VERSION,
+			agents: ["alpha", "beta"],
+		});
 		expect(await (await api("/v1/agents")).json()).toEqual({ agents: ["alpha", "beta"] });
 		const answer = await api("/v1/agents/beta/messages", {
 			method: "POST",
