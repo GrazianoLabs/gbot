@@ -8,7 +8,7 @@
 		"serve": "node ../../packages/server/src/cli.ts serve"
 	},
 	"dependencies": {
-		"@earendil-works/pi-ai": "1.4.0",
+		"@earendil-works/pi-ai": "1.7.0",
 		"@gbot/sdk": "workspace:*",
 		"@gbot/server": "workspace:*",
 		"@modelcontextprotocol/sdk": "1.32.2",

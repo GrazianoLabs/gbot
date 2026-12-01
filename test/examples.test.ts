@@ -1040,9 +1040,23 @@ describe("examples", () => {
 		}
 	});
 
+	it("attach-agent follows a turn live and interrupts the next", async () => {
+		const out = await example("attach-agent", { GBOT_CHECK_MS: "600" });
+		expect(out).toContain("model: faux, scripted");
+		expect(out).toContain("attached to on-call");
+		expect(out).toContain('tool call: check_service {"name":"billing"}');
+		expect(out).toContain("live: running check_service");
+		expect(out).toContain("tool result: billing: degraded: 3% of payments time out");
+		expect(out).toContain("agent: Billing is degraded: 3% of payments time out.");
+		expect(out).toContain("progress seen while it ran: true");
+		expect(out).toContain('tool call: check_service {"name":"search"}');
+		expect(out).toContain("interrupted: unanswered");
+		expect(out).toContain("stored transcript: 3 lines");
+	}, 60_000);
+
 	it("eval-chaos kills samples at seeded points and catches the tool that sends twice", async () => {
 		const out = await example("eval-chaos");
-		expect(out).toContain("model: faux, scripted; seed 12");
+		expect(out).toContain("model: faux, scripted; seed 60");
 		expect(out).toMatch(/fail invoice #\d: done more than once: invoice:Ann:1200 ×\d/);
 		expect(out).toMatch(/pass charge #\d: 1 effects, each once \(\d kills\)/);
 		expect(out).toContain("invoice: 0/2 passed");

@@ -71,7 +71,7 @@ describe("usage and budget", () => {
 				day: string;
 				usd: number;
 				requests: number;
-				tokens: { input: number; output: number };
+				tokens: { input: number; output: number; cacheWrite: number };
 				models: Record<string, number>;
 			}[];
 		};
@@ -80,7 +80,8 @@ describe("usage and budget", () => {
 		const today = usage.days[0];
 		expect(today?.day).toBe(dayOf(Date.now()));
 		expect(today?.requests).toBe(2);
-		expect(today?.tokens.input).toBeGreaterThan(0);
+		// pi-durable 1.7 sends a session ID, so the faux model counts the prompt as cache writes, not plain input.
+		expect((today?.tokens.input ?? 0) + (today?.tokens.cacheWrite ?? 0)).toBeGreaterThan(0);
 		expect(today?.tokens.output).toBeGreaterThan(0);
 		expect(today?.usd).toBe(0.25);
 		expect(today?.models).toEqual({ pricey: 0.25 });

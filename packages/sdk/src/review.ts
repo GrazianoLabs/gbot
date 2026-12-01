@@ -1,6 +1,10 @@
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 
-const marked = new WeakSet<ToolRegistration>();
+/**
+ * Where a tool carries its mark. pi-durable hands extensions and wraps copies of a registration (`{ ...tool, execute }`),
+ * so the mark rides along as an own symbol property, which a spread copies.
+ */
+const REVIEW = Symbol.for("gbot.review");
 
 /**
  * Mark a tool for the reviewer, as `bash` is: on a gbot server each call is checked by its auto-review before it runs,
@@ -9,11 +13,11 @@ const marked = new WeakSet<ToolRegistration>();
  */
 export function requireReview<T extends ToolRegistration>(tool: T): T {
 	const copy = { ...tool };
-	marked.add(copy);
+	Object.defineProperty(copy, REVIEW, { value: true, enumerable: true });
 	return copy;
 }
 
 /** Whether `tool` was made with `requireReview()`. */
 export function reviewOf(tool: ToolRegistration): boolean {
-	return marked.has(tool);
+	return (tool as { [REVIEW]?: boolean })[REVIEW] === true;
 }

@@ -104,7 +104,7 @@ export class Compaction {
 				hook(CompactionTask, {
 					beforeCompact: async (compaction, api, context) => {
 						const summary = await this.summarize(compaction, api.models, api.conversationId, context);
-						return summary === undefined ? undefined : { summary };
+						return summary === undefined ? undefined : { kind: "summary", summary };
 					},
 				}),
 				...(offloadBytes === 0
@@ -299,7 +299,7 @@ export class Compaction {
 			`compaction: summarized ${compaction.messages.length} messages with ${used?.modelId}` +
 				(carried.length > 0 ? `, kept ${carried.length} turns word for word` : ""),
 		);
-		return carried.length === 0 ? summary : `${summary}\n\n## Latest turns, word for word\n\n${carried.join("\n\n")}`;
+		return carried.length === 0 ? summary : `${summary}\n\n${CARRIED}${carried.join("\n\n")}`;
 	}
 }
 
@@ -326,8 +326,21 @@ export function carriedTurns(view: ContextView, firstKept: unknown, keepTurns: n
 			missing--;
 		}
 	}
+	// Turns an earlier compaction already carried live on only in its summary: take the newest of those, word for word.
+	if (missing > 0 && view.head !== undefined) {
+		const earlier = (view.contributions[0] ?? []).map((message) => textOf(message.content)).join("\n");
+		const at = earlier.lastIndexOf(CARRIED);
+		if (at >= 0) {
+			const section = earlier.slice(at + CARRIED.length).replace(/\s*<\/summary>[\s\S]*$/, "");
+			const previous = section.split(/\n\n(?=User: )/).filter((turn) => turn.trim().length > 0);
+			turns.unshift(...previous.slice(-missing));
+		}
+	}
 	return turns.filter((turn) => turn.length > 0);
 }
+
+/** The heading of the turns a summary carries word for word. */
+const CARRIED = "## Latest turns, word for word\n\n";
 
 /** A conversation as plain text for the summarizer: text, tool calls, and tool results cut to 2000 characters. */
 export function transcriptText(messages: readonly Message[]): string {

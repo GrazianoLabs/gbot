@@ -14,6 +14,7 @@ import { type Erasure, ErasureRefused, UnknownUser } from "./erasure.ts";
 import { type Feedback, type TurnRef, thumbs } from "./feedback.ts";
 import { type GymEndpoint, GymError } from "./gym.ts";
 import type { Helpers } from "./helpers.ts";
+import { type ActivityFrame, type LiveFrame, watchLive } from "./live.ts";
 import type { Mcp } from "./mcp.ts";
 import type { Memory } from "./memory.ts";
 import { exportAgentRollouts, rolloutLines } from "./rollouts.ts";
@@ -695,20 +696,29 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			return;
 		}
 		const agent = routed.agent;
-		sockets.handleUpgrade(request, socket, head, (ws) => client(ws, agent, user?.user));
+		const live = url.searchParams.get("live") === "1";
+		sockets.handleUpgrade(request, socket, head, (ws) => client(ws, agent, user?.user, live));
 	});
 
-	/** One WebSocket client. A user's hears only what is for them, and only an owner hears approval requests. */
-	function client(ws: WebSocket, { host, router, approvals }: ApiAgent, user?: User): void {
+	/**
+	 * One WebSocket client. A user's hears only what is for them, and only an owner hears approval requests. With `live`,
+	 * it also follows its conversation (the owner's: the agent's root) as `live` and `activity` frames, and may send
+	 * `{ "type": "interrupt" }` to stop the conversation's current run.
+	 */
+	function client(ws: WebSocket, { host, router, approvals, users }: ApiAgent, user?: User, live = false): void {
 		const send = (
 			event:
 				| RouterEvent
+				| LiveFrame
+				| ActivityFrame
 				| { type: "error"; error: string }
 				| { type: "ready"; agent: string }
 				| { type: "approval"; request: ApprovalRequest },
 		) => {
 			if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(event));
 		};
+		const conversation = user === undefined || users === undefined ? host.root : users.conversation(user.name);
+		let stopLive: Promise<(() => Promise<void>) | undefined> = Promise.resolve(undefined);
 		const stop = router.subscribe((event) => {
 			if (user === undefined || event.user === user.name) send(event);
 		});
@@ -718,6 +728,7 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		ws.on("close", () => {
 			stop();
 			stopApprovals?.();
+			void stopLive.then((stopWatch) => stopWatch?.()).catch(() => undefined);
 		});
 		ws.on("message", (data) => {
 			let message: { type?: unknown; text?: unknown; id?: unknown };
@@ -725,6 +736,12 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 				message = JSON.parse(data.toString()) as typeof message;
 			} catch {
 				return send({ type: "error", error: "messages must be JSON" });
+			}
+			if (message.type === "interrupt") {
+				void conversation.abort(BACKGROUND_CONTEXT).catch((error: unknown) => {
+					send({ type: "error", error: `could not interrupt: ${(error as Error).message}` });
+				});
+				return;
 			}
 			if (message.type !== "message" || typeof message.text !== "string" || message.text.trim() === "") {
 				return send({ type: "error", error: 'send { "type": "message", "text": "...", "id"?: "..." }' });
@@ -742,6 +759,12 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			}
 		});
 		send({ type: "ready", agent: host.agent.name });
+		if (live) {
+			stopLive = watchLive(conversation, { send }).catch((error: unknown) => {
+				send({ type: "error", error: `could not follow the conversation: ${(error as Error).message}` });
+				return undefined;
+			});
+		}
 	}
 
 	const listen = { host: options.listen?.host ?? "127.0.0.1", port: options.listen?.port ?? 8080 };
@@ -776,14 +799,9 @@ export async function transcript(host: AgentHost): Promise<TranscriptItem[]> {
 
 /** The transcript of any conversation of the agent, such as a helper's. */
 export async function conversationTranscript(conversation: {
-	viewState: AgentHost["root"]["viewState"];
+	context: AgentHost["root"]["context"];
 }): Promise<TranscriptItem[]> {
-	const view = await conversation.viewState(BACKGROUND_CONTEXT);
-	try {
-		return view.value.entries.flatMap(transcriptItems);
-	} finally {
-		view.dispose();
-	}
+	return (await conversation.context(BACKGROUND_CONTEXT)).entries.flatMap(transcriptItems);
 }
 
 function transcriptItems(entry: EntryRecord): TranscriptItem[] {

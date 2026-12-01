@@ -3,6 +3,7 @@
 //   node packages/server/src/cli.ts serve [--config <file>] [--data <dir>] [--faux]
 //   node packages/server/src/cli.ts chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]
 //   node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]
+//   node packages/server/src/cli.ts attach [--url <url>] [--token <token>] [--agent <name>] [--config <file>]
 //   node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] | --dpo | --rlvr [--min-reward <r>]] [--unrated clean|judge] [--judge-model <ref>] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--out <file>]
 //   node packages/server/src/cli.ts eval run <suite-module> [--k <n>] [--model <id>] [--concurrency <n>] [--only <ids>] [--out <dir>] [--keep] [--faux]
 //   node packages/server/src/cli.ts eval report <run-dir>
@@ -56,6 +57,7 @@ import {
 import type { AgentDefinition } from "@gbot/sdk";
 import { AgentHost, type AskResult } from "./agent-host.ts";
 import { Approvals, approvalAnswer, requestText } from "./approvals.ts";
+import { runAttach } from "./attach.ts";
 import {
 	type AgentConfig,
 	agentConfigs,
@@ -105,6 +107,7 @@ import { type HostPort, startViewServer, viewUrl } from "./view.ts";
 const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
        gbot chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]
        gbot view [--listen <host:port>] [--vnc <host:port>] [--control]
+       gbot attach [--url <url>] [--token <token>] [--agent <name>] [--config <file>]
        gbot export [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>]
                    [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] | --dpo | --rlvr [--min-reward <r>]] [--unrated clean|judge] [--judge-model <ref>] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--out <file>]
        gbot eval run <suite-module> [--k <n>] [--model <id>] [--variants <names>] [--concurrency <n>] [--only <ids>]
@@ -131,6 +134,12 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
   --agent <name>       which of the config's agents (default: the first)
   --data <dir>         storage directory; the agent lives in <dir>/<name>.sqlite (default: the config's, else .data)
                        in chat, /good or /bad (with an optional note) rates the last answer
+
+  attach               follow a running server's agent in the terminal: its answer as it streams, each tool call and
+                       result, approvals waiting; a message sent while it works joins the running turn, Esc interrupts
+                       it, /approve <code> and /deny <code> answer requests, Ctrl+D leaves (the agent keeps running)
+  --url <url>          the server (default GBOT_URL, else the config's http.listen, else http://127.0.0.1:8080)
+  --token <token>      the server's token or a user's (default GBOT_TOKEN, else the config's http.token)
 
   view                 serve a page that shows the agent's screen, until Ctrl-C
   --listen <host:port> where the page listens (default 127.0.0.1:6080; 0.0.0.0:6080 for other machines)
@@ -215,6 +224,7 @@ async function main(argv: string[]): Promise<number> {
 	const [command, modulePath] = positionals;
 	try {
 		if (command === "view" && positionals.length === 1) return await view(values);
+		if (command === "attach" && positionals.length === 1) return await attach(values);
 		if (command === "serve" && positionals.length === 1) return await serve(values);
 		if (command === "chat" && positionals.length <= 2) return await chat(modulePath, values);
 		if (command === "export" && positionals.length === 1) return await exportCommand(values);
@@ -262,7 +272,8 @@ async function serve(values: Values): Promise<number> {
 	const gbot = await startGbot(chosen.config, {
 		models: chosen.models,
 		onLog: (line) => console.error(`gbot: ${line}`),
-		onReport: (error, info) => console.error(`gbot: ${info.type}: ${(error as Error)?.message ?? String(error)}`),
+		onReport: (report) =>
+			console.error(`gbot: ${report.kind}: ${(report.error as Error)?.message ?? String(report.error)}`),
 	});
 	const { api } = gbot;
 	const names = gbot.agents.map((agent) => agent.name).join(", ");
@@ -782,9 +793,34 @@ function parseCli(argv: string[]) {
 			kills: { type: "string" },
 			events: { type: "string" },
 			seed: { type: "string" },
+			url: { type: "string" },
+			token: { type: "string" },
 			help: { type: "boolean", short: "h", default: false },
 		},
 	});
+}
+
+/** `gbot attach`: where the server is from the flags, the environment, or the config file when there is one. */
+async function attach(values: Values): Promise<number> {
+	const configFile = values.config ?? CONFIG_FILE;
+	const config =
+		values.config !== undefined || existsSync(resolve(configFile)) ? await loadConfig(configFile) : undefined;
+	let url = values.url ?? process.env.GBOT_URL;
+	if (url === undefined) {
+		const listen = hostPort(config?.http?.listen ?? "127.0.0.1:8080", "http.listen");
+		const host = listen.host === "0.0.0.0" || listen.host === "::" ? "127.0.0.1" : listen.host;
+		url = `http://${host.includes(":") ? `[${host}]` : host}:${listen.port}`;
+	}
+	const token = values.token ?? process.env.GBOT_TOKEN ?? config?.http?.token;
+	if (token === undefined) {
+		console.error("gbot: attach needs the server's token: --token, GBOT_TOKEN, or http.token in the config");
+		return 2;
+	}
+	if (!process.stdin.isTTY) {
+		console.error("gbot: attach needs a terminal");
+		return 2;
+	}
+	return await runAttach({ url, token, ...(values.agent === undefined ? {} : { agent: values.agent }) });
 }
 
 async function view(values: Values): Promise<number> {

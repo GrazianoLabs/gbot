@@ -12,6 +12,7 @@ what each prints, is `examples/README.md`; the manual section named in the last 
 | A tool of your own | `custom-tool` | 7. Tools |
 | A config file and `gbot serve` with the HTTP API | `http-api` | 6. The gbot server and CLI |
 | An agent module for `gbot chat` | `cli-chat` | 6. The gbot server and CLI |
+| Watching and steering a running server's agent (`gbot attach`, `AttachClient`) | `attach-agent` | Attaching to a running agent |
 | Everything together: MCP data source, users, approvals, a skill, an eval suite with attacks and a baseline | `subscriber-care` | A CRM over MCP: subscriber care |
 
 ## Tools, safety and context

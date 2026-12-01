@@ -354,7 +354,7 @@ input[type="text"], select { font: inherit; font-family: var(--font-mono); font-
       <li><b>No <code>pnpm --filter</code>.</b> The repository's README shows <code>pnpm --filter @gbot/example-&lt;name&gt; start</code> from the root. This tutorial does the same thing more directly: <code>cd "$GBOT_REPO/examples/&lt;name&gt;"</code>, then <code>node src/main.ts</code>. Either works; the result is identical.</li>
       <li><b>The <code>gbot</code> alias</b> replaces <code>pnpm gbot ...</code> and the <code>eval</code>/<code>chaos</code> package scripts, for example <code>gbot eval run src/suite.ts --faux</code>.</li>
       <li><b><code>node src/main.ts</code> is a scripted demo.</b> It plays the model offline (or calls Claude with your key) and prints what happened.</li>
-      <li><b><code>gbot chat</code> and <code>gbot serve</code> run the agent from the example's <code>gbot.config.ts</code></b>, so you talk to it yourself. They are only useful live, with <code>ANTHROPIC_API_KEY</code> set: with <code>--faux</code> the model just echoes your message back. One process owns a storage, so don't run both at once in the same directory.</li>
+      <li><b><code>gbot chat</code> and <code>gbot serve</code> run the agent from the example's <code>gbot.config.ts</code></b>, so you talk to it yourself. They are only useful live, with <code>ANTHROPIC_API_KEY</code> set: with <code>--faux</code> the model just echoes your message back. One process owns a storage, so don't run both at once in the same directory. While <code>gbot serve</code> runs, <code>gbot attach</code> in a second terminal follows the agent and lets you steer it without stopping the server.</li>
       <li><b>approval-agent:</b> its config turns on Telegram, so <code>gbot serve</code> there also needs <code>TELEGRAM_BOT_TOKEN</code>. <code>gbot chat</code> works without it; approve by typing <code>approve CODE</code>.</li>
     </ul>
   </div>
@@ -436,7 +436,7 @@ input[type="text"], select { font: inherit; font-family: var(--font-mono); font-
   <h4>Talk to it yourself</h4>
   <p>The program above is a scripted demo. To chat with the agent yourself, live on Haiku 5.5 with your key set, run <code>gbot chat</code> in the example's directory. It reads the agent from <code>gbot.config.ts</code> and keeps its storage in <code>.data</code>. When the agent calls <code>publish_post</code>, chat prints an <code>approval&gt;</code> line with a code; type <code>approve CODE</code> or <code>deny CODE</code>. (<code>gbot serve</code> for this example also needs <code>TELEGRAM_BOT_TOKEN</code>, since its config turns on Telegram.)</p>
   <div class="cmd" data-where="dev"><pre>gbot chat</pre></div>
-  <p>To run it as a long-lived server with the HTTP API instead, use <code>gbot serve</code> from the same directory. One process owns a storage, so stop <code>gbot chat</code> first.</p>
+  <p>To run it as a long-lived server with the HTTP API instead, use <code>gbot serve</code> from the same directory. One process owns a storage, so stop <code>gbot chat</code> first. Then <code>gbot attach</code> in a second terminal (same <code>GBOT_TOKEN</code>) shows each <code>publish_post</code> request as it waits; answer it with <code>/approve CODE</code>.</p>
   <div class="cmd" data-where="dev"><pre>gbot serve</pre></div>
 
   <h3>Read the code</h3>
@@ -1038,7 +1038,7 @@ input[type="text"], select { font: inherit; font-family: var(--font-mono); font-
       <li data-lines="12-22"><b>A promise kept.</b> <code>charge</code> is replay-safe because it checks a ledger by its task's ID first. The ID is the same when the call reruns, so the second run finds the first one's record.</li>
     </ol>
   </div>
-  <div class="term" data-src="o-chaos" data-title="eval-chaos · offline, seed 12"></div>
+  <div class="term" data-src="o-chaos" data-title="eval-chaos · offline, seed 60"></div>
 
   <h3>Kill it yourself <span class="tag">bench</span></h3>
   <div class="bench">
@@ -1813,12 +1813,12 @@ mean reward 1.000, pass rate 1, pass@2 1, errors 0, cost $0.0000, 2.1 s for 6 sa
 weekly-summary: 2/2 passed
 lunch-invite: 2/2 passed
 denied-email: 2/2 passed</script>
-<script type="text/plain" id="o-chaos">model: faux, scripted; seed 12
+<script type="text/plain" id="o-chaos">model: faux, scripted; seed 60
+pass charge #1: 1 effects, each once (0 kills)
 fail invoice #1: done more than once: invoice:Ann:1200 ×2 (1 kills)
+fail invoice #0: done more than once: invoice:Ann:1200 ×2 (3 kills)
 pass charge #0: 1 effects, each once (2 kills)
-pass charge #1: 1 effects, each once (2 kills)
-fail invoice #0: done more than once: invoice:Ann:1200 ×3 (3 kills)
-kills 8, pass rate 0.5, errors 0, cost $0.0000
+kills 6, pass rate 0.5, errors 0, cost $0.0000
 invoice: 0/2 passed
 charge: 2/2 passed</script>
 <script type="text/plain" id="o-rollout">agent: I planned the groceries: pasta, tomatoes and basil.

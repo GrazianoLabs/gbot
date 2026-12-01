@@ -3,8 +3,8 @@
 // removed or altered event breaks the chain. Events describe administrative changes (the agent's definition, its
 // users, erasures); they hold no message text. See "The audit trail" in docs/PROGRAMMERS_MANUAL.md.
 import { createHash } from "node:crypto";
-import type { JsonValue } from "@earendil-works/chord";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
 import { type Conversation, type ConversationId, defineDoc, type Harness, type Tx } from "@earendil-works/pi-durable";
 
 /** The kind of the entries that hold audit events. */

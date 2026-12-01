@@ -16,7 +16,6 @@ import {
 	wrapTool,
 } from "@earendil-works/pi-durable";
 import { type AgentDefinition, agentExtensions, approvalOf, reviewOf } from "@gbot/sdk";
-import { Type } from "typebox";
 import type { AgentHost } from "./agent-host.ts";
 import { type Approvals, refused } from "./approvals.ts";
 
@@ -98,14 +97,19 @@ export class Reviewer {
 
 	private wrap(tool: ToolRegistration): ToolRegistration {
 		const parameters = tool.parameters as { type?: unknown; properties?: Record<string, unknown> };
+		// The tool's own JSON Schema with one more optional property; its `required` list stays as it was.
 		const withReason =
 			parameters.type === "object"
-				? Type.Object({
-						...(parameters.properties as Record<string, never>),
-						[REASON]: Type.Optional(
-							Type.String({ description: "One line for the reviewer that checks this call: why you need it." }),
-						),
-					})
+				? {
+						...parameters,
+						properties: {
+							...parameters.properties,
+							[REASON]: {
+								type: "string",
+								description: "One line for the reviewer that checks this call: why you need it.",
+							},
+						},
+					}
 				: tool.parameters;
 		return {
 			...tool,
@@ -221,16 +225,12 @@ export class Reviewer {
 	private async latestRequest(conversationId: unknown): Promise<string> {
 		const host = this.host;
 		if (host === undefined) return "";
-		const view = await (host.main(conversationId) ?? host.root).viewState(BACKGROUND_CONTEXT);
-		try {
-			for (const entry of [...view.value.entries].reverse()) {
-				const text = userText(entry);
-				if (text !== "") return text.length > 2_000 ? `${text.slice(0, 2_000)}...` : text;
-			}
-			return "";
-		} finally {
-			view.dispose();
+		const view = await (host.main(conversationId) ?? host.root).context(BACKGROUND_CONTEXT);
+		for (const entry of [...view.entries].reverse()) {
+			const text = userText(entry);
+			if (text !== "") return text.length > 2_000 ? `${text.slice(0, 2_000)}...` : text;
 		}
+		return "";
 	}
 }
 

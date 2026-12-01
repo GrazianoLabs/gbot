@@ -18,8 +18,11 @@ User guide: `docs/PROGRAMMERS_MANUAL.md`.
 
 ## Facts that are easy to get wrong
 
-- pi-durable, pi-ai and chord are pinned to 1.4.0. Read the README and `.d.ts` files in `node_modules`, not GitHub
-  `main`, which is ahead of the release (for example, the release uses `typebox` for tool schemas, not `pi-schema`).
+- pi-durable, pi-ai, chord, pi-env and pi-telemetry are pinned to 1.7.0. Read the README, CHANGELOG and `.d.ts` files
+  in `node_modules`, not GitHub `main`, which is ahead of the release. Since 1.5.0 tool schemas are any JSON Schema:
+  gbot keeps building them with `typebox`; upstream's own tools use `@earendil-works/pi-schema`. Both work.
+- Since 1.5.0, `Conversation.viewState()` is gone: read the active transcript with `conversation.context(ctx)`, or
+  follow it with `conversation.watch(ctx)`. A database written by 1.5.0 or later cannot be opened by 1.4.0.
 - Source runs directly under Node 22 type stripping. Import local files with `.ts` extensions. There is no build step.
 - One process owns a storage. A gbot server hosts one agent or several (`agents: [...]`), one SQLite file each.
 - Decisions so far: Anthropic models only; channels are HTTP, then email (SendGrid) and Telegram (webhooks); the

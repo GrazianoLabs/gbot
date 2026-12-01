@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { runChaos } from "@gbot/server";
 
 const live = Boolean(process.env.ANTHROPIC_API_KEY);
-const seed = Number(process.env.GBOT_CHAOS_SEED ?? 12);
+const seed = Number(process.env.GBOT_CHAOS_SEED ?? 60);
 console.log(`model: ${live ? "claude-haiku-5-5" : "faux, scripted"}; seed ${seed}`);
 
 const run = await runChaos(fileURLToPath(new URL("./suite.ts", import.meta.url)), {

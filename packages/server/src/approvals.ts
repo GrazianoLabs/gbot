@@ -17,7 +17,6 @@ import {
 	wrapTool,
 } from "@earendil-works/pi-durable";
 import { type AgentDefinition, type ApprovalSettings, agentExtensions, approvalOf } from "@gbot/sdk";
-import { Type } from "typebox";
 import type { AgentHost } from "./agent-host.ts";
 import type { Delivery, DeliveryTarget } from "./delivery.ts";
 
@@ -271,15 +270,25 @@ export class Approvals {
 	/** The gated version of a tool: it asks first, then runs `tool` once the owner approves. */
 	private gate(tool: ToolRegistration, settings: ApprovalSettings): ToolRegistration {
 		const timeoutMs = settings.timeoutMs ?? this.options.timeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS;
-		const parameters = tool.parameters as { type?: unknown; properties?: Record<string, unknown> };
+		const parameters = tool.parameters as {
+			type?: unknown;
+			properties?: Record<string, unknown>;
+			required?: readonly string[];
+		};
+		// The tool's own JSON Schema with one more required property.
 		const withReason =
 			parameters.type === "object"
-				? Type.Object({
-						...(parameters.properties as Record<string, never>),
-						[REASON]: Type.String({
-							description: "One line for the owner, who must approve this call: why you need it.",
-						}),
-					})
+				? {
+						...parameters,
+						properties: {
+							...parameters.properties,
+							[REASON]: {
+								type: "string",
+								description: "One line for the owner, who must approve this call: why you need it.",
+							},
+						},
+						required: [...(parameters.required ?? []), REASON],
+					}
 				: tool.parameters;
 		return {
 			...tool,

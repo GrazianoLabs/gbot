@@ -20,6 +20,14 @@ export {
 	type DecideResult,
 	requestText,
 } from "./approvals.ts";
+export { type AttachAppOptions, runAttach } from "./attach.ts";
+export {
+	AttachClient,
+	type AttachEvent,
+	type AttachOptions,
+	type TranscriptLine,
+} from "./attach-client.ts";
+export { AttachView } from "./attach-view.ts";
 export {
 	AUDIT_ENTRY,
 	AUDIT_GENESIS,
@@ -256,6 +264,16 @@ export {
 	validateLimits,
 } from "./limits.ts";
 export {
+	type ActivityFrame,
+	type ActivityItem,
+	activityOf,
+	type LiveFrame,
+	type LiveTool,
+	type LiveWatchOptions,
+	liveFrame,
+	watchLive,
+} from "./live.ts";
+export {
 	computerScript,
 	type HeaderValue,
 	Mcp,
@@ -289,7 +307,14 @@ export {
 	type Skill,
 } from "./memory.ts";
 export { type RefreshingTokenOptions, refreshingToken } from "./oauth.ts";
-export { agentSchema, openPostgres, PostgresDatabase, type PostgresStorageOptions, translate } from "./postgres.ts";
+export {
+	agentSchema,
+	expand,
+	openPostgres,
+	PostgresDatabase,
+	type PostgresStorageOptions,
+	translate,
+} from "./postgres.ts";
 export {
 	type CompatibleModelSettings,
 	type CompatibleProviderSettings,

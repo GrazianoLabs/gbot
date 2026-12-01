@@ -13,7 +13,7 @@
 		"variants": "node ../../packages/server/src/cli.ts eval run src/suite.ts --variants default,claude-sonnet-5-5"
 	},
 	"dependencies": {
-		"@earendil-works/pi-ai": "1.4.0",
+		"@earendil-works/pi-ai": "1.7.0",
 		"@gbot/sdk": "workspace:*",
 		"@gbot/server": "workspace:*",
 		"@modelcontextprotocol/sdk": "1.32.2",

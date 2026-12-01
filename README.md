@@ -46,7 +46,7 @@ The system has three parts:
 | --- | --- | --- |
 | `packages/sdk` | `@gbot/sdk` | `defineAgent()`; compiles an agent to pi-durable agent choices and extensions |
 | `packages/computer` | `@gbot/computer` | The agent's computer: `firecrackerComputer()` (snapshot on idle, optional jailer), `localComputer()` and `testVm()` for development; `computerUse()` and `browserUse()` with `desktopBrowser()` and `cdpBrowser()` |
-| `packages/server` | `@gbot/server` | `AgentHost`: one agent on one Harness, with recovery on open; `startGbot()`: one or more agents with their users, router, routines, email and Telegram channels, MCP servers and the HTTP API; model providers and the model per job; evals; `startViewServer()`; the `gbot serve`, `gbot chat`, `gbot view`, `gbot export` and `gbot eval` CLI |
+| `packages/server` | `@gbot/server` | `AgentHost`: one agent on one Harness, with recovery on open; `startGbot()`: one or more agents with their users, router, routines, email and Telegram channels, MCP servers and the HTTP API; model providers and the model per job; evals; `startViewServer()`; the `gbot serve`, `gbot chat`, `gbot attach`, `gbot view`, `gbot export` and `gbot eval` CLI |
 | `examples/` | | Runnable examples; see [examples/README.md](examples/README.md) |
 | `infra/firecracker` | | `setup.sh` prepares a KVM host to run the agent's microVMs; `gbot-jail`, the jailer's root helper |
 | `training/` | | The fine-tuning trainer for open-weights models (Qwen 3.5, Nemotron 3 Nano): `round.sh` and the Python prep, SFT and GRPO scripts; see [training/README.md](training/README.md) |
@@ -62,6 +62,7 @@ pnpm check          # biome, typecheck, tests (including every example)
 pnpm hello          # faux model; set ANTHROPIC_API_KEY to use Claude
 pnpm gbot chat examples/cli-chat/src/agent.ts --faux             # chat in the terminal
 pnpm --filter @gbot/example-http-api serve:faux                  # gbot serve: the HTTP and WebSocket API
+pnpm gbot attach                                                 # follow and steer the running agent (GBOT_TOKEN)
 ```
 
 Every example runs offline. To run an agent around the clock, reachable over HTTP, email and Telegram through a
@@ -69,7 +70,7 @@ Cloudflare Tunnel, follow [Running gbot on a server](docs/PROGRAMMERS_MANUAL.md#
 
 ## Examples
 
-[examples/README.md](examples/README.md) lists all 51 examples with what each shows and its run command. Each runs
+[examples/README.md](examples/README.md) lists all 52 examples with what each shows and its run command. Each runs
 offline on a scripted model; with `ANTHROPIC_API_KEY` set the model-backed ones call Claude Haiku 5.5, and
 `GBOT_MODEL` picks another model, such as `claude-sonnet-5-5`. The other variables they read are in
 [Running the examples](docs/PROGRAMMERS_MANUAL.md#running-the-examples). Where to start:
@@ -79,7 +80,7 @@ offline on a scripted model; with `ANTHROPIC_API_KEY` set the model-backed ones 
 | Putting it together | [subscriber-care](examples/subscriber-care/src/main.ts): an IPTV care agent with a CRM over MCP, per-subscriber conversations, supervisor-approved credits and an eval suite with attacks |
 | Real agents on a microVM | [bugfix-agent](examples/bugfix-agent/src/main.ts), [research-agent](examples/research-agent/src/main.ts), [signup-agent](examples/signup-agent/src/main.ts) |
 | Defining and hosting an agent | [hello-agent](examples/hello-agent/src/main.ts), [custom-tool](examples/custom-tool/src/main.ts), [durable-reminder](examples/durable-reminder/src/main.ts), [crash-recovery](examples/crash-recovery/src/main.ts), [cli-chat](examples/cli-chat/src/agent.ts) |
-| The server and its channels | [http-api](examples/http-api/src/main.ts), [routines](examples/routines/src/main.ts), [email-agent](examples/email-agent/src/main.ts), [telegram-agent](examples/telegram-agent/src/main.ts), [multi-agent](examples/multi-agent/src/main.ts), [users-agent](examples/users-agent/src/main.ts), [postgres-agent](examples/postgres-agent/src/main.ts), [telemetry](examples/telemetry/src/main.ts) |
+| The server and its channels | [http-api](examples/http-api/src/main.ts), [attach-agent](examples/attach-agent/src/main.ts), [routines](examples/routines/src/main.ts), [email-agent](examples/email-agent/src/main.ts), [telegram-agent](examples/telegram-agent/src/main.ts), [multi-agent](examples/multi-agent/src/main.ts), [users-agent](examples/users-agent/src/main.ts), [postgres-agent](examples/postgres-agent/src/main.ts), [telemetry](examples/telemetry/src/main.ts) |
 | Tools, safety and context | [approval-agent](examples/approval-agent/src/main.ts), [outreach-agent](examples/outreach-agent/src/main.ts), [reviewed-shell](examples/reviewed-shell/src/main.ts), [secrets-agent](examples/secrets-agent/src/main.ts), [helpers-agent](examples/helpers-agent/src/main.ts), [memory-agent](examples/memory-agent/src/main.ts), [skills-agent](examples/skills-agent/src/main.ts), [context-agent](examples/context-agent/src/main.ts) |
 | MCP | [mcp-agent](examples/mcp-agent/src/main.ts), [mcp-oauth](examples/mcp-oauth/src/main.ts), [vm-mcp](examples/vm-mcp/src/main.ts) |
 | The agent's computer | [vm-computer](examples/vm-computer/src/main.ts), [coding-agent](examples/coding-agent/src/main.ts), [user-computers](examples/user-computers/src/main.ts), [computer-use](examples/computer-use/src/main.ts), [browser-use](examples/browser-use/src/main.ts), [live-view](examples/live-view/src/main.ts), [desktop-agent](examples/desktop-agent/src/main.ts) |
@@ -199,7 +200,7 @@ service from [On a new machine](docs/PROGRAMMERS_MANUAL.md#on-a-new-machine) (st
 
 | Runs on | What |
 | --- | --- |
-| Linux or macOS | `pnpm check`, every example without `GBOT_FC`, `gbot chat`, `gbot serve` with `computer: "local"`, `gbot view` (pointed at a VNC server it can reach), the tunnel and the channels |
+| Linux or macOS | `pnpm check`, every example without `GBOT_FC`, `gbot chat`, `gbot serve` with `computer: "local"`, `gbot attach`, `gbot view` (pointed at a VNC server it can reach), the tunnel and the channels |
 | Linux x86_64 with KVM | `infra/firecracker/setup.sh`, `firecrackerComputer()`, any example with `GBOT_FC=1`, `GBOT_FC_TEST=1` tests |
 
 ## Defining an agent

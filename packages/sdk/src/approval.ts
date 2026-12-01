@@ -12,7 +12,11 @@ interface Gate {
 	readonly tool: ToolRegistration;
 }
 
-const gates = new WeakMap<ToolRegistration, Gate>();
+/**
+ * Where a gated tool keeps its gate. pi-durable hands a wrap a copy of the registration (`{ ...tool, execute }`), so the
+ * gate rides along as an own symbol property, which a spread copies.
+ */
+const GATE = Symbol.for("gbot.approval");
 
 /**
  * Mark a tool as needing the owner's approval for every call. A gbot server asks the owner on their channels (Telegram
@@ -36,11 +40,14 @@ export function requireApproval<T extends ToolRegistration>(tool: T, settings: A
 			isError: true,
 		}),
 	} as T;
-	gates.set(refusing, { settings: Object.freeze({ ...settings }), tool });
+	Object.defineProperty(refusing, GATE, {
+		value: Object.freeze({ settings: Object.freeze({ ...settings }), tool }),
+		enumerable: true,
+	});
 	return refusing;
 }
 
 /** The approval settings and the original tool of a tool made with `requireApproval()`, else `undefined`. */
 export function approvalOf(tool: ToolRegistration): Gate | undefined {
-	return gates.get(tool);
+	return (tool as { [GATE]?: Gate })[GATE];
 }
