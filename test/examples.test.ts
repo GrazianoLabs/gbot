@@ -1233,3 +1233,24 @@ describe("examples", () => {
 		expect(await step("--wake")).toContain("server 2 found no reminder waiting");
 	});
 });
+
+describe("ready-made agents", () => {
+	it("personal-agent schedules a briefing, writes a skill at night with approval, and serves the dashboard", async () => {
+		const { stdout: out } = await run(process.execPath, ["src/main.ts"], {
+			cwd: join(root, "..", "agents", "personal-agent"),
+			env: offlineEnv(),
+			timeout: 90_000,
+		});
+		expect(out).toContain('dashboard: 200 "gbot dashboard"');
+		expect(out).toContain("agent: Done: morning-briefing runs on weekdays at 08:00 UTC.");
+		expect(out).toContain("Done\n- Shipped the dashboard.\n- Fixed two bugs in routines.\n\nNext\n- Skills.");
+		expect(out).toMatch(/dashboard: approve skill_save \([A-Z0-9]{4}\)/);
+		expect(out).toContain("owner hears: Tonight's review: Saved skill weekly-status.");
+		expect(out).toContain("owner hears: Good morning. Nothing is due today");
+		expect(out).toContain(
+			"routines: learn (config) next 2026-03-03T23:30:00.000Z, morning-briefing (agent) next 2026-03-04T08:00:00.000Z",
+		);
+		expect(out).toContain("skills: scheduling (config), skill-writing (config), weekly-status (agent)");
+		expect(out).toContain("approvals: skill_save approved");
+	});
+});

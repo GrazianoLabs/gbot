@@ -1,0 +1,626 @@
+// The gbot dashboard: one page over the server's HTTP and WebSocket API. It keeps the token in this tab (or, when
+// asked, in localStorage), and every number on it comes from a `/v1/agents/<name>/...` route. Text from the agent and
+// its users is only ever set with textContent. See "The dashboard" in docs/PROGRAMMERS_MANUAL.md.
+"use strict";
+
+const KEY = "gbot.dashboard.token";
+const TABS = [
+	["chat", "Chat"],
+	["approvals", "Approvals"],
+	["routines", "Routines"],
+	["skills", "Skills"],
+	["memory", "Memory"],
+	["usage", "Usage"],
+];
+
+const state = { token: "", agent: "", agents: [], tab: "chat", socket: undefined, pending: 0, chat: [], retry: 0 };
+
+/** Make an element: `el("td", { class: "muted" }, "text", child)`. Strings become text nodes, never HTML. */
+function el(tag, attrs, ...children) {
+	const node = document.createElement(tag);
+	for (const [name, value] of Object.entries(attrs ?? {})) {
+		if (value === undefined || value === false) continue;
+		if (name.startsWith("on")) node.addEventListener(name.slice(2), value);
+		else node.setAttribute(name, value === true ? "" : String(value));
+	}
+	for (const child of children.flat()) {
+		if (child === undefined || child === null || child === false) continue;
+		node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+	}
+	return node;
+}
+const $ = (id) => document.getElementById(id);
+
+function readToken() {
+	try {
+		return sessionStorage.getItem(KEY) || localStorage.getItem(KEY) || "";
+	} catch {
+		return "";
+	}
+}
+function saveToken(token, remember) {
+	try {
+		sessionStorage.setItem(KEY, token);
+		if (remember) localStorage.setItem(KEY, token);
+	} catch {
+		// Storage is blocked: the token lasts as long as the page.
+	}
+}
+function forgetToken() {
+	try {
+		sessionStorage.removeItem(KEY);
+		localStorage.removeItem(KEY);
+	} catch {}
+}
+
+class ApiError extends Error {
+	constructor(status, message) {
+		super(message);
+		this.status = status;
+	}
+}
+
+/** Call the API for the chosen agent: `api("/routines")` is `/v1/agents/<agent>/routines`. */
+async function api(path, init = {}) {
+	const base = path.startsWith("/v1/") ? "" : `/v1/agents/${encodeURIComponent(state.agent)}`;
+	const response = await fetch(base + path, {
+		...init,
+		headers: {
+			authorization: `Bearer ${state.token}`,
+			...(init.body === undefined ? {} : { "content-type": "application/json" }),
+		},
+	});
+	const type = response.headers.get("content-type") || "";
+	const body = type.includes("json") ? await response.json() : await response.text();
+	if (!response.ok) throw new ApiError(response.status, typeof body === "object" ? body.error : String(body));
+	return body;
+}
+
+/** A section whose body fills in once `load` returns; a route the agent does not serve says so instead of failing. */
+function card(title, load) {
+	const body = el("div", {}, el("p", { class: "muted" }, "Loading..."));
+	const section = el("section", { class: "card" }, el("h2", {}, title), body);
+	const refresh = async () => {
+		try {
+			const content = await load(refresh);
+			body.replaceChildren(...[content].flat(Infinity).filter((node) => node !== undefined && node !== false));
+		} catch (error) {
+			const off = error instanceof ApiError && error.status === 404 && /no route/.test(error.message);
+			body.replaceChildren(
+				el("p", { class: off ? "muted" : "error" }, off ? "Not enabled for this agent." : error.message),
+			);
+		}
+	};
+	void refresh();
+	return section;
+}
+
+const when = (iso) => (iso ? new Date(iso).toLocaleString() : "");
+const table = (head, rows) =>
+	el(
+		"div",
+		{ class: "scroll" },
+		el(
+			"table",
+			{},
+			el("thead", {}, el("tr", {}, head.map((h) => el("th", {}, h)))),
+			el("tbody", {}, rows),
+		),
+	);
+
+// ---- Chat
+
+function bubble(role, text, label) {
+	return el("div", { class: `bubble ${role}` }, el("small", {}, label), text);
+}
+
+function chatView() {
+	const list = el("div", { class: "chat", id: "chat" });
+	const input = el("textarea", { placeholder: "Message the agent", rows: 2 });
+	const status = el("span", { class: "muted" });
+	const send = (event) => {
+		event.preventDefault();
+		const text = input.value.trim();
+		if (text === "") return;
+		if (state.socket?.readyState !== WebSocket.OPEN) {
+			status.textContent = "Not connected; try again in a moment.";
+			return;
+		}
+		state.socket.send(JSON.stringify({ type: "message", text }));
+		list.append(bubble("user", text, "you"));
+		list.scrollTop = list.scrollHeight;
+		input.value = "";
+		status.textContent = "Sent; waiting for the answer...";
+	};
+	input.addEventListener("keydown", (event) => {
+		if (event.key === "Enter" && !event.shiftKey) send(event);
+	});
+	const form = el(
+		"form",
+		{ class: "row", onsubmit: send },
+		el("div", { class: "grow" }, input),
+		el("input", { type: "submit", value: "Send" }),
+	);
+	const section = card("Conversation", async () => {
+		const { items } = await api("/transcript");
+		const labels = { user: "input", assistant: "agent", send_to_user: "agent said" };
+		list.replaceChildren(...items.slice(-200).map((item) => bubble(item.role, item.text, labels[item.role])));
+		setTimeout(() => {
+			list.scrollTop = list.scrollHeight;
+		});
+		return [list];
+	});
+	state.chatStatus = status;
+	return [section, el("section", { class: "card" }, form, status)];
+}
+
+/** An event from the WebSocket, shown in the chat when it is open. */
+function onChatEvent(event) {
+	const list = $("chat");
+	if (list === null) return;
+	if (event.type === "answer") {
+		list.append(bubble(event.status === "done" ? "assistant" : "send_to_user", event.text, event.status === "done" ? "agent" : "unanswered"));
+		if (state.chatStatus) state.chatStatus.textContent = "";
+	} else if (event.type === "message") {
+		list.append(bubble("send_to_user", event.text, event.user ? `agent said to ${event.user}` : "agent said"));
+	} else return;
+	list.scrollTop = list.scrollHeight;
+}
+
+// ---- Approvals
+
+function approvalsView() {
+	return [
+		card("Approval requests", async (refresh) => {
+			const { approvals } = await api("/approvals");
+			state.pending = approvals.filter((a) => a.status === "pending").length;
+			renderTabs();
+			if (approvals.length === 0) return el("p", { class: "muted" }, "No requests yet.");
+			const decide = (code, decision) => async () => {
+				try {
+					await api(`/approvals/${encodeURIComponent(code)}`, { method: "POST", body: JSON.stringify({ decision }) });
+				} catch (error) {
+					alertLine(error.message);
+				}
+				await refresh();
+			};
+			return approvals.map((a) =>
+				el(
+					"div",
+					{ class: "item" },
+					el(
+						"div",
+						{ class: "row" },
+						el("div", { class: "grow" }, el("b", {}, a.tool), " ", el("span", { class: `pill ${a.status}` }, a.status), " ", el("span", { class: "muted" }, a.code)),
+						a.status === "pending"
+							? [
+									el("button", { class: "act primary", onclick: decide(a.code, "approve") }, "Approve"),
+									el("button", { class: "act danger", onclick: decide(a.code, "deny") }, "Deny"),
+								]
+							: el("span", { class: "muted" }, `${a.decidedBy ?? ""} ${when(a.decidedAt)}`),
+					),
+					a.reason ? el("p", {}, a.reason) : undefined,
+					el("details", {}, el("summary", { class: "muted" }, `Arguments${a.user ? `, from ${a.user}` : ""}, asked ${when(a.createdAt)}`), el("pre", {}, JSON.stringify(a.args, null, 2))),
+				),
+			);
+		}),
+	];
+}
+
+// ---- Routines
+
+function routinesView() {
+	const list = card("Routines", async (refresh) => {
+		const { routines } = await api("/routines");
+		state.refreshRoutines = refresh;
+		if (routines.length === 0) return el("p", { class: "muted" }, "No routines.");
+		const remove = (name) => async () => {
+			if (!confirm(`Delete routine ${name}?`)) return;
+			try {
+				await api(`/routines/${encodeURIComponent(name)}`, { method: "DELETE" });
+			} catch (error) {
+				alertLine(error.message);
+			}
+			await refresh();
+		};
+		return routines.map((r) =>
+			el(
+				"div",
+				{ class: "item" },
+				el(
+					"div",
+					{ class: "row" },
+					el(
+						"div",
+						{ class: "grow" },
+						el("b", {}, r.name),
+						" ",
+						el("span", { class: "pill", title: r.source === "config" ? "Defined in the config file" : "Made by the agent or here" }, r.source),
+						el("br"),
+						el("span", { class: "muted" }, r.cron ? `${r.cron} (${r.timezone})` : `once, ${when(r.at)}`, " · next ", r.next ? when(r.next) : "running now"),
+					),
+					r.source === "agent" ? el("button", { class: "act danger", onclick: remove(r.name) }, "Delete") : undefined,
+				),
+				r.prompt.length > 160
+					? el("details", {}, el("summary", { class: "muted" }, `${r.prompt.slice(0, 120)}...`), el("p", {}, r.prompt))
+					: el("p", {}, r.prompt),
+			),
+		);
+	});
+	const message = el("p", { class: "muted" }, "Runs reach the agent as a message from the routine; it tells you what matters.");
+	const form = el(
+		"form",
+		{
+			class: "grid",
+			onsubmit: async (event) => {
+				event.preventDefault();
+				const data = Object.fromEntries(new FormData(event.target).entries());
+				const spec = { name: data.name, prompt: data.prompt, catchUp: data.catchUp };
+				if (data.when === "cron") spec.cron = data.schedule;
+				else spec.at = new Date(data.schedule).toISOString();
+				if (data.timezone) spec.timezone = data.timezone;
+				try {
+					await api("/routines", { method: "POST", body: JSON.stringify(spec) });
+					event.target.reset();
+					message.textContent = `Created ${spec.name}.`;
+					message.className = "muted";
+					await state.refreshRoutines?.();
+				} catch (error) {
+					message.textContent = error.message;
+					message.className = "error";
+				}
+			},
+		},
+		el("label", {}, "Name", el("input", { type: "text", name: "name", required: true, pattern: "[a-z0-9][a-z0-9-]*", placeholder: "morning-briefing" })),
+		el("label", {}, "Kind", el("select", { name: "when" }, el("option", { value: "cron" }, "Repeating (cron)"), el("option", { value: "at" }, "Once (date and time)"))),
+		el("label", {}, "Schedule", el("input", { type: "text", name: "schedule", required: true, placeholder: "0 8 * * 1-5  or  2026-12-24 09:00" })),
+		el("label", {}, "Time zone", el("input", { type: "text", name: "timezone", value: Intl.DateTimeFormat().resolvedOptions().timeZone })),
+		el("label", {}, "Missed runs", el("select", { name: "catchUp" }, el("option", { value: "latest" }, "Run the latest"), el("option", { value: "skip" }, "Skip"), el("option", { value: "all" }, "Run all"))),
+		el("label", { class: "wide" }, "Prompt", el("textarea", { name: "prompt", required: true, placeholder: "Give me a short briefing: today's calendar, open approvals, anything I asked you to watch." })),
+		el("div", {}, el("input", { type: "submit", value: "Add routine" })),
+	);
+	return [list, el("section", { class: "card" }, el("h2", {}, "New routine"), form, message)];
+}
+
+// ---- Skills
+
+function skillsView() {
+	const detail = el("div");
+	const list = card("Skills", async (refresh) => {
+		const { skills } = await api("/memory");
+		if (skills.length === 0) return el("p", { class: "muted" }, "No skills yet.");
+		const open = (name) => async () => {
+			try {
+				const skill = await api(`/memory/skills/${encodeURIComponent(name)}`);
+				detail.replaceChildren(
+					el(
+						"section",
+						{ class: "card" },
+						el("h2", {}, skill.name),
+						el("p", { class: "muted" }, skill.description),
+						skill.files.length > 0 ? el("p", { class: "muted" }, `Files: ${skill.files.join(", ")}`) : undefined,
+						el("pre", {}, skill.body),
+						skill.source === "agent"
+							? el(
+									"button",
+									{
+										class: "act danger",
+										onclick: async () => {
+											if (!confirm(`Delete skill ${skill.name}?`)) return;
+											try {
+												await api(`/memory/skills/${encodeURIComponent(skill.name)}`, { method: "DELETE" });
+												detail.replaceChildren();
+												await refresh();
+											} catch (error) {
+												alertLine(error.message);
+											}
+										},
+									},
+									"Delete this skill",
+								)
+							: undefined,
+					),
+				);
+				detail.scrollIntoView({ behavior: "smooth" });
+			} catch (error) {
+				alertLine(error.message);
+			}
+		};
+		return table(
+			["Skill", "Source", "When to use it"],
+			skills.map((s) =>
+				el(
+					"tr",
+					{},
+					el("td", {}, el("button", { class: "act", onclick: open(s.name) }, s.name)),
+					el("td", {}, el("span", { class: "pill" }, s.source === "agent" ? "written by the agent" : "config")),
+					el("td", {}, s.description),
+				),
+			),
+		);
+	});
+	return [list, detail];
+}
+
+// ---- Memory
+
+function memoryView() {
+	const note = el("div");
+	const hits = el("div");
+	const search = el(
+		"form",
+		{
+			class: "row",
+			onsubmit: async (event) => {
+				event.preventDefault();
+				const q = new FormData(event.target).get("q");
+				try {
+					const result = await api(`/memory/search?q=${encodeURIComponent(q)}`);
+					hits.replaceChildren(
+						result.hits.length === 0
+							? el("p", { class: "muted" }, "Nothing found.")
+							: table(["", "Title", "Snippet"], result.hits.map((h) => el("tr", {}, el("td", {}, h.kind), el("td", {}, h.title), el("td", {}, h.snippet)))),
+					);
+				} catch (error) {
+					hits.replaceChildren(el("p", { class: "error" }, error.message));
+				}
+			},
+		},
+		el("div", { class: "grow" }, el("input", { type: "text", name: "q", placeholder: "Search notes and logs" })),
+		el("input", { type: "submit", value: "Search" }),
+	);
+	const core = card("Memory", async () => {
+		const memory = await api("/memory");
+		const profile = el("textarea", {}, memory.profile);
+		const saved = el("span", { class: "muted" });
+		const days = Object.keys(memory.logs).sort().reverse().slice(0, 7);
+		const scratch = Object.entries(memory.scratchpad);
+		return [
+			el("h2", {}, "Core profile"),
+			profile,
+			el(
+				"p",
+				{ class: "row" },
+				el(
+					"button",
+					{
+						class: "act primary",
+						onclick: async () => {
+							try {
+								await api("/memory/profile", { method: "PUT", body: JSON.stringify({ text: profile.value }) });
+								saved.textContent = "Saved.";
+							} catch (error) {
+								saved.textContent = error.message;
+							}
+						},
+					},
+					"Save profile",
+				),
+				saved,
+			),
+			el("h2", {}, "Scratchpad"),
+			scratch.length === 0
+				? el("p", { class: "muted" }, "Empty.")
+				: table(["Key", "Note", "Expires"], scratch.map(([key, s]) => el("tr", {}, el("td", {}, key), el("td", {}, s.text), el("td", {}, when(s.expiresAt))))),
+			el("h2", {}, "Recent logs"),
+			days.length === 0
+				? el("p", { class: "muted" }, "No logs yet.")
+				: days.map((day) =>
+						el(
+							"details",
+							{ open: day === days[0] },
+							el("summary", {}, day),
+							el("ul", {}, Object.values(memory.logs[day]).sort((a, b) => a.at.localeCompare(b.at)).map((line) => el("li", {}, line.text))),
+						),
+					),
+			el("h2", {}, "Notes"),
+			memory.notes.length === 0
+				? el("p", { class: "muted" }, "No notes yet.")
+				: table(
+						["Title", "Updated"],
+						memory.notes.map((n) =>
+							el(
+								"tr",
+								{},
+								el(
+									"td",
+									{},
+									el(
+										"button",
+										{
+											class: "act",
+											onclick: async () => {
+												const found = await api(`/memory/notes/${encodeURIComponent(n.id)}`);
+												note.replaceChildren(el("section", { class: "card" }, el("h2", {}, found.title), el("pre", {}, found.text)));
+												note.scrollIntoView({ behavior: "smooth" });
+											},
+										},
+										n.title,
+									),
+								),
+								el("td", {}, when(n.updatedAt)),
+							),
+						),
+					),
+		];
+	});
+	return [el("section", { class: "card" }, el("h2", {}, "Search"), search, hits), core, note];
+}
+
+// ---- Usage
+
+function usageView() {
+	return [
+		card("Spending", async () => {
+			const { budget, days } = await api("/usage?days=14");
+			const total = days.reduce((sum, d) => sum + d.usd, 0);
+			const requests = days.reduce((sum, d) => sum + d.requests, 0);
+			const stat = (label, value) => el("div", { class: "stat" }, el("span", { class: "muted" }, label), el("b", {}, value));
+			return [
+				el(
+					"div",
+					{ class: "stats" },
+					stat("Today", `$${(days[0]?.usd ?? 0).toFixed(2)}`),
+					stat("Last 14 days", `$${total.toFixed(2)}`),
+					stat("Model requests", String(requests)),
+					stat("Daily budget", budget ? `$${budget.dailyUsd}${budget.over ? " (used up)" : ""}` : "none"),
+				),
+				el("p"),
+				table(
+					["Day", "Cost", "Requests", "Tokens in / out", "Models"],
+					days.map((d) =>
+						el(
+							"tr",
+							{},
+							el("td", {}, d.day),
+							el("td", {}, `$${d.usd.toFixed(2)}`),
+							el("td", {}, String(d.requests)),
+							el("td", {}, `${d.tokens.input + d.tokens.cacheRead + d.tokens.cacheWrite} / ${d.tokens.output}`),
+							el("td", {}, Object.keys(d.models).join(", ")),
+						),
+					),
+				),
+			];
+		}),
+	];
+}
+
+// ---- Shell
+
+const VIEWS = { chat: chatView, approvals: approvalsView, routines: routinesView, skills: skillsView, memory: memoryView, usage: usageView };
+
+function alertLine(text) {
+	const line = el("p", { class: "error" }, text);
+	$("view").prepend(line);
+	setTimeout(() => line.remove(), 6000);
+}
+
+function renderTabs() {
+	$("tabs").replaceChildren(
+		...TABS.map(([id, label]) =>
+			el(
+				"button",
+				{ class: id === state.tab ? "active" : undefined, onclick: () => show(id) },
+				label,
+				id === "approvals" && state.pending > 0 ? el("span", { class: "badge" }, String(state.pending)) : undefined,
+			),
+		),
+	);
+}
+
+function show(tab) {
+	state.tab = tab;
+	try {
+		history.replaceState(null, "", `#${tab}`);
+	} catch {}
+	renderTabs();
+	$("view").replaceChildren(...VIEWS[tab]());
+}
+
+function setLive(on, text) {
+	$("live").className = `dot ${on ? "on" : "off"}`;
+	$("live-text").textContent = text;
+}
+
+/** Follow the agent's events: answers and messages for the chat, approval requests for the badge. */
+function connect() {
+	state.socket?.close();
+	const scheme = location.protocol === "https:" ? "wss" : "ws";
+	const url = `${scheme}://${location.host}/v1/agents/${encodeURIComponent(state.agent)}/events?token=${encodeURIComponent(state.token)}`;
+	const socket = new WebSocket(url);
+	state.socket = socket;
+	socket.addEventListener("open", () => {
+		state.retry = 0;
+		setLive(true, "live");
+	});
+	socket.addEventListener("message", (message) => {
+		let event;
+		try {
+			event = JSON.parse(message.data);
+		} catch {
+			return;
+		}
+		if (event.type === "approval") {
+			if (event.request.status === "pending") state.pending++;
+			renderTabs();
+			if (state.tab === "approvals") show("approvals");
+		} else if (event.type === "error" && state.chatStatus) {
+			state.chatStatus.textContent = event.error;
+		} else onChatEvent(event);
+	});
+	socket.addEventListener("close", () => {
+		if (state.socket !== socket) return;
+		setLive(false, "reconnecting");
+		const delay = Math.min(30_000, 1000 * 2 ** state.retry++);
+		setTimeout(() => {
+			if (state.socket === socket) connect();
+		}, delay);
+	});
+}
+
+async function start() {
+	try {
+		const health = await (await fetch("/v1/health")).json();
+		$("version").textContent = `v${health.version}`;
+		const { agents } = await api("/v1/agents");
+		state.agents = agents;
+	} catch (error) {
+		forgetToken();
+		return login(error instanceof ApiError && error.status === 401 ? "That token was not accepted." : error.message);
+	}
+	const select = $("agent");
+	select.replaceChildren(...state.agents.map((name) => el("option", { value: name }, name)));
+	state.agent = state.agents[0];
+	select.onchange = () => {
+		state.agent = select.value;
+		state.pending = 0;
+		connect();
+		show(state.tab);
+		void countPending();
+	};
+	$("login").classList.add("hidden");
+	$("app").classList.remove("hidden");
+	const hash = location.hash.slice(1);
+	connect();
+	show(VIEWS[hash] ? hash : "chat");
+	void countPending();
+}
+
+async function countPending() {
+	try {
+		const { approvals } = await api("/approvals");
+		state.pending = approvals.filter((a) => a.status === "pending").length;
+		renderTabs();
+	} catch {}
+}
+
+function login(error) {
+	$("app").classList.add("hidden");
+	$("login").classList.remove("hidden");
+	$("login-error").textContent = error ?? "";
+	$("token").focus();
+}
+
+$("login-form").addEventListener("submit", (event) => {
+	event.preventDefault();
+	state.token = $("token").value.trim();
+	saveToken(state.token, $("remember").checked);
+	void start();
+});
+$("logout").addEventListener("click", () => {
+	forgetToken();
+	state.socket?.close();
+	state.socket = undefined;
+	state.token = "";
+	login();
+});
+
+// `gbot serve` can print a link with the token after `#token=`: a fragment never reaches the server or its logs.
+const fragment = /^#token=([^&]+)/.exec(location.hash);
+if (fragment) {
+	saveToken(decodeURIComponent(fragment[1]), false);
+	history.replaceState(null, "", location.pathname);
+}
+state.token = readToken();
+if (state.token) void start();
+else login();

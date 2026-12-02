@@ -1,7 +1,9 @@
 // The HTTP and WebSocket API of `gbot serve`. See "The gbot server" in docs/PROGRAMMERS_MANUAL.md.
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { EntryId, EntryRecord } from "@earendil-works/pi-durable";
 import { type WebSocket, WebSocketServer } from "ws";
@@ -189,6 +191,13 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 				...(agents.length === 1 ? { agent: names[0] } : {}),
 				agents: names,
 			});
+		}
+		if (request.method === "GET" && (url.pathname === "/dashboard" || url.pathname === "/dashboard/")) {
+			// The page holds no data: it asks for a token and reads everything through the API below.
+			return page(response, "text/html; charset=utf-8", "dashboard.html");
+		}
+		if (request.method === "GET" && url.pathname === "/dashboard.js") {
+			return page(response, "text/javascript; charset=utf-8", "dashboard.js");
 		}
 		const webhook = options.webhooks?.find(
 			(candidate) => url.pathname === candidate.path || url.pathname.startsWith(`${candidate.path}/`),
@@ -460,6 +469,23 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			}
 			if (request.method === "GET" && path === "/v1/memory/search") {
 				return json(response, 200, { hits: await memory.search(url.searchParams.get("q") ?? "") });
+			}
+			const skill = /^\/v1\/memory\/skills\/([^/]+)$/.exec(path);
+			if (skill !== null && (request.method === "GET" || request.method === "DELETE")) {
+				const name = decodeURIComponent(skill[1] ?? "");
+				const found = memory.getSkill(name);
+				if (found === undefined) return json(response, 404, { error: `no skill ${name}` });
+				if (request.method === "GET") {
+					const { name: skillName, description, source, body, files } = found;
+					return json(response, 200, { name: skillName, description, source, body, files });
+				}
+				if (found.source !== "agent") {
+					return json(response, 409, {
+						error: `${name} is a skill from the config's directories; remove it there`,
+					});
+				}
+				await memory.deleteSkill(name);
+				return json(response, 200, { deleted: name });
 			}
 			const note = /^\/v1\/memory\/notes\/([^/]+)$/.exec(path);
 			if (request.method === "GET" && note !== null) {
@@ -857,6 +883,26 @@ function sameToken(given: string | null | undefined, token: string): boolean {
 	const a = Buffer.from(given);
 	const b = Buffer.from(token);
 	return a.length === b.length && timingSafeEqual(a, b);
+}
+
+const STATIC = fileURLToPath(new URL("../static/", import.meta.url));
+
+/**
+ * Send one of the dashboard's static files. A strict content security policy keeps the page to its own script and
+ * the API on this origin, and `no-referrer` keeps the address bar out of other sites' logs.
+ */
+async function page(response: ServerResponse, type: string, file: string): Promise<void> {
+	const body = await readFile(`${STATIC}${file}`);
+	response.writeHead(200, {
+		"content-type": type,
+		"cache-control": "no-cache",
+		"content-security-policy":
+			"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; " +
+			"img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+		"referrer-policy": "no-referrer",
+		"x-content-type-options": "nosniff",
+	});
+	response.end(body);
 }
 
 function json(response: ServerResponse, status: number, body: unknown): void {

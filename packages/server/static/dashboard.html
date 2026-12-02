@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>gbot dashboard</title>
+<style>
+:root {
+	--bg: #f6f7f9; --panel: #ffffff; --text: #1b1f24; --muted: #5f6b7a; --line: #dde2e8;
+	--accent: #2f5bd3; --accent-text: #ffffff; --ok: #1d7a46; --bad: #b3261e; --warn: #9a6700;
+	--user: #e8eefc; --agent: #f1f3f5; --said: #e7f5ec; --code: #f3f4f6;
+	color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+	:root {
+		--bg: #111418; --panel: #191d23; --text: #e6e9ee; --muted: #98a2b0; --line: #2c333c;
+		--accent: #7c9cf5; --accent-text: #0d1117; --ok: #5cc08a; --bad: #f2867f; --warn: #e0b54a;
+		--user: #1f2a44; --agent: #222831; --said: #1b3326; --code: #222831;
+		color-scheme: dark;
+	}
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 12px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
+header h1 { font-size: 17px; margin: 0; font-weight: 650; }
+header select { width: auto; max-width: 50vw; }
+header .grow { flex: 1; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); display: inline-block; margin-right: 6px; }
+.dot.on { background: var(--ok); }
+.dot.off { background: var(--bad); }
+nav { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 16px 0; border-bottom: 1px solid var(--line); background: var(--panel); }
+nav button { border: 0; background: none; color: var(--muted); padding: 8px 12px; border-bottom: 2px solid transparent; font: inherit; cursor: pointer; }
+nav button.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+.badge { background: var(--bad); color: #fff; border-radius: 9px; padding: 0 6px; font-size: 12px; margin-left: 4px; }
+main { max-width: 1000px; margin: 0 auto; padding: 16px; }
+section.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-bottom: 14px; }
+section.card h2 { font-size: 15px; margin: 0 0 10px; }
+.muted { color: var(--muted); }
+.error { color: var(--bad); }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+.scroll { overflow-x: auto; }
+button.act, input[type=submit] { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+button.primary, input[type=submit] { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+button.danger { color: var(--bad); }
+input[type=text], input[type=password], textarea, select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; width: 100%; }
+textarea { min-height: 90px; resize: vertical; }
+form.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; align-items: end; }
+form.grid label { display: flex; flex-direction: column; gap: 3px; font-size: 13px; color: var(--muted); }
+form.grid .wide { grid-column: 1 / -1; }
+pre { background: var(--code); padding: 10px; border-radius: 6px; white-space: pre-wrap; word-break: break-word; margin: 6px 0; font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; }
+.chat { display: flex; flex-direction: column; gap: 8px; max-height: 60vh; overflow-y: auto; padding-right: 4px; }
+.bubble { padding: 8px 12px; border-radius: 10px; max-width: 85%; white-space: pre-wrap; word-break: break-word; }
+.bubble.user { background: var(--user); align-self: flex-end; }
+.bubble.assistant { background: var(--agent); align-self: flex-start; }
+.bubble.send_to_user { background: var(--said); align-self: flex-start; }
+.bubble small { display: block; color: var(--muted); font-size: 11px; margin-bottom: 2px; }
+.row { display: flex; gap: 8px; align-items: flex-start; }
+.row > .grow { flex: 1; }
+.pill { display: inline-block; font-size: 12px; padding: 0 7px; border-radius: 9px; border: 1px solid var(--line); color: var(--muted); }
+.pill.pending { color: var(--warn); border-color: var(--warn); }
+.pill.approved { color: var(--ok); border-color: var(--ok); }
+.pill.denied, .pill.expired, .pill.cancelled { color: var(--bad); border-color: var(--bad); }
+.login { max-width: 420px; margin: 12vh auto; }
+.hidden { display: none !important; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.stat { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.stat b { display: block; font-size: 22px; }
+details summary { cursor: pointer; }
+.item { margin-bottom: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+</style>
+</head>
+<body>
+<div id="login" class="login hidden">
+	<section class="card">
+		<h2>gbot dashboard</h2>
+		<p class="muted">Paste the server's API token (<code>http.token</code> or <code>GBOT_TOKEN</code>). It stays in this browser tab only.</p>
+		<form id="login-form">
+			<p><input id="token" type="password" autocomplete="off" placeholder="API token" required></p>
+			<p class="row"><label class="grow"><input id="remember" type="checkbox"> Remember on this device</label><input type="submit" value="Open"></p>
+			<p id="login-error" class="error"></p>
+		</form>
+	</section>
+</div>
+<div id="app" class="hidden">
+	<header>
+		<h1>gbot</h1>
+		<select id="agent" aria-label="Agent"></select>
+		<span class="muted" id="version"></span>
+		<span class="grow"></span>
+		<span><span id="live" class="dot"></span><span id="live-text" class="muted">connecting</span></span>
+		<button class="act" id="logout">Sign out</button>
+	</header>
+	<nav id="tabs"></nav>
+	<main id="view"></main>
+</div>
+<script src="/dashboard.js"></script>
+</body>
+</html>

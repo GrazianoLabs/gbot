@@ -21,6 +21,24 @@ importers:
         specifier: 4.1.12
         version: 4.1.12(@types/node@22.19.19)(vite@8.3.5(@types/node@22.19.19))
 
+  agents/personal-agent:
+    dependencies:
+      '@earendil-works/pi-ai':
+        specifier: 1.7.0
+        version: 1.7.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.22.1)(zod@4.6.7)
+      '@earendil-works/pi-durable':
+        specifier: 1.7.0
+        version: 1.7.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.22.1)(zod@4.6.7)
+      '@gbot/computer':
+        specifier: workspace:*
+        version: link:../../packages/computer
+      '@gbot/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+      '@gbot/server':
+        specifier: workspace:*
+        version: link:../../packages/server
+
   examples/approval-agent:
     dependencies:
       '@earendil-works/pi-ai':

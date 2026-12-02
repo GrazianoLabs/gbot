@@ -3,7 +3,7 @@
 // Markdown skills are loaded by name: one file each, or a folder with a SKILL.md and the files it needs, as Claude
 // Code has them. Everything else lives in the agent's own storage. See "Memory" in docs/PROGRAMMERS_MANUAL.md.
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
@@ -472,6 +472,38 @@ export class Memory {
 						return text(`Saved skill ${args.name}.`);
 					},
 				}),
+				defineTool({
+					name: "skill_delete",
+					description:
+						"Delete a skill you saved with skill_save, such as one that is wrong or that a better one replaced. " +
+						"The owner approves each delete.",
+					parameters: Type.Object({
+						name: Type.String({ description: "The skill's name." }),
+						approval_reason: Type.Optional(Type.String()),
+					}),
+					replay: "safe",
+					execute: async (args, api, context) => {
+						const approvals = this.options.approvals;
+						if (this.options.ownSkills === undefined || approvals === undefined)
+							return failed("This server does not let you delete skills.");
+						const skill = this.skills.get(args.name.trim());
+						if (skill === undefined) return failed(`There is no skill ${args.name}.`);
+						if (skill.source !== "agent")
+							return failed(`${skill.name} is a skill from the config; only the owner removes it.`);
+						const request = await approvals.ask(
+							api,
+							{
+								tool: "skill_delete",
+								args: { name: skill.name } as JsonObject,
+								reason: args.approval_reason ?? "",
+							},
+							context,
+						);
+						if (request.status !== "approved") return refused(request);
+						await this.deleteSkill(skill.name);
+						return text(`Deleted skill ${skill.name}.`);
+					},
+				}),
 			],
 		});
 	}
@@ -552,6 +584,26 @@ export class Memory {
 	/** The loaded skills. */
 	listSkills(): Skill[] {
 		return [...this.skills.values()];
+	}
+
+	/** A loaded skill by name, with its instructions, or `undefined`. */
+	getSkill(name: string): Skill | undefined {
+		return this.skills.get(name);
+	}
+
+	/**
+	 * Delete a skill the agent wrote: its file goes from the agent's skills directory and it leaves the prompt's list.
+	 * `false` for no such skill; a skill from the config's directories cannot be deleted here.
+	 */
+	async deleteSkill(name: string): Promise<boolean> {
+		const skill = this.skills.get(name);
+		if (skill === undefined) return false;
+		if (skill.source !== "agent" || this.options.ownSkills === undefined) {
+			throw new Error(`${name} is a skill from the config's directories; remove it there`);
+		}
+		await rm(join(this.options.ownSkills, `${name}.md`), { force: true });
+		this.skills.delete(name);
+		return true;
 	}
 
 	private requireHost(): AgentHost {

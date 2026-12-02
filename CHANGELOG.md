@@ -6,6 +6,14 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+- **Dashboard.** `gbot serve` serves a web dashboard at `/dashboard`: chat, approvals (approve or deny), routines
+  (add, delete), skills, memory (edit the profile, search) and spending, over the existing API and its WebSocket.
+  `gbot serve` prints its address.
+- **Skills the agent deletes.** A `skill_delete` tool removes a skill the agent wrote, with the owner's approval.
+  `GET /v1/memory/skills/:name` reads a skill, and `DELETE /v1/memory/skills/:name` deletes one the agent wrote.
+- **`agents/personal-agent`.** A ready-made personal agent: memory, routines it schedules itself, skills it writes,
+  improves and deletes (with a nightly `learn` routine), its own computer, Telegram and email, and the dashboard.
+
 ## 0.1.0 (2026-12-01)
 
 The first numbered version. It covers everything built so far:
