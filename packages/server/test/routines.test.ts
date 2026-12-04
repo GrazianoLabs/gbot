@@ -248,11 +248,45 @@ describe("routines", () => {
 		expect(runs[0]?.text).toContain("Check the logs.");
 	});
 
+	it("runs a turn routine after every so many answered owner messages, and counts across a restart", async () => {
+		const clock = fakeClock("2026-01-01T09:00:00Z");
+		const review: RoutineSpec = { name: "review", everyTurns: 2, prompt: "Review the last two turns." };
+		await start(clock, [morning, review]);
+		const turns = async () => (await gbot!.routines.list()).find((routine) => routine.name === "review");
+		expect(await turns()).toMatchObject({ source: "config", everyTurns: 2, turnsLeft: 2 });
+		expect((await turns())?.id).toBeUndefined();
+		const ask = async (text: string) => gbot!.router.wait(gbot!.router.accept({ channel: "http", text }));
+		await ask("one");
+		await until(turns, (routine) => routine?.turnsLeft === 1, "one turn counted");
+		await stop();
+		await start(clock, [morning, review]);
+		expect((await turns())?.turnsLeft).toBe(1);
+		await ask("two");
+		const [input] = await until(routineInputs, (items) => items.length === 1, "the turn routine's run");
+		expect(input!.text).toContain('Routine "review" (after 2 messages from the owner)');
+		expect(input!.text).toContain("Review the last two turns.");
+		await until(turns, (routine) => routine?.turnsLeft === 2, "the count started again");
+		// The routine's own run is not a turn of the owner's.
+		await until(
+			async () => transcript(gbot!.host),
+			(items) => items.filter((item) => item.role === "assistant").length === 3,
+			"the routine's answer",
+		);
+		expect((await turns())?.turnsLeft).toBe(2);
+		expect(await gbot!.routines.delete("review")).toBe(true);
+		expect(await turns()).toBeUndefined();
+	});
+
 	it("checks specs and picks catch-up runs", () => {
 		expect(() => routineInput({ name: "Bad Name", cron: "* * * * *", prompt: "x" }, "agent")).toThrow(/routine name/);
 		expect(() => routineInput({ name: "both", cron: "* * * * *", at: 1, prompt: "x" }, "agent")).toThrow(
-			/either cron/,
+			/one of cron/,
 		);
+		expect(() => routineInput({ name: "turns", everyTurns: 3, prompt: "x" }, "agent")).toThrow(
+			/come from the config/,
+		);
+		expect(() => routineInput({ name: "turns", everyTurns: 0, prompt: "x" }, "config")).toThrow(/whole number/);
+		expect(routineInput({ name: "turns", everyTurns: 3, prompt: "x" }, "config")).toMatchObject({ everyTurns: 3 });
 		expect(() =>
 			routineInput({ name: "tz", cron: "* * * * *", timezone: "Mars/Base", prompt: "x" }, "agent"),
 		).toThrow(/time zone/);

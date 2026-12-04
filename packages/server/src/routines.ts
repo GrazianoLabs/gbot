@@ -1,8 +1,11 @@
-// Routines: prompts the agent runs on a cron schedule, or once at a set time. Each routine is a durable pi-durable
-// task that sleeps until its next run, so it survives restarts and needs no process while it waits. See "Routines" in
+// Routines: prompts the agent runs on a cron schedule, once at a set time, or after every so many of the owner's
+// messages. A timed routine is a durable pi-durable task that sleeps until its next run, so it survives restarts and
+// needs no process while it waits; a turn routine counts answered messages in a stored document. See "Routines" in
 // docs/PROGRAMMERS_MANUAL.md.
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import {
+	type Conversation,
+	defineDoc,
 	defineExtension,
 	defineTask,
 	defineTool,
@@ -13,6 +16,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { Cron } from "croner";
 import { Type } from "typebox";
+import type { RouterEvent } from "./router.ts";
 import { overBudget, UsageDoc } from "./usage.ts";
 
 /** What to do with runs that were due while the server was down. */
@@ -28,6 +32,11 @@ export interface RoutineSpec {
 	readonly cron?: string;
 	/** One run at this time: an ISO 8601 string with an offset, or milliseconds since the epoch. Give this or `cron`. */
 	readonly at?: string | number;
+	/**
+	 * Run after every this many of the owner's messages the agent answered, instead of on a clock: a review every 10
+	 * turns, say. Config routines only. Messages that come in a batch count once; routine runs do not count.
+	 */
+	readonly everyTurns?: number;
 	/** IANA time zone the cron expression is read in, such as `Europe/Rome`. Default: the server's time zone. */
 	readonly timezone?: string;
 	/**
@@ -43,6 +52,7 @@ export interface RoutineInput {
 	readonly prompt: string;
 	readonly cron?: string;
 	readonly at?: number;
+	readonly everyTurns?: number;
 	readonly timezone: string;
 	readonly catchUp: CatchUp;
 	/** `config`: from the config file, which owns it. `agent`: made with the `schedule` tool. */
@@ -51,9 +61,12 @@ export interface RoutineInput {
 
 /** A live routine, as `list()` and `GET /v1/routines` show it. */
 export interface RoutineInfo extends RoutineInput {
-	readonly id: TaskId;
-	/** The next run, as an ISO string; absent while it is running. */
+	/** The routine's task; absent for a turn routine, which has none. */
+	readonly id?: TaskId;
+	/** The next run, as an ISO string; absent while it is running, and for a turn routine. */
 	readonly next?: string;
+	/** A turn routine: answered messages to go before its next run. */
+	readonly turnsLeft?: number;
 }
 
 type Checkpoint = { phase: "plan" } | { phase: "fire"; due: number };
@@ -110,6 +123,15 @@ export const RoutineTask = defineTask<RoutineInput, Checkpoint, null>({
 		runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
 });
 
+/** How many answered messages each turn routine has counted since its last run, and its runs so far. */
+const TurnsDoc = defineDoc<{ routines: { [name: string]: { count: number; runs: number } } }>({
+	kind: "gbot.routines.turns",
+	version: 1,
+	scope: "session",
+	initial: () => ({ routines: {} }),
+	checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 50,
+});
+
 function finish(
 	runtime: {
 		commit: (
@@ -131,8 +153,16 @@ export function routineInput(spec: RoutineSpec, source: RoutineInput["source"]):
 	}
 	if (typeof spec.prompt !== "string" || spec.prompt.trim() === "")
 		throw new Error(`routine ${spec.name}: give a prompt`);
-	if ((spec.cron === undefined) === (spec.at === undefined)) {
-		throw new Error(`routine ${spec.name}: give either cron (repeating) or at (once), not both or neither`);
+	if ([spec.cron, spec.at, spec.everyTurns].filter((value) => value !== undefined).length !== 1) {
+		throw new Error(
+			`routine ${spec.name}: give one of cron (repeating), at (once) or everyTurns (after messages), not several or none`,
+		);
+	}
+	if (spec.everyTurns !== undefined) {
+		if (!Number.isInteger(spec.everyTurns) || spec.everyTurns < 1 || spec.everyTurns > 10_000) {
+			throw new Error(`routine ${spec.name}: everyTurns is a whole number from 1 to 10000`);
+		}
+		if (source !== "config") throw new Error(`routine ${spec.name}: everyTurns routines come from the config file`);
 	}
 	// A one-time `at` carries its own offset, so its zone only words the time: UTC unless one is given. A cron needs the
 	// zone it means, the server's by default.
@@ -160,11 +190,13 @@ export function routineInput(spec: RoutineSpec, source: RoutineInput["source"]):
 		}
 	}
 	const input: RoutineInput = { name: spec.name, prompt: spec.prompt, timezone, catchUp, source };
+	if (spec.everyTurns !== undefined) return { ...input, everyTurns: spec.everyTurns };
 	return spec.cron !== undefined ? { ...input, cron: spec.cron } : { ...input, at };
 }
 
 /** The first run strictly after `after`, or `undefined` when there is none. */
 export function nextRun(input: RoutineInput, after: number): number | undefined {
+	if (input.everyTurns !== undefined) return undefined;
 	if (input.at !== undefined) return input.at > after ? input.at : undefined;
 	const next = new Cron(input.cron ?? "", { timezone: input.timezone, paused: true }).nextRun(new Date(after));
 	return next === null ? undefined : next.getTime();
@@ -214,8 +246,8 @@ function formatTime(at: number, timezone: string): string {
 }
 
 /** The live routines, from inside a commit. */
-export async function liveRoutines(tx: Tx): Promise<RoutineInfo[]> {
-	const routines: RoutineInfo[] = [];
+export async function liveRoutines(tx: Tx): Promise<TimedRoutine[]> {
+	const routines: TimedRoutine[] = [];
 	let cursor: Parameters<Tx["scanTasks"]>[2];
 	do {
 		const page = await tx.scanTasks({ kind: RoutineTask.definition.name }, 100, cursor);
@@ -230,7 +262,10 @@ export async function liveRoutines(tx: Tx): Promise<RoutineInfo[]> {
 
 type ScannedTask = Awaited<ReturnType<Tx["scanTasks"]>>["items"][number];
 
-function routineInfo(record: ScannedTask): RoutineInfo | undefined {
+/** A routine that runs on a clock, with the task behind it. */
+type TimedRoutine = RoutineInfo & { readonly id: TaskId };
+
+function routineInfo(record: ScannedTask): TimedRoutine | undefined {
 	const state = record.state;
 	if (state.status === "terminal" || state.status === "completing" || record.abortRequested) return undefined;
 	const input = record.input as unknown as RoutineInput;
@@ -248,6 +283,10 @@ export class Routines {
 	private harness?: Harness;
 	private conversation?: { commit: Harness["commit"] };
 	private readonly now: () => number;
+	/** The config's turn routines, by name. They are not tasks: `countTurn()` runs them. */
+	private turns = new Map<string, RoutineInput>();
+	/** Counting is one commit after another, in the order the answers came. */
+	private counting: Promise<void> = Promise.resolve();
 
 	/** `now` is the harness's clock, such as an eval world's, for the next run that `create()` reports. */
 	constructor(options: { readonly now?: (() => number) | undefined } = {}) {
@@ -343,7 +382,14 @@ export class Routines {
 
 	/** The live routines. */
 	async list(context: Context = BACKGROUND_CONTEXT): Promise<RoutineInfo[]> {
-		return this.root().commit((tx) => liveRoutines(tx), context);
+		const timed = await this.root().commit((tx) => liveRoutines(tx), context);
+		if (this.turns.size === 0) return timed;
+		const counts = (await this.attached().snapshot(TurnsDoc, context))?.routines ?? {};
+		const turns = [...this.turns.values()].map((input) => ({
+			...input,
+			turnsLeft: (input.everyTurns ?? 1) - (counts[input.name]?.count ?? 0),
+		}));
+		return [...timed, ...turns];
 	}
 
 	/** Create a routine. Throws if one of that name exists. */
@@ -365,7 +411,11 @@ export class Routines {
 
 	/** Delete a routine by name. Returns false when there is none. */
 	async delete(name: string, context: Context = BACKGROUND_CONTEXT): Promise<boolean> {
-		const routine = (await this.list(context)).find((candidate) => candidate.name === name);
+		// A turn routine comes from the config: deleting it stops it until the server starts again.
+		if (this.turns.delete(name)) return true;
+		const routine = (await this.root().commit((tx) => liveRoutines(tx), context)).find(
+			(candidate) => candidate.name === name,
+		);
 		if (routine === undefined) return false;
 		await this.attached().abortTask(routine.id, context);
 		return true;
@@ -376,15 +426,77 @@ export class Routines {
 	 * the ones the config no longer has. The agent's own routines are left alone, unless a config routine takes a name.
 	 */
 	async sync(specs: readonly RoutineSpec[], context: Context = BACKGROUND_CONTEXT): Promise<void> {
-		const wanted = new Map(specs.map((spec) => [spec.name, routineInput(spec, "config")]));
-		if (wanted.size !== specs.length) throw new Error("two routines in the config have the same name");
-		for (const routine of await this.list(context)) {
+		const all = new Map(specs.map((spec) => [spec.name, routineInput(spec, "config")]));
+		if (all.size !== specs.length) throw new Error("two routines in the config have the same name");
+		this.turns = new Map([...all].filter(([, input]) => input.everyTurns !== undefined));
+		const wanted = new Map([...all].filter(([, input]) => input.everyTurns === undefined));
+		for (const routine of await this.root().commit((tx) => liveRoutines(tx), context)) {
 			const want = wanted.get(routine.name);
 			if (want !== undefined && sameRoutine(routine, want)) wanted.delete(routine.name);
-			else if (want !== undefined || routine.source === "config")
+			else if (want !== undefined || routine.source === "config" || this.turns.has(routine.name))
 				await this.attached().abortTask(routine.id, context);
 		}
 		for (const input of wanted.values()) await this.create(input, "config", context);
+	}
+
+	/**
+	 * Run the turn routines from the router's answers: each answer to the owner's messages (`isOwner` says which, by
+	 * the event's `user`) counts one turn. Returns the function that stops watching.
+	 */
+	watch(
+		router: { subscribe(listener: (event: RouterEvent) => void): () => void },
+		root: Pick<Conversation, "submit">,
+		isOwner: (user: string | undefined) => boolean = (user) => user === undefined,
+		onLog?: (line: string) => void,
+	): () => void {
+		return router.subscribe((event) => {
+			if (event.type !== "answer" || event.status !== "done" || !isOwner(event.user) || this.turns.size === 0)
+				return;
+			this.counting = this.counting
+				.then(() => this.countTurn(root))
+				.catch((error: unknown) => onLog?.(`turn routines: ${(error as Error).message}`));
+		});
+	}
+
+	/** Count one answered turn; a turn routine whose count is reached runs now, as a background input. */
+	async countTurn(root: Pick<Conversation, "submit">, context: Context = BACKGROUND_CONTEXT): Promise<void> {
+		if (this.turns.size === 0) return;
+		const harness = this.attached();
+		const counts = (await harness.snapshot(TurnsDoc, context))?.routines ?? {};
+		const due = [...this.turns.values()].filter(
+			(input) => (counts[input.name]?.count ?? 0) + 1 >= (input.everyTurns ?? 1),
+		);
+		// Over the agent's daily budget a due run is skipped, and the count starts again.
+		const over = overBudget(await harness.snapshot(UsageDoc, context), this.now());
+		// Submit before the count is stored: the run's request ID repeats after a crash, so it is submitted once.
+		for (const input of over ? [] : due) {
+			const run = (counts[input.name]?.runs ?? 0) + 1;
+			await root.submit(
+				{
+					type: "input",
+					content:
+						`Routine "${input.name}" (after ${input.everyTurns} ${input.everyTurns === 1 ? "message" : "messages"} ` +
+						"from the owner). Nobody is waiting for your answer: if the user should hear about this, use " +
+						`send_to_user.\n\n${input.prompt}`,
+					requestId: `routine-turns:${input.name}:${run}`,
+					whenBusy: "followUp",
+					entry: { kind: "gbot.routine", data: { name: input.name, run } },
+				},
+				context,
+			);
+		}
+		await this.root().commit(async (tx) => {
+			const doc = await tx.doc(TurnsDoc);
+			for (const input of this.turns.values()) {
+				doc.routines[input.name] ??= { count: 0, runs: 0 };
+				// Read it back: the document hands out its own copy of what was assigned.
+				const entry = doc.routines[input.name] as { count: number; runs: number };
+				if (due.includes(input)) {
+					entry.count = 0;
+					if (!over) entry.runs++;
+				} else entry.count++;
+			}
+		}, context);
 	}
 
 	private attached(): Harness {
@@ -404,6 +516,7 @@ function sameRoutine(a: RoutineInput, b: RoutineInput): boolean {
 		a.prompt === b.prompt &&
 		a.cron === b.cron &&
 		a.at === b.at &&
+		a.everyTurns === b.everyTurns &&
 		a.timezone === b.timezone &&
 		a.catchUp === b.catchUp
 	);
@@ -427,7 +540,12 @@ function localZone(): string {
 }
 
 function describe(routine: RoutineInfo): string {
-	const when = routine.cron !== undefined ? `cron "${routine.cron}" (${routine.timezone})` : "once";
+	const when =
+		routine.everyTurns !== undefined
+			? `every ${routine.everyTurns} messages (${routine.turnsLeft} to go)`
+			: routine.cron !== undefined
+				? `cron "${routine.cron}" (${routine.timezone})`
+				: "once";
 	const next = routine.next === undefined ? "" : `, next ${formatTime(Date.parse(routine.next), routine.timezone)}`;
 	return `- ${routine.name}: ${when}${next}, catch-up ${routine.catchUp}, from ${routine.source}: ${routine.prompt}`;
 }

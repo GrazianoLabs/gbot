@@ -89,7 +89,7 @@ and desktop-agent).
 
 `test/examples.test.ts` runs every example in CI (cli-chat and `gbot serve` with `--faux`) and checks its output, so
 an example that stops working fails the build. The same file runs the ready-made agents under [agents/](../agents), such as
-[personal-agent](../agents/personal-agent/README.md), a personal agent with routines it schedules itself, skills it
-writes and the dashboard (`pnpm --filter @gbot/personal-agent start`). The Firecracker paths (`GBOT_FC=1`) need a host prepared as in
+[ergo](../agents/ergo/README.md), a personal agent with routines it schedules itself, skills it
+writes and the dashboard (`pnpm --filter @gbot/ergo start`). The Firecracker paths (`GBOT_FC=1`) need a host prepared as in
 [Setting up the Firecracker host](../docs/PROGRAMMERS_MANUAL.md#setting-up-the-firecracker-host). When you add an example, add a row here, a case there, and a section in the
 [Programmer's Manual](../docs/PROGRAMMERS_MANUAL.md).

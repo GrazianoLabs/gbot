@@ -4,15 +4,25 @@ gbot has one version, shared by `@gbot/sdk`, `@gbot/server` and `@gbot/computer`
 repository. `gbot --version` prints it and `GET /v1/health` returns it. Before 1.0, a breaking change bumps the minor
 version. Merging a version bump to main tags it and publishes the release (`.github/workflows/release.yml`).
 
-## Unreleased
+## 0.2.0 (2026-12-04)
 
 - **Dashboard.** `gbot serve` serves a web dashboard at `/dashboard`: chat, approvals (approve or deny), routines
   (add, delete), skills, memory (edit the profile, search) and spending, over the existing API and its WebSocket.
   `gbot serve` prints its address.
 - **Skills the agent deletes.** A `skill_delete` tool removes a skill the agent wrote, with the owner's approval.
   `GET /v1/memory/skills/:name` reads a skill, and `DELETE /v1/memory/skills/:name` deletes one the agent wrote.
-- **`agents/personal-agent`.** A ready-made personal agent: memory, routines it schedules itself, skills it writes,
-  improves and deletes (with a nightly `learn` routine), its own computer, Telegram and email, and the dashboard.
+- **Turn routines.** A config routine with `everyTurns: N` runs after every N of the owner's answered messages
+  instead of on a clock; the count is stored, so it carries across restarts. `GET /v1/routines` shows `turnsLeft`.
+- **Skill edits and history.** A `skill_edit` tool changes part of a skill the agent wrote in place
+  (`old_text` to `new_text`), with the owner's approval. Every version a save, edit, restore or delete replaces is
+  kept (the newest 20): `GET /v1/memory/skills/:name/history`, `POST /v1/memory/skills/:name/restore`, and
+  `deletedSkills` in `GET /v1/memory`. The dashboard shows a skill's versions and restores one, or a deleted skill.
+- **Skill use, pins and archiving.** gbot records when each skill was last loaded or written and how many times it
+  was loaded (`skillUse` in `GET /v1/memory`). `PUT /v1/memory/skills/:name/pin` pins one: the agent cannot delete it
+  and it is never archived. `memory.archiveSkillsAfterDays` archives the agent's unpinned skills left unused that long
+  (deleted with their history kept, restorable, noted in the day's log). The dashboard shows use and pins.
+- **Ergo (`agents/ergo`).** A ready-made personal agent: memory, routines it schedules itself, skills it writes,
+  edits and deletes (a `review` after every 10 messages and a nightly `learn` routine), its own computer, Telegram and email, and the dashboard.
 
 ## 0.1.0 (2026-12-01)
 

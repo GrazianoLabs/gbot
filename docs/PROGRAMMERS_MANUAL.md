@@ -114,11 +114,11 @@ with its own `gbot.config.ts` and README, and an offline run that `test/examples
 
 | Agent | What it is |
 | --- | --- |
-| [personal-agent](../agents/personal-agent/README.md) | A personal agent that runs in the background and gets better at its owner's work: memory, routines it schedules itself, skills it writes, improves and deletes with the owner's approval (a nightly `learn` routine reviews the day), work on a computer of its own, Telegram and email, and the [dashboard](#the-dashboard) |
+| [ergo](../agents/ergo/README.md) | Ergo, a personal agent that runs in the background and gets better at its owner's work: memory, routines it schedules itself, skills it writes, edits in place and deletes with the owner's approval (a `review` after every 10 messages and a nightly `learn` routine), every version kept, work on a computer of its own, Telegram and email, and the [dashboard](#the-dashboard) |
 
 ```bash
-pnpm --filter @gbot/personal-agent start                           # one day, offline, on a scripted model
-cd agents/personal-agent && ANTHROPIC_API_KEY=sk-... pnpm serve    # for real; open http://127.0.0.1:8080/dashboard
+pnpm --filter @gbot/ergo start                           # one day, offline, on a scripted model
+cd agents/ergo && ANTHROPIC_API_KEY=sk-... pnpm serve    # for real; open http://127.0.0.1:8080/dashboard
 ```
 
 ### Building agents with Claude Code
@@ -330,7 +330,7 @@ pnpm gbot chat examples/cli-chat/src/agent.ts --faux     # offline echo model
 pnpm gbot chat path/to/agent.ts --data /var/lib/gbot     # storage directory (default .data)
 pnpm gbot chat --config examples/http-api/gbot.config.ts --faux   # no module: the config's agent, model and computer
 pnpm gbot --help                                         # usage
-pnpm gbot --version                                      # gbot 0.1.0
+pnpm gbot --version                                      # gbot 0.2.0
 ```
 
 The module exports an agent made with `defineAgent()`, as its default export or as `agent`:
@@ -405,7 +405,7 @@ export default defineConfig({
 | `approvals.approvers` | none | With `users`: users besides the owners who may decide a tool's requests, `{ <tool>: [names] }` |
 | `roles` | none | `{ owner?, member?, guest? }`, each `{ tools: { allow?, deny? } }`: changes to what a role may use; needs `users` |
 | `approvals.tools` | none | Tools that need the owner's approval besides those marked with `requireApproval()`, by name, such as `["bash"]`; see [Approvals](#approvals) |
-| `memory` | on | `{ skills?, logDays?, scratchpadDays?, timezone? }`, or `false` for none; see [Memory](#memory) |
+| `memory` | on | `{ skills?, logDays?, scratchpadDays?, timezone?, archiveSkillsAfterDays? }`, or `false` for none; see [Memory](#memory) |
 | `mcp` | none | MCP servers by name: `{ url, headers? }` or `{ command, args?, env?, cwd? }`, plus `tools?`, `approval?`, `timeoutMs?`; see [MCP servers](#mcp-servers) |
 | `compaction` | on | `{ at?, keepTurns?, model?, keepRecentTokens?, reserveTokens?, offloadBytes? }`, or `false` to turn off automatic compaction and offloading; see [Context and compaction](#context-and-compaction) |
 | `review` | on | `{ tools?, model?, timeoutMs?, allow?, deny? }`, or `false` to turn auto-review off; see [Auto-review](#auto-review) |
@@ -869,8 +869,8 @@ data of its own: it asks for a token and reads and changes everything through th
 | --- | --- | --- |
 | Chat | The transcript, then answers and `send_to_user` messages as they come (the `/v1/events` WebSocket) | Send messages; one sent while the agent works joins the running turn |
 | Approvals | Requests waiting, with their arguments and the agent's reason, then the last decided ones; a badge counts the waiting ones | Approve or deny |
-| Routines | Each routine's schedule, next run, prompt, and whether the config or the agent made it | Add a routine (cron or one time), delete one the agent or the dashboard made |
-| Skills | The agent's skills, from the config's directories or written by the agent; a skill's instructions | Delete a skill the agent wrote |
+| Routines | Each routine's schedule (or for a turn routine, the messages to go), next run, prompt, and whether the config or the agent made it | Add a routine (cron or one time), delete one the agent or the dashboard made |
+| Skills | The agent's skills, from the config's directories or written by the agent, with how often and when each was last loaded; a skill's instructions and its earlier versions; skills the agent deleted or that were archived | Pin or unpin a skill the agent wrote, delete one, restore an earlier version or a deleted or archived skill |
 | Memory | The core profile, the scratchpad, the last week's logs, the notes; full-text search over notes and logs | Edit the profile, read a note |
 | Usage | Spending per day for two weeks, requests, tokens, models and the daily budget | |
 
@@ -888,7 +888,7 @@ The page and its script are served without a token, with a strict content securi
 connections only to this server). Reach it from other machines as you reach the API, behind a tunnel or on a trusted
 network: see [Reaching the server from the internet](#reaching-the-server-from-the-internet-cloudflare-tunnel).
 
-Example: [personal-agent](../agents/personal-agent/README.md) approves the skill its agent writes through the API,
+Example: [ergo](../agents/ergo/README.md), the personal agent, approves the skill it writes through the API,
 as the dashboard's Approve button does.
 
 ### The router
@@ -1193,12 +1193,15 @@ WebSocket at `/v1/agents/researcher/events`.
 | `GET /v1/audit/verify` | `{ ok, events, head, brokenAt?, problem? }`: the trail read back and its chain recomputed |
 | `GET /v1/transcript` | `{ items: [{ entryId, role, text }] }`: the active transcript's inputs (`user`), answers (`assistant`) and `send_to_user` messages. `?user=<name>` reads that user's, with the server's token or an owner's |
 | `GET /v1/sent` | `{ sent: [{ to, cc, subject, text, at, approval }] }`: emails the agent sent with `send_email`, newest first, when `email.send` is set |
-| `GET /v1/memory` | `{ profile, logs, scratchpad, notes: [{ id, title, updatedAt }], skills: [{ name, description, source, files }] }` (`files`: what a skill folder holds beside its `SKILL.md`); see [Memory](#memory) |
+| `GET /v1/memory` | `{ profile, logs, scratchpad, notes: [{ id, title, updatedAt }], skills: [{ name, description, source, files }], deletedSkills: [names], skillUse: { <name>: { lastUsed, uses, pinned?, archivedAt? } } }` (`files`: what a skill folder holds beside its `SKILL.md`); see [Memory](#memory) |
 | `PUT /v1/memory/profile` | Body `{ text }`: replace the agent's core profile |
 | `GET /v1/memory/search?q=` | `{ hits: [{ kind, id, title, snippet }] }`: full-text search over notes and logs |
 | `GET /v1/memory/notes/:id` | One note `{ id, title, text, createdAt, updatedAt }`, or `404` |
 | `GET /v1/memory/skills/:name` | One skill `{ name, description, source, body, files }`, or `404` |
-| `DELETE /v1/memory/skills/:name` | Delete a skill the agent wrote. `200 { deleted }`, `404` for an unknown skill, `409` for a skill from the config's directories |
+| `GET /v1/memory/skills/:name/history` | `{ name, versions: [{ id, at, description, body }] }`: the earlier versions of a skill the agent wrote, newest first (`at`: when it was replaced); also for a deleted skill |
+| `POST /v1/memory/skills/:name/restore` | Body `{ version }`: make that version current. `200 { restored, version }`, `404` for an unknown version, `409` for a skill from the config's directories |
+| `PUT /v1/memory/skills/:name/pin` | Body `{ pinned }` (`true` or `false`): a pinned skill is never archived and the agent cannot delete it. `200 { name, pinned }`, `404` for no such skill |
+| `DELETE /v1/memory/skills/:name` | Delete a skill the agent wrote; its versions are kept. `200 { deleted }`, `404` for an unknown skill, `409` for a skill from the config's directories |
 | `POST /v1/compact` | Body `{ instructions? }` (optional). `202 { taskId }`: summarize the older context now; see [Context and compaction](#context-and-compaction) |
 | `GET /v1/rollouts` | NeMo Gym rollout JSONL (`application/x-ndjson`), one line per turn; `?since=`, `?until=` (dates or ISO times), `?email_bodies=drop`, `?user=<name>`, `?exclude_user=<names>`. The header `x-gbot-skipped` counts turns without a model request; see [Exporting rollouts](#exporting-rollouts) |
 | `GET /v1/approvals` | `{ approvals: [request] }`: pending requests, oldest first, then the last 200 decided ones; see [Approvals](#approvals) |
@@ -1238,9 +1241,9 @@ message it answers later, and three quick messages that come back as one answer.
 
 ### Routines
 
-A routine is a prompt the agent is given on a schedule: a cron expression, or once at a set time. Each routine is a
-durable task (`gbot.routine`) that sleeps until its next run, so it needs no process while it waits and survives
-restarts. A run reaches the agent as a background input (see [The router](#the-router)): it queues behind running
+A routine is a prompt the agent is given on a schedule: a cron expression, once at a set time, or after every so many
+of the owner's messages (a turn routine, below). Each timed routine is a durable task (`gbot.routine`) that sleeps until
+its next run, so it needs no process while it waits and survives restarts. A run reaches the agent as a background input (see [The router](#the-router)): it queues behind running
 work, nobody waits for its answer, and the agent tells the user what matters with `send_to_user`.
 
 Routines come from two places:
@@ -1279,11 +1282,24 @@ export default defineConfig({
 Each run is submitted with the request ID `routine:<task>:<time>`, so a crash between submitting and sleeping never
 runs it twice. A one-time routine ends after its run.
 
+**Turn routines.** `everyTurns: N` in place of `cron` or `at` runs the routine after every N of the owner's messages
+that the agent answered, whatever the time: a review of the work while it is fresh, for example. Messages answered
+together in one batch count once, a routine's own runs do not count, and with `users` only the first owner's messages
+count (routines run in that conversation). The count is stored in the agent's storage, so it carries across restarts;
+each run's request ID is `routine-turns:<name>:<run>`, so a crash between submitting the run and storing the count
+never runs it twice. Over the [daily budget](#telemetry-cost-and-budgets) a due run is skipped and the count starts
+again. Turn routines come from the config only (`schedule` and `POST /v1/routines` refuse `everyTurns`); `DELETE`
+stops one until the server starts again.
+
+```typescript
+routines: [{ name: "review", everyTurns: 10, prompt: "Review your last turns; fix a skill if one let you down." }]
+```
+
 From a program, `gbot.routines` has `list()`, `create(spec)` and `delete(name)`. Over HTTP:
 
 | Route | Does |
 | --- | --- |
-| `GET /v1/routines` | `{ routines: [{ id, name, source, prompt, cron?, at?, timezone, catchUp, next? }] }` |
+| `GET /v1/routines` | `{ routines: [{ id?, name, source, prompt, cron?, at?, everyTurns?, timezone, catchUp, next?, turnsLeft? }] }`; a turn routine has `everyTurns` and `turnsLeft` (messages to go) and no `id` or `next` |
 | `POST /v1/routines` | Body: a routine as in the config. Creates it as the agent's own; `400` with the reason if it is invalid or the name is taken |
 | `DELETE /v1/routines/:name` | Deletes it; `404` if there is none |
 
@@ -1292,6 +1308,7 @@ does.
 
 Example: [routines](../examples/routines/src/main.ts) runs a weekday briefing and an agent-scheduled reminder on a
 clock it moves by hand, stops the server for two days, and shows that only the latest missed briefing runs.
+[ergo](../agents/ergo/src/main.ts) runs a turn routine after two messages that saves a skill.
 
 ### Reaching the server from the internet: Cloudflare Tunnel
 
@@ -1822,7 +1839,7 @@ cd ~/gbot
 check each link of the chain:
 
 ```bash
-curl -s localhost:8080/v1/health                         # gbot: {"ok":true,"version":"0.1.0","agent":"..."}
+curl -s localhost:8080/v1/health                         # gbot: {"ok":true,"version":"0.2.0","agent":"..."}
 curl -s https://gbot.<your domain>/v1/health             # the tunnel, from any network
 (set -a; . ~/.config/gbot/gbot.env; curl -s https://gbot.<your domain>/v1/messages \
   -H "Authorization: Bearer $GBOT_TOKEN" -H 'content-type: application/json' \
@@ -2154,7 +2171,7 @@ A gbot server gives every agent a memory in its own storage, in layers, unless t
 | Dated logs: a line per thing done or learned, filed under the local date | The last `logDays` days (default 3) | `memory_log` |
 | Scratchpad: short working notes under a key, each expiring (default after 7 days) | Until they expire | `scratchpad_set` (empty text removes) |
 | Notes: long-term facts and documents, any number | No: found with `memory_search` | `note_save`, `note_delete`; `note_read` reads one, or a day's log |
-| Skills: Markdown instructions for a kind of task, with the files they need | Their names and descriptions | `skill_load` reads one, or one of its files; `skill_copy` puts its folder on the agent's computer; `skill_save` writes one and `skill_delete` deletes one the agent wrote, each with the owner's approval |
+| Skills: Markdown instructions for a kind of task, with the files they need | Their names and descriptions | `skill_load` reads one, or one of its files; `skill_copy` puts its folder on the agent's computer; `skill_save` writes one, `skill_edit` changes part of one in place and `skill_delete` deletes one the agent wrote, each with the owner's approval; earlier versions are kept |
 
 ```typescript
 export default defineConfig({
@@ -2243,14 +2260,37 @@ description: Check a supplier invoice before it is paid. Use it whenever the own
 
 Skills the agent writes with `skill_save` are single files. They go to `<storage>/skills/<agent name>/` once the owner
 approves the request (see [Approvals](#approvals)); they cannot replace a skill from the config's directories. The
-agent improves a skill of its own by saving it again under its name, and removes one with `skill_delete`, which the
-owner approves too; it cannot delete a skill from the config's directories. The owner deletes the agent's skills with
-`DELETE /v1/memory/skills/:name` or on the [dashboard](#the-dashboard). To have the agent learn on its own, give it a
-routine that reviews the day and saves skills, as [personal-agent](../agents/personal-agent/gbot.config.ts)'s nightly
-`learn` routine does.
+agent changes a skill of its own in three ways, each with the owner's approval, and none can touch a skill from the
+config's directories:
+
+| Tool | Does |
+| --- | --- |
+| `skill_edit` | `{ name, old_text, new_text, description? }`: replaces `old_text`, which must appear in the skill exactly once, with `new_text`. For a step that was wrong or missing; the approval request shows both texts |
+| `skill_save` | Writes the whole skill again under its name |
+| `skill_delete` | Deletes it |
+
+**History.** Before a skill the agent wrote is replaced, edited, restored over or deleted, its file is copied to
+`<storage>/skills/<agent name>/.history/<name>/`; the newest 20 versions are kept. The owner reads them with
+`GET /v1/memory/skills/:name/history` and makes one current again with `POST /v1/memory/skills/:name/restore`
+(the version it replaces is kept in turn), on the [dashboard](#the-dashboard) or over HTTP; a deleted skill comes back
+the same way. `GET /v1/memory` lists those under `deletedSkills`.
+
+**Use, pins and archiving.** gbot counts how the agent uses each skill, in the agent's own storage beside the rest of
+its memory: when a skill was last loaded with `skill_load` (or written), and how many times it was loaded.
+`GET /v1/memory` returns this as `skillUse`, by name: `{ lastUsed, uses, pinned?, archivedAt? }`. The owner pins a
+skill with `PUT /v1/memory/skills/:name/pin` (`{ "pinned": true }`, or `false` to unpin) or on the dashboard: the
+agent cannot delete a pinned skill. With `memory.archiveSkillsAfterDays: N`, a skill the agent wrote that is not
+pinned and has gone N days without being loaded or written is archived, at start and then hourly: it is deleted with
+its history kept, the day's log says so, and the owner restores it like any deleted skill (which starts its count
+again). Skills from the config's directories are never archived. Off unless set.
+
+To have the agent learn on its own, give it routines that review its work and change its skills:
+[ergo](../agents/ergo/gbot.config.ts) has a `review` [turn routine](#routines) after every 10 of the owner's
+messages and a nightly `learn` routine.
 
 The owner reads and edits memory through the API (`GET /v1/memory`, `PUT /v1/memory/profile`,
-`GET /v1/memory/search?q=`, `GET /v1/memory/notes/:id`, `GET` and `DELETE /v1/memory/skills/:name`) or on the
+`GET /v1/memory/search?q=`, `GET /v1/memory/notes/:id`, `GET` and `DELETE /v1/memory/skills/:name`, a skill's
+`history`, `restore` and `pin`) or on the
 [dashboard](#the-dashboard).
 
 Examples: [memory-agent](../examples/memory-agent/src/main.ts) saves a profile, a log line and a note, restarts, and
@@ -4045,7 +4085,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `Delivery` | `new Delivery({ retryDelaysMs?, onLog? })` | Durable sends for an agent's channels: `extension`, `attach(host)`, `register(channel, send)`, `deliver({ channel, target, key?, submissionId? \| text })`, `wait(id)`. See [Delivery](#delivery) |
 | `RETRY_DELAYS_MS` | | The default waits between attempts |
 | `Approvals` | `new Approvals({ agent, tools?, timeoutMs?, delivery?, onLog?, now?, setTimer?, approvers?, userOf? })` | An agent's approval gates (on the Harness clock when `now` and `setTimer` are given): `extension`, `attach(host)`, `notifyOn(channel, target)`, `notifyUserOn(user, channel, target)`, `mayDecide(request, user)`, `subscribe(listener)`, `list()`, `get(code)`, `decide(code, "approve" \| "deny", by)`, `tools`; `gbot.approvals` is the server's. See [Approvals](#approvals) |
-| `Memory` | `new Memory({ skills?, logDays?, scratchpadDays?, timezone?, ownSkills?, approvals?, now? })` | An agent's memory: `extension`, `attach(host)`, `core()`, `setProfile(text)`, `notes()`, `search(query, limit?)`, `listSkills()` (each `Skill` has `name`, `description`, `body`, `source`, `files` and, for a folder, `dir`); `skills` is a directory or a list of them; `now` is the clock that dates the prompt (an eval world passes its own); `gbot.memory` is the server's. See [Memory](#memory) |
+| `Memory` | `new Memory({ skills?, logDays?, scratchpadDays?, timezone?, archiveSkillsAfterDays?, ownSkills?, approvals?, now? })` | An agent's memory: `extension`, `attach(host)`, `close()`, `core()`, `setProfile(text)`, `notes()`, `search(query, limit?)`, `listSkills()`, `skillUse()`, `pinSkill(name, pinned)`, `archiveUnused()` (each `Skill` has `name`, `description`, `body`, `source`, `files` and, for a folder, `dir`); `skills` is a directory or a list of them; `now` is the clock that dates the prompt (an eval world passes its own); `gbot.memory` is the server's. See [Memory](#memory) |
 | `configuredMemory` | `(config, agentConfig, approvals?) => Memory \| undefined` | The memory a config gives an agent |
 | `Compaction` | `new Compaction({ outputs, at?, keepTurns?, model?, keepRecentTokens?, reserveTokens?, offloadBytes?, onLog? })` | An agent's context management: `extension` (the hooks and `output_read`), `settings(model, models)` (pi-durable's `compaction` settings), `attach(host)`, `compact(instructions?)`; `gbot.compaction` is the server's. See [Context and compaction](#context-and-compaction) |
 | `Mcp` | `await Mcp.open({ servers, cache, connectTimeoutMs?, onLog?, computer?, secret?, oauth?, userOf?, owner? })` | An agent's MCP servers: `extension` (their tools and the `mcp` section), `gated` (tools that need approval), `tools` (names by server), `oauthServers`, `signInLink(server, user)`, `signedIn()`, `oauthCallback(agent)`, `close()`; `gbot.mcp` is the server's. See [MCP servers](#mcp-servers) |
