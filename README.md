@@ -40,7 +40,7 @@ The system has three parts:
 > supervised and GRPO fine-tuning rounds with `training/round.sh`, and model sweeps gated on the base model). The API
 > can still change.
 >
-> **Version 0.1.0.** `@gbot/sdk`, `@gbot/server` and `@gbot/computer` share one version, tagged `v<version>` in this
+> **Version 0.2.0.** `@gbot/sdk`, `@gbot/server` and `@gbot/computer` share one version, tagged `v<version>` in this
 > repository; `gbot --version` prints it and `GET /v1/health` returns it. Changes are listed in
 > [CHANGELOG.md](CHANGELOG.md).
 

@@ -330,7 +330,7 @@ pnpm gbot chat examples/cli-chat/src/agent.ts --faux     # offline echo model
 pnpm gbot chat path/to/agent.ts --data /var/lib/gbot     # storage directory (default .data)
 pnpm gbot chat --config examples/http-api/gbot.config.ts --faux   # no module: the config's agent, model and computer
 pnpm gbot --help                                         # usage
-pnpm gbot --version                                      # gbot 0.1.0
+pnpm gbot --version                                      # gbot 0.2.0
 ```
 
 The module exports an agent made with `defineAgent()`, as its default export or as `agent`:
@@ -1839,7 +1839,7 @@ cd ~/gbot
 check each link of the chain:
 
 ```bash
-curl -s localhost:8080/v1/health                         # gbot: {"ok":true,"version":"0.1.0","agent":"..."}
+curl -s localhost:8080/v1/health                         # gbot: {"ok":true,"version":"0.2.0","agent":"..."}
 curl -s https://gbot.<your domain>/v1/health             # the tunnel, from any network
 (set -a; . ~/.config/gbot/gbot.env; curl -s https://gbot.<your domain>/v1/messages \
   -H "Authorization: Bearer $GBOT_TOKEN" -H 'content-type: application/json' \
