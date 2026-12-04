@@ -21,7 +21,7 @@ importers:
         specifier: 4.1.12
         version: 4.1.12(@types/node@22.19.19)(vite@8.3.5(@types/node@22.19.19))
 
-  agents/personal-agent:
+  agents/ergo:
     dependencies:
       '@earendil-works/pi-ai':
         specifier: 1.7.0

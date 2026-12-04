@@ -114,11 +114,11 @@ with its own `gbot.config.ts` and README, and an offline run that `test/examples
 
 | Agent | What it is |
 | --- | --- |
-| [personal-agent](../agents/personal-agent/README.md) | A personal agent that runs in the background and gets better at its owner's work: memory, routines it schedules itself, skills it writes, improves and deletes with the owner's approval (a nightly `learn` routine reviews the day), work on a computer of its own, Telegram and email, and the [dashboard](#the-dashboard) |
+| [ergo](../agents/ergo/README.md) | Ergo, a personal agent that runs in the background and gets better at its owner's work: memory, routines it schedules itself, skills it writes, improves and deletes with the owner's approval (a nightly `learn` routine reviews the day), work on a computer of its own, Telegram and email, and the [dashboard](#the-dashboard) |
 
 ```bash
-pnpm --filter @gbot/personal-agent start                           # one day, offline, on a scripted model
-cd agents/personal-agent && ANTHROPIC_API_KEY=sk-... pnpm serve    # for real; open http://127.0.0.1:8080/dashboard
+pnpm --filter @gbot/ergo start                           # one day, offline, on a scripted model
+cd agents/ergo && ANTHROPIC_API_KEY=sk-... pnpm serve    # for real; open http://127.0.0.1:8080/dashboard
 ```
 
 ### Building agents with Claude Code
@@ -888,7 +888,7 @@ The page and its script are served without a token, with a strict content securi
 connections only to this server). Reach it from other machines as you reach the API, behind a tunnel or on a trusted
 network: see [Reaching the server from the internet](#reaching-the-server-from-the-internet-cloudflare-tunnel).
 
-Example: [personal-agent](../agents/personal-agent/README.md) approves the skill its agent writes through the API,
+Example: [ergo](../agents/ergo/README.md), the personal agent, approves the skill it writes through the API,
 as the dashboard's Approve button does.
 
 ### The router
@@ -2246,7 +2246,7 @@ approves the request (see [Approvals](#approvals)); they cannot replace a skill 
 agent improves a skill of its own by saving it again under its name, and removes one with `skill_delete`, which the
 owner approves too; it cannot delete a skill from the config's directories. The owner deletes the agent's skills with
 `DELETE /v1/memory/skills/:name` or on the [dashboard](#the-dashboard). To have the agent learn on its own, give it a
-routine that reviews the day and saves skills, as [personal-agent](../agents/personal-agent/gbot.config.ts)'s nightly
+routine that reviews the day and saves skills, as [ergo](../agents/ergo/gbot.config.ts)'s nightly
 `learn` routine does.
 
 The owner reads and edits memory through the API (`GET /v1/memory`, `PUT /v1/memory/profile`,

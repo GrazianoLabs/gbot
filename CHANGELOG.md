@@ -11,7 +11,7 @@ version. Merging a version bump to main tags it and publishes the release (`.git
   `gbot serve` prints its address.
 - **Skills the agent deletes.** A `skill_delete` tool removes a skill the agent wrote, with the owner's approval.
   `GET /v1/memory/skills/:name` reads a skill, and `DELETE /v1/memory/skills/:name` deletes one the agent wrote.
-- **`agents/personal-agent`.** A ready-made personal agent: memory, routines it schedules itself, skills it writes,
+- **Ergo (`agents/ergo`).** A ready-made personal agent: memory, routines it schedules itself, skills it writes,
   improves and deletes (with a nightly `learn` routine), its own computer, Telegram and email, and the dashboard.
 
 ## 0.1.0 (2026-12-01)

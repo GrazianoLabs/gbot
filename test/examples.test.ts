@@ -1235,9 +1235,9 @@ describe("examples", () => {
 });
 
 describe("ready-made agents", () => {
-	it("personal-agent schedules a briefing, writes a skill at night with approval, and serves the dashboard", async () => {
+	it("ergo schedules a briefing, writes a skill at night with approval, and serves the dashboard", async () => {
 		const { stdout: out } = await run(process.execPath, ["src/main.ts"], {
-			cwd: join(root, "..", "agents", "personal-agent"),
+			cwd: join(root, "..", "agents", "ergo"),
 			env: offlineEnv(),
 			timeout: 90_000,
 		});
