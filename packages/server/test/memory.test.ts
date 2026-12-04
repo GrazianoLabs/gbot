@@ -184,6 +184,8 @@ describe("memory", () => {
 					},
 				},
 			],
+			[{ tool: "skill_delete", args: { name: "weekly-report" } }],
+			[{ tool: "skill_delete", args: { name: "trip-planning", approval_reason: "A better one replaced it." } }],
 		]);
 		await start(models, { memory: { skills: "skills" } });
 		expect(prompts.length).toBe(0);
@@ -206,6 +208,43 @@ describe("memory", () => {
 			"weekly-report:config",
 			"trip-planning:agent",
 		]);
+
+		// The owner reads a skill through the API; only the agent's own can be deleted, by the agent or the owner.
+		const read = await api("/v1/memory/skills/trip-planning");
+		expect(await read.json()).toEqual({
+			name: "trip-planning",
+			description: "Plan a trip.",
+			source: "agent",
+			body: "Check flights first.",
+			files: [],
+		});
+		expect((await api("/v1/memory/skills/nope")).status).toBe(404);
+		expect((await api("/v1/memory/skills/weekly-report", { method: "DELETE" })).status).toBe(409);
+		expect(await ask("Forget the weekly report")).toContain("weekly-report is a skill from the config");
+
+		const deleting = (async () => ask("Forget trip planning"))();
+		let second: string | undefined;
+		const until = Date.now() + 5000;
+		while (second === undefined && Date.now() < until) {
+			second = (await gbot!.approvals.list()).find((request) => request.status === "pending")?.code;
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		}
+		expect((await gbot!.approvals.get(second as string))?.tool).toBe("skill_delete");
+		await gbot!.approvals.decide(second as string, "approve", "api");
+		expect(await deleting).toBe("Deleted skill trip-planning.");
+		await expect(stat(join(dir, "skills", "rememberer", "trip-planning.md"))).rejects.toThrow();
+		expect(gbot!.memory!.listSkills().map((skill) => skill.name)).toEqual(["weekly-report"]);
+	});
+
+	it("lets the owner delete a skill the agent wrote through the API", async () => {
+		await mkdir(join(dir, "skills", "rememberer"), { recursive: true });
+		await writeFile(join(dir, "skills", "rememberer", "old.md"), "---\ndescription: Old way.\n---\n\nDo it.\n");
+		await start(scripted([]).models);
+		expect(gbot!.memory!.listSkills().map((skill) => `${skill.name}:${skill.source}`)).toEqual(["old:agent"]);
+		const deleted = await api("/v1/memory/skills/old", { method: "DELETE" });
+		expect(await deleted.json()).toEqual({ deleted: "old" });
+		await expect(stat(join(dir, "skills", "rememberer", "old.md"))).rejects.toThrow();
+		expect((await api("/v1/memory/skills/old")).status).toBe(404);
 	});
 
 	it("loads skill folders, reads their files and copies them to the agent's computer", async () => {

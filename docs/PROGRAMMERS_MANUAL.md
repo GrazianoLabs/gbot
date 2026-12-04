@@ -107,6 +107,20 @@ What runs where:
 To run an agent around the clock, reachable by email and from your phone, follow
 [Running gbot on a server](#running-gbot-on-a-server).
 
+### Ready-made agents
+
+`agents/` holds complete agents to run as they are or start from, outside the examples. Each is a workspace package
+with its own `gbot.config.ts` and README, and an offline run that `test/examples.test.ts` checks.
+
+| Agent | What it is |
+| --- | --- |
+| [personal-agent](../agents/personal-agent/README.md) | A personal agent that runs in the background and gets better at its owner's work: memory, routines it schedules itself, skills it writes, improves and deletes with the owner's approval (a nightly `learn` routine reviews the day), work on a computer of its own, Telegram and email, and the [dashboard](#the-dashboard) |
+
+```bash
+pnpm --filter @gbot/personal-agent start                           # one day, offline, on a scripted model
+cd agents/personal-agent && ANTHROPIC_API_KEY=sk-... pnpm serve    # for real; open http://127.0.0.1:8080/dashboard
+```
+
 ### Building agents with Claude Code
 
 The repository is also a [Claude Code](https://claude.com/claude-code) plugin, named `gbot`, for developers who build
@@ -845,6 +859,38 @@ follows a turn with `AttachClient` (the call while it runs, its progress, the re
 second one. `node src/main.ts --stay` keeps its server running and prints the `gbot attach` command to watch it; or run
 `pnpm gbot serve` in `examples/attach-agent` and `pnpm gbot attach` next to it, with the same `GBOT_TOKEN`.
 
+### The dashboard
+
+`gbot serve` serves a web dashboard at `/dashboard`, next to the API and on the same port. It is one page with no
+data of its own: it asks for a token and reads and changes everything through the
+[HTTP and WebSocket API](#the-http-and-websocket-api), so it can do what the token can, and no more.
+
+| Tab | Shows | You can |
+| --- | --- | --- |
+| Chat | The transcript, then answers and `send_to_user` messages as they come (the `/v1/events` WebSocket) | Send messages; one sent while the agent works joins the running turn |
+| Approvals | Requests waiting, with their arguments and the agent's reason, then the last decided ones; a badge counts the waiting ones | Approve or deny |
+| Routines | Each routine's schedule, next run, prompt, and whether the config or the agent made it | Add a routine (cron or one time), delete one the agent or the dashboard made |
+| Skills | The agent's skills, from the config's directories or written by the agent; a skill's instructions | Delete a skill the agent wrote |
+| Memory | The core profile, the scratchpad, the last week's logs, the notes; full-text search over notes and logs | Edit the profile, read a note |
+| Usage | Spending per day for two weeks, requests, tokens, models and the daily budget | |
+
+```bash
+pnpm gbot serve
+# gbot: dashboard at http://127.0.0.1:8080/dashboard
+```
+
+Open it and paste the token: the server's (`http.token`, else `GBOT_TOKEN`), or an owner's from `users`. The page
+keeps it in the tab (in the browser's storage too with "Remember on this device"), and sends it only to this server.
+A server that made up its own token prints a link with the token after `#token=`; the part after `#` never leaves the
+browser. With several agents, a menu at the top picks one; each tab then uses `/v1/agents/<name>/...`.
+
+The page and its script are served without a token, with a strict content security policy (only its own script, and
+connections only to this server). Reach it from other machines as you reach the API, behind a tunnel or on a trusted
+network: see [Reaching the server from the internet](#reaching-the-server-from-the-internet-cloudflare-tunnel).
+
+Example: [personal-agent](../agents/personal-agent/README.md) approves the skill its agent writes through the API,
+as the dashboard's Approve button does.
+
 ### The router
 
 Every message from a channel goes through the router before it reaches the agent:
@@ -1124,13 +1170,14 @@ chain; [erase-user](../examples/erase-user/src/main.ts) shows the two events of 
 
 ### The HTTP and WebSocket API
 
-Every route except `/v1/health` needs `Authorization: Bearer <token>`: the server's token, or with `users` a user's
+Every route except `/v1/health` and the [dashboard](#the-dashboard)'s page needs `Authorization: Bearer <token>`: the server's token, or with `users` a user's
 (see [Users and roles](#users-and-roles) for what a user's token reaches). The routes below are for a server with one agent;
 with several, each agent's are under `/v1/agents/<name>/`, such as `POST /v1/agents/researcher/messages` and the
 WebSocket at `/v1/agents/researcher/events`.
 
 | Route | Does |
 | --- | --- |
+| `GET /dashboard` | The [dashboard](#the-dashboard), without a token: a page that asks for one |
 | `GET /v1/health` | `{ ok: true, version, agents, agent }` without a token (`version` is gbot's, as `gbot --version` prints it; `agent` only when the server hosts one) |
 | `GET /v1/agents` | `{ agents: [names] }` |
 | `POST /v1/messages` | Body `{ text, id?, wait?, user? }`. With the server's token, `user` names the user the message is from (`404` for an unknown one, `403` with a user's token for anyone but themselves). Answers `202 { id, status }` once the message is logged, so it survives a restart and a client may stop retrying, or with `wait: true` (or `?wait=true`) `200 { id, status: "done", text }` once answered. `409 { id, error }` for an ID already used for different text |
@@ -1150,6 +1197,8 @@ WebSocket at `/v1/agents/researcher/events`.
 | `PUT /v1/memory/profile` | Body `{ text }`: replace the agent's core profile |
 | `GET /v1/memory/search?q=` | `{ hits: [{ kind, id, title, snippet }] }`: full-text search over notes and logs |
 | `GET /v1/memory/notes/:id` | One note `{ id, title, text, createdAt, updatedAt }`, or `404` |
+| `GET /v1/memory/skills/:name` | One skill `{ name, description, source, body, files }`, or `404` |
+| `DELETE /v1/memory/skills/:name` | Delete a skill the agent wrote. `200 { deleted }`, `404` for an unknown skill, `409` for a skill from the config's directories |
 | `POST /v1/compact` | Body `{ instructions? }` (optional). `202 { taskId }`: summarize the older context now; see [Context and compaction](#context-and-compaction) |
 | `GET /v1/rollouts` | NeMo Gym rollout JSONL (`application/x-ndjson`), one line per turn; `?since=`, `?until=` (dates or ISO times), `?email_bodies=drop`, `?user=<name>`, `?exclude_user=<names>`. The header `x-gbot-skipped` counts turns without a model request; see [Exporting rollouts](#exporting-rollouts) |
 | `GET /v1/approvals` | `{ approvals: [request] }`: pending requests, oldest first, then the last 200 decided ones; see [Approvals](#approvals) |
@@ -2105,7 +2154,7 @@ A gbot server gives every agent a memory in its own storage, in layers, unless t
 | Dated logs: a line per thing done or learned, filed under the local date | The last `logDays` days (default 3) | `memory_log` |
 | Scratchpad: short working notes under a key, each expiring (default after 7 days) | Until they expire | `scratchpad_set` (empty text removes) |
 | Notes: long-term facts and documents, any number | No: found with `memory_search` | `note_save`, `note_delete`; `note_read` reads one, or a day's log |
-| Skills: Markdown instructions for a kind of task, with the files they need | Their names and descriptions | `skill_load` reads one, or one of its files; `skill_copy` puts its folder on the agent's computer; `skill_save` writes one, with the owner's approval |
+| Skills: Markdown instructions for a kind of task, with the files they need | Their names and descriptions | `skill_load` reads one, or one of its files; `skill_copy` puts its folder on the agent's computer; `skill_save` writes one and `skill_delete` deletes one the agent wrote, each with the owner's approval |
 
 ```typescript
 export default defineConfig({
@@ -2193,10 +2242,16 @@ description: Check a supplier invoice before it is paid. Use it whenever the own
 - The skill files are read when the server starts; restart it after you add or edit a skill.
 
 Skills the agent writes with `skill_save` are single files. They go to `<storage>/skills/<agent name>/` once the owner
-approves the request (see [Approvals](#approvals)); they cannot replace a skill from the config's directories.
+approves the request (see [Approvals](#approvals)); they cannot replace a skill from the config's directories. The
+agent improves a skill of its own by saving it again under its name, and removes one with `skill_delete`, which the
+owner approves too; it cannot delete a skill from the config's directories. The owner deletes the agent's skills with
+`DELETE /v1/memory/skills/:name` or on the [dashboard](#the-dashboard). To have the agent learn on its own, give it a
+routine that reviews the day and saves skills, as [personal-agent](../agents/personal-agent/gbot.config.ts)'s nightly
+`learn` routine does.
 
-The owner reads and edits memory through the API: `GET /v1/memory`, `PUT /v1/memory/profile`,
-`GET /v1/memory/search?q=` and `GET /v1/memory/notes/:id`.
+The owner reads and edits memory through the API (`GET /v1/memory`, `PUT /v1/memory/profile`,
+`GET /v1/memory/search?q=`, `GET /v1/memory/notes/:id`, `GET` and `DELETE /v1/memory/skills/:name`) or on the
+[dashboard](#the-dashboard).
 
 Examples: [memory-agent](../examples/memory-agent/src/main.ts) saves a profile, a log line and a note, restarts, and
 finds them again. [skills-agent](../examples/skills-agent/src/main.ts) has four skills in three domain directories; it

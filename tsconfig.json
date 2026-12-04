@@ -8,6 +8,8 @@
 		"packages/*/test",
 		"examples/*/src",
 		"examples/*/gbot.config.ts",
+		"agents/*/src",
+		"agents/*/gbot.config.ts",
 		"test",
 		"vitest.config.ts"
 	]

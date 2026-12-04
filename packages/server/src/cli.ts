@@ -285,6 +285,7 @@ async function serve(values: Values): Promise<number> {
 	const names = gbot.agents.map((agent) => agent.name).join(", ");
 	console.log(`gbot: ${names} serving on ${api.url}, storage ${chosen.config.storage}`);
 	if (!tokenGiven) console.log(`gbot: token ${api.token} (set GBOT_TOKEN to keep one)`);
+	console.log(`gbot: dashboard at ${api.url}/dashboard${tokenGiven ? "" : `#token=${api.token}`}`);
 	if (gbot.view !== undefined) console.log(`gbot: live view at ${gbot.view.url}`);
 	console.error("gbot: Ctrl-C to stop.");
 	await new Promise<void>((done) => {

@@ -30,7 +30,7 @@ The system has three parts:
 > Status: every planned feature is built and documented in the [Programmer's Manual](docs/PROGRAMMERS_MANUAL.md).
 > That covers durable agents and recovery after `kill -9`; the agent's computer (Firecracker microVMs, optionally
 > jailed, with a desktop, Chrome, computer use, browser use, a live view and snapshot on idle); the server
-> (`gbot.config.ts`, `gbot serve`, the HTTP and WebSocket API, routines, email, Telegram, several agents per server,
+> (`gbot.config.ts`, `gbot serve`, the HTTP and WebSocket API, the web dashboard, routines, email, Telegram, several agents per server,
 > durable replies); approvals, `send_email`, layered memory, compaction, MCP and rollout export; telemetry, budgets,
 > shell-command review, secrets, helpers and Postgres; evaluation (suites, graders, clean machines per sample, a
 > simulated world, an LLM judge, baselines, durability evals, feedback as rewards, a NeMo Gym endpoint); and several
@@ -52,6 +52,7 @@ The system has three parts:
 | `packages/computer` | `@gbot/computer` | The agent's computer: `firecrackerComputer()` (snapshot on idle, optional jailer), `localComputer()` and `testVm()` for development; `computerUse()` and `browserUse()` with `desktopBrowser()` and `cdpBrowser()` |
 | `packages/server` | `@gbot/server` | `AgentHost`: one agent on one Harness, with recovery on open; `startGbot()`: one or more agents with their users, router, routines, email and Telegram channels, MCP servers and the HTTP API; model providers and the model per job; evals; `startViewServer()`; the `gbot serve`, `gbot chat`, `gbot attach`, `gbot view`, `gbot export` and `gbot eval` CLI |
 | `examples/` | | Runnable examples; see [examples/README.md](examples/README.md) |
+| `agents/` | | Ready-made agents to run as they are or start from: [personal-agent](agents/personal-agent/README.md), a background agent with routines, self-written skills and the dashboard |
 | `infra/firecracker` | | `setup.sh` prepares a KVM host to run the agent's microVMs; `gbot-jail`, the jailer's root helper |
 | `training/` | | The fine-tuning trainer for open-weights models (Qwen 3.5, Nemotron 3 Nano): `round.sh` and the Python prep, SFT and GRPO scripts; see [training/README.md](training/README.md) |
 
@@ -67,9 +68,11 @@ pnpm hello          # faux model; set ANTHROPIC_API_KEY to use Claude
 pnpm gbot chat examples/cli-chat/src/agent.ts --faux             # chat in the terminal
 pnpm --filter @gbot/example-http-api serve:faux                  # gbot serve: the HTTP and WebSocket API
 pnpm gbot attach                                                 # follow and steer the running agent (GBOT_TOKEN)
+pnpm --filter @gbot/personal-agent start                         # a personal agent that writes its own skills
 ```
 
-Every example runs offline. To run an agent around the clock, reachable over HTTP, email and Telegram through a
+`gbot serve` also serves a web dashboard at `/dashboard` (chat, approvals, routines, skills, memory, spending); see
+[The dashboard](docs/PROGRAMMERS_MANUAL.md#the-dashboard). Every example runs offline. To run an agent around the clock, reachable over HTTP, email and Telegram through a
 Cloudflare Tunnel, follow [Running gbot on a server](docs/PROGRAMMERS_MANUAL.md#running-gbot-on-a-server).
 
 ## Examples

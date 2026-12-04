@@ -97,6 +97,19 @@ describe("gbot server", () => {
 		});
 	}
 
+	it("serves the dashboard page without a token, and its data only with one", async () => {
+		await start();
+		const page = await fetch(`${gbot!.api.url}/dashboard`);
+		expect(page.status).toBe(200);
+		expect(page.headers.get("content-type")).toBe("text/html; charset=utf-8");
+		expect(page.headers.get("content-security-policy")).toContain("default-src 'none'");
+		expect(await page.text()).toContain('<script src="/dashboard.js"></script>');
+		const script = await fetch(`${gbot!.api.url}/dashboard.js`);
+		expect(script.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+		expect(await script.text()).toContain("/v1/agents/");
+		expect((await fetch(`${gbot!.api.url}/v1/agents`)).status).toBe(401);
+	});
+
 	it("answers a message over HTTP, and refuses a wrong token", async () => {
 		await start();
 		expect((await fetch(`${gbot!.api.url}/v1/health`)).status).toBe(200);
