@@ -303,6 +303,76 @@ describe("memory", () => {
 		expect(await gbot!.memory!.deletedSkills()).toEqual([]);
 	});
 
+	it("counts skill use, archives skills left unused, never a pinned one, and restores them", async () => {
+		const own = join(dir, "skills", "rememberer");
+		await mkdir(own, { recursive: true });
+		for (const name of ["stale", "pinned", "used"]) {
+			await writeFile(join(own, `${name}.md`), `---\ndescription: The ${name} way.\n---\n\nDo it ${name}.\n`);
+		}
+		const day = 24 * 60 * 60 * 1000;
+		const start0 = Date.parse("2026-03-02T09:00:00Z");
+		let time = start0;
+		const { models } = scripted([
+			[{ tool: "skill_load", args: { name: "used" } }],
+			[{ tool: "skill_delete", args: { name: "pinned" } }],
+		]);
+		gbot = await startGbot(
+			resolveConfig(
+				{
+					agent,
+					storage: dir,
+					http: { listen: "127.0.0.1:0", token: API_TOKEN },
+					router: { batchMs: 0 },
+					memory: { archiveSkillsAfterDays: 30 },
+				},
+				dir,
+				join(dir, "gbot.config.ts"),
+			),
+			{ models, storage: new MemoryStorage(), now: () => time },
+		);
+		const memory = gbot.memory!;
+		// Each skill starts its count of unused days when the server first sees it.
+		expect(await memory.skillUse()).toEqual({
+			stale: { lastUsed: "2026-03-02T09:00:00.000Z", uses: 0 },
+			pinned: { lastUsed: "2026-03-02T09:00:00.000Z", uses: 0 },
+			used: { lastUsed: "2026-03-02T09:00:00.000Z", uses: 0 },
+		});
+
+		const pin = await api("/v1/memory/skills/pinned/pin", { method: "PUT", body: JSON.stringify({ pinned: true }) });
+		expect(await pin.json()).toEqual({ name: "pinned", pinned: true });
+		expect((await api("/v1/memory/skills/nope/pin", { method: "PUT", body: '{"pinned":true}' })).status).toBe(404);
+		expect((await api("/v1/memory/skills/pinned/pin", { method: "PUT", body: '{"pinned":1}' })).status).toBe(400);
+
+		time = start0 + 20 * day;
+		expect(await ask("Use the used skill")).toContain("Do it used.");
+		expect(await ask("Delete the pinned skill")).toBe("The owner pinned pinned; only the owner removes it.");
+
+		// Thirty days on, only the skill nobody loaded or pinned is archived: deleted, with its history kept.
+		time = start0 + 31 * day;
+		expect(await memory.archiveUnused()).toEqual(["stale"]);
+		expect(memory.listSkills().map((skill) => skill.name)).toEqual(["pinned", "used"]);
+		const listed = (await (await api("/v1/memory")).json()) as {
+			deletedSkills: string[];
+			skillUse: Record<string, { uses: number; lastUsed: string; pinned?: boolean; archivedAt?: string }>;
+			logs: Record<string, Record<string, { text: string }>>;
+		};
+		expect(listed.deletedSkills).toEqual(["stale"]);
+		expect(listed.skillUse.stale?.archivedAt).toBe("2026-04-02T09:00:00.000Z");
+		expect(listed.skillUse.used).toEqual({ lastUsed: "2026-03-22T09:00:00.000Z", uses: 1 });
+		expect(listed.skillUse.pinned?.pinned).toBe(true);
+		expect(Object.values(listed.logs["2026-04-02"] ?? {}).map((entry) => entry.text)).toEqual([
+			"Archived skill stale: not used for 30 days. The owner can restore it.",
+		]);
+
+		// Restoring brings it back with a fresh count; unpinning lets the pinned one go in turn.
+		const version = (await memory.skillHistory("stale"))[0]?.id as string;
+		await api("/v1/memory/skills/stale/restore", { method: "POST", body: JSON.stringify({ version }) });
+		expect((await memory.skillUse()).stale).toEqual({ lastUsed: "2026-04-02T09:00:00.000Z", uses: 0 });
+		await api("/v1/memory/skills/pinned/pin", { method: "PUT", body: JSON.stringify({ pinned: false }) });
+		time = start0 + 52 * day;
+		expect(await memory.archiveUnused()).toEqual(["pinned", "used"]);
+	});
+
 	it("lets the owner delete a skill the agent wrote through the API", async () => {
 		await mkdir(join(dir, "skills", "rememberer"), { recursive: true });
 		await writeFile(join(dir, "skills", "rememberer", "old.md"), "---\ndescription: Old way.\n---\n\nDo it.\n");

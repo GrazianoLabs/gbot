@@ -14,6 +14,7 @@ import {
 	type Extension,
 	type JsonObject,
 	section,
+	type Tx,
 } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
 import type { AgentHost } from "./agent-host.ts";
@@ -33,6 +34,11 @@ export interface MemorySettings {
 	readonly scratchpadDays?: number;
 	/** IANA time zone that dates the logs, such as `Europe/Rome`. Default: the server's. */
 	readonly timezone?: string;
+	/**
+	 * Archive a skill the agent wrote once it has gone this many days without being loaded, unless the owner pinned it:
+	 * it leaves the prompt's list and its history keeps it, to restore like a deleted skill. Default: never.
+	 */
+	readonly archiveSkillsAfterDays?: number;
 }
 
 export interface MemoryOptions extends MemorySettings {
@@ -72,6 +78,16 @@ const NotesDoc = defineDoc<Notes>({
 	checkpointWhen,
 });
 
+/** Each skill's use, by name: when it was last loaded or written, how often it was loaded, and the owner's pin. */
+type SkillUse = { lastUsed: string; uses: number; pinned?: boolean; archivedAt?: string };
+const SkillsDoc = defineDoc<{ skills: { [name: string]: SkillUse } }>({
+	kind: "gbot.skills",
+	version: 1,
+	scope: "session",
+	initial: () => ({ skills: {} }),
+	checkpointWhen,
+});
+
 /** What the agent knows about one user, in that user's own conversation. */
 const UserProfileDoc = defineDoc<{ profile: string }>({
 	kind: "gbot.memory.user",
@@ -105,6 +121,7 @@ const SKILL_FILE_SHOWN = 100_000;
 /** The most bytes `skill_copy` puts on the agent's computer for one skill. */
 const SKILL_COPY_MAX = 20 * 1024 * 1024;
 const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
 
 /** A skill: Markdown instructions the agent loads by name when its description fits the task. */
 export interface Skill {
@@ -148,6 +165,7 @@ export class Memory {
 	readonly extension: Extension;
 	private readonly options: MemoryOptions;
 	private host?: AgentHost;
+	private sweep?: ReturnType<typeof setInterval>;
 	private readonly ready: Promise<void>;
 	private resolveReady!: () => void;
 	private index?: DatabaseSync;
@@ -157,6 +175,10 @@ export class Memory {
 	constructor(options: MemoryOptions = {}) {
 		this.options = options;
 		if (options.timezone !== undefined) dateIn(Date.now(), options.timezone); // throws on an unknown zone
+		const archive = options.archiveSkillsAfterDays;
+		if (archive !== undefined && !(Number.isFinite(archive) && archive > 0)) {
+			throw new TypeError("memory.archiveSkillsAfterDays must be a positive number of days");
+		}
 		this.ready = new Promise((resolve) => {
 			this.resolveReady = resolve;
 		});
@@ -350,11 +372,14 @@ export class Memory {
 						),
 					}),
 					replay: "safe",
-					execute: async ({ name, file }) => {
+					execute: async ({ name, file }, api, context) => {
 						await this.ready;
 						const skill = this.skills.get(name.trim());
 						if (skill === undefined) return failed(`There is no skill ${name}.`);
-						if (file === undefined || file.trim() === "") return text(renderSkill(skill));
+						if (file === undefined || file.trim() === "") {
+							await api.commit((tx) => markUsed(tx, skill.name, api.now(), true), context);
+							return text(renderSkill(skill));
+						}
 						const path = file.trim().replace(/^\.\//, "");
 						if (skill.dir === undefined || !skill.files.includes(path)) {
 							return failed(
@@ -467,6 +492,7 @@ export class Memory {
 						);
 						if (request.status !== "approved") return refused(request);
 						await this.writeOwnSkill(args.name, args.description, args.body, api.now());
+						await api.commit((tx) => markUsed(tx, args.name, api.now(), false), context);
 						return text(`Saved skill ${args.name}.`);
 					},
 				}),
@@ -527,6 +553,7 @@ export class Memory {
 							return failed(`Skill ${skill.name} changed meanwhile; load it again.`);
 						const body = current.body.replace(args.old_text, () => args.new_text);
 						await this.writeOwnSkill(skill.name, args.description ?? current.description, body, api.now());
+						await api.commit((tx) => markUsed(tx, skill.name, api.now(), false), context);
 						return text(`Edited skill ${skill.name}.`);
 					},
 				}),
@@ -548,6 +575,11 @@ export class Memory {
 						if (skill === undefined) return failed(`There is no skill ${args.name}.`);
 						if (skill.source !== "agent")
 							return failed(`${skill.name} is a skill from the config; only the owner removes it.`);
+						const pinned = await api.commit(
+							async (tx) => (await tx.doc(SkillsDoc)).skills[skill.name]?.pinned === true,
+							context,
+						);
+						if (pinned) return failed(`The owner pinned ${skill.name}; only the owner removes it.`);
 						const request = await approvals.ask(
 							api,
 							{
@@ -582,7 +614,90 @@ export class Memory {
 		const seen = new Map<string, string>();
 		for (const dir of [this.options.skills ?? []].flat()) await this.loadSkills(dir, "config", seen);
 		if (this.options.ownSkills !== undefined) await this.loadSkills(this.options.ownSkills, "agent", new Map());
+		// A skill seen for the first time starts its count of unused days now.
+		const known = (await host.harness.snapshot(SkillsDoc, context))?.skills ?? {};
+		const fresh = [...this.skills.keys()].filter((name) => known[name] === undefined);
+		if (fresh.length > 0) {
+			await host.root.commit(async (tx) => {
+				for (const name of fresh) await markUsed(tx, name, this.now(), false);
+			}, context);
+		}
 		this.resolveReady();
+		if (this.options.archiveSkillsAfterDays !== undefined) {
+			await this.archiveUnused(context);
+			// Checked hourly; a skill is archived within the hour after its days run out.
+			this.sweep = setInterval(() => void this.archiveUnused().catch(() => undefined), HOUR_MS);
+			this.sweep.unref();
+		}
+	}
+
+	/** Stop the hourly check for skills to archive. */
+	close(): void {
+		if (this.sweep !== undefined) clearInterval(this.sweep);
+		this.sweep = undefined;
+	}
+
+	/**
+	 * Archive the skills the agent wrote that have gone `archiveSkillsAfterDays` without being loaded or written, and
+	 * are not pinned: each is deleted with its history kept, so `restoreSkill()` brings it back, and the day's log says
+	 * so. Returns their names. Runs at start and hourly when `archiveSkillsAfterDays` is set.
+	 */
+	async archiveUnused(context: Context = BACKGROUND_CONTEXT): Promise<string[]> {
+		const days = this.options.archiveSkillsAfterDays;
+		const host = this.host;
+		if (days === undefined || host === undefined) return [];
+		const now = this.now();
+		const uses = (await host.harness.snapshot(SkillsDoc, context))?.skills ?? {};
+		const stale = [...this.skills.values()].filter((skill) => {
+			const use = uses[skill.name];
+			return (
+				skill.source === "agent" &&
+				use !== undefined &&
+				use.pinned !== true &&
+				now - Date.parse(use.lastUsed) >= days * DAY_MS
+			);
+		});
+		for (const skill of stale) await this.deleteSkill(skill.name);
+		if (stale.length === 0) return [];
+		const date = dateIn(now, this.options.timezone);
+		await host.root.commit(async (tx) => {
+			const doc = await tx.doc(SkillsDoc);
+			for (const skill of stale) {
+				const use = doc.skills[skill.name];
+				if (use !== undefined) use.archivedAt = new Date(now).toISOString();
+			}
+			const core = await tx.doc(CoreDoc);
+			core.logs[date] ??= {};
+			const day = core.logs[date] as { [taskId: string]: LogEntry };
+			for (const skill of stale) {
+				day[`archive:${skill.name}:${now}`] = {
+					at: new Date(now).toISOString(),
+					text: `Archived skill ${skill.name}: not used for ${days} days. The owner can restore it.`,
+				};
+			}
+		}, context);
+		return stale.map((skill) => skill.name);
+	}
+
+	/** Each skill's use, by name, including archived skills: `{ lastUsed, uses, pinned?, archivedAt? }`. */
+	async skillUse(context: Context = BACKGROUND_CONTEXT): Promise<Readonly<Record<string, Readonly<SkillUse>>>> {
+		return (await this.requireHost().harness.snapshot(SkillsDoc, context))?.skills ?? {};
+	}
+
+	/**
+	 * Pin a skill, or unpin it. A pinned skill is never archived, and the agent cannot delete it. `false` for no such
+	 * skill.
+	 */
+	async pinSkill(name: string, pinned: boolean, context: Context = BACKGROUND_CONTEXT): Promise<boolean> {
+		if (!this.skills.has(name)) return false;
+		await this.requireHost().root.commit(async (tx) => {
+			const doc = await tx.doc(SkillsDoc);
+			doc.skills[name] ??= { lastUsed: new Date(this.now()).toISOString(), uses: 0 };
+			const use = doc.skills[name] as SkillUse;
+			if (pinned) use.pinned = true;
+			else delete use.pinned;
+		}, context);
+		return true;
 	}
 
 	/**
@@ -741,6 +856,8 @@ export class Memory {
 		const version = (await this.skillHistory(name)).find((candidate) => candidate.id === id);
 		if (version === undefined) return false;
 		await this.writeOwnSkill(name, version.description, version.body, this.now());
+		if (this.host !== undefined)
+			await this.host.root.commit((tx) => markUsed(tx, name, this.now(), false), BACKGROUND_CONTEXT);
 		return true;
 	}
 
@@ -980,4 +1097,14 @@ export function dateIn(time: number, timezone?: string): string {
 function versionTime(id: string): string {
 	const match = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z/.exec(id);
 	return match === null ? id : `${match[1]}T${match[2]}:${match[3]}:${match[4]}.${match[5]}Z`;
+}
+
+/** Record a skill's use: a load (`loaded`, which counts) or a write, both of which restart its unused days. */
+async function markUsed(tx: Tx, name: string, now: number, loaded: boolean): Promise<void> {
+	const doc = await tx.doc(SkillsDoc);
+	doc.skills[name] ??= { lastUsed: new Date(now).toISOString(), uses: 0 };
+	const use = doc.skills[name] as SkillUse;
+	use.lastUsed = new Date(now).toISOString();
+	if (loaded) use.uses++;
+	delete use.archivedAt;
 }

@@ -293,7 +293,20 @@ function routinesView() {
 function skillsView() {
 	const detail = el("div");
 	const list = card("Skills", async (refresh) => {
-		const { skills, deletedSkills = [] } = await api("/memory");
+		const { skills, deletedSkills = [], skillUse = {} } = await api("/memory");
+		const pin = (name, pinned) => async () => {
+			try {
+				await api(`/memory/skills/${encodeURIComponent(name)}/pin`, { method: "PUT", body: JSON.stringify({ pinned }) });
+				await refresh();
+			} catch (error) {
+				alertLine(error.message);
+			}
+		};
+		const used = (name) => {
+			const use = skillUse[name];
+			if (use === undefined) return "";
+			return use.uses === 0 ? `not loaded yet (since ${when(use.lastUsed)})` : `${use.uses}×, last ${when(use.lastUsed)}`;
+		};
 		const show = (skill, history) => {
 			const restore = (version) => async () => {
 				if (!confirm(`Make the version of ${when(version.at)} the current ${skill.name}?`)) return;
@@ -312,7 +325,7 @@ function skillsView() {
 				el(
 					"section",
 					{ class: "card" },
-					el("h2", {}, skill.name, skill.deleted ? " (deleted)" : ""),
+					el("h2", {}, skill.name, skill.deleted ? (skillUse[skill.name]?.archivedAt ? " (archived)" : " (deleted)") : ""),
 					el("p", { class: "muted" }, skill.description),
 					skill.files?.length > 0 ? el("p", { class: "muted" }, `Files: ${skill.files.join(", ")}`) : undefined,
 					el("pre", {}, skill.body),
@@ -368,24 +381,42 @@ function skillsView() {
 		if (skills.length === 0 && deletedSkills.length === 0) return el("p", { class: "muted" }, "No skills yet.");
 		return [
 			table(
-				["Skill", "Source", "When to use it"],
-				skills.map((s) =>
-					el(
+				["Skill", "Source", "Used", "When to use it", ""],
+				skills.map((s) => {
+					const pinned = skillUse[s.name]?.pinned === true;
+					return el(
 						"tr",
 						{},
 						el("td", {}, el("button", { class: "act", onclick: open(s.name) }, s.name)),
 						el("td", {}, el("span", { class: "pill" }, s.source === "agent" ? "written by the agent" : "config")),
+						el("td", { class: "muted" }, used(s.name)),
 						el("td", {}, s.description),
-					),
-				),
+						el(
+							"td",
+							{},
+							s.source !== "agent" ? undefined : el(
+								"button",
+								{ class: pinned ? "act primary" : "act", title: "A pinned skill is never archived, and the agent cannot delete it", onclick: pin(s.name, !pinned) },
+								pinned ? "Pinned" : "Pin",
+							),
+						),
+					);
+				}),
 			),
 			deletedSkills.length === 0
 				? undefined
 				: el(
 						"p",
 						{ class: "muted" },
-						"Deleted, with versions to restore: ",
-						deletedSkills.map((name) => [el("button", { class: "act", onclick: open(name, true) }, name), " "]),
+						"Deleted or archived, with versions to restore: ",
+						deletedSkills.map((name) => [
+							el(
+								"button",
+								{ class: "act", onclick: open(name, true) },
+								skillUse[name]?.archivedAt ? `${name} (archived ${when(skillUse[name].archivedAt)})` : name,
+							),
+							" ",
+						]),
 					),
 		];
 	});

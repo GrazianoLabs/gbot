@@ -1253,7 +1253,9 @@ describe("ready-made agents", () => {
 			"routines: learn (config) next 2026-03-03T23:30:00.000Z, morning-briefing (agent) next " +
 				"2026-03-04T08:00:00.000Z, review (config) every 2 messages, 1 to go",
 		);
-		expect(out).toContain("skills: scheduling (config), skill-writing (config), weekly-status (agent)");
+		expect(out).toContain(
+			"skills: scheduling (config, loaded 0x), skill-writing (config, loaded 1x), weekly-status (agent, loaded 0x, pinned)",
+		);
 		expect(out).toContain("weekly-status now: 2. Write `Weekly status`, then a `Next` list and a `Done` list");
 		expect(out).toContain(
 			"weekly-status before: 2. Write `Weekly status`, then a `Done` list and a `Next` list, one line per item, " +

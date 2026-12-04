@@ -478,6 +478,7 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 		await queue;
 	} finally {
 		approvals.close();
+		memory?.close();
 		await host.close();
 		await mcp?.close();
 		const closable = env as { close?: () => Promise<void> };

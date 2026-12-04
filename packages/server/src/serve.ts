@@ -198,6 +198,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 	const closeAgents = async () => {
 		for (const agent of opened) {
 			agent.approvals.close();
+			agent.memory?.close();
 			await agent.erasure?.close();
 			await agent.feedback?.close();
 			await agent.router.close();

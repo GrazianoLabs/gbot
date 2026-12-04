@@ -451,6 +451,7 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 						files,
 					})),
 					deletedSkills: await memory.deletedSkills(),
+					skillUse: await memory.skillUse(),
 				});
 			}
 			if (request.method === "PUT" && path === "/v1/memory/profile") {
@@ -471,9 +472,22 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			if (request.method === "GET" && path === "/v1/memory/search") {
 				return json(response, 200, { hits: await memory.search(url.searchParams.get("q") ?? "") });
 			}
-			const history = /^\/v1\/memory\/skills\/([^/]+)\/(history|restore)$/.exec(path);
+			const history = /^\/v1\/memory\/skills\/([^/]+)\/(history|restore|pin)$/.exec(path);
 			if (history !== null) {
 				const name = decodeURIComponent(history[1] ?? "");
+				if (request.method === "PUT" && history[2] === "pin") {
+					let body: { pinned?: unknown };
+					try {
+						body = JSON.parse(await readBody(request)) as typeof body;
+					} catch (error) {
+						return json(response, 400, { error: `the body must be JSON: ${(error as Error).message}` });
+					}
+					if (typeof body.pinned !== "boolean")
+						return json(response, 400, { error: "`pinned` must be true or false" });
+					return (await memory.pinSkill(name, body.pinned))
+						? json(response, 200, { name, pinned: body.pinned })
+						: json(response, 404, { error: `no skill ${name}` });
+				}
 				if (request.method === "GET" && history[2] === "history") {
 					return json(response, 200, { name, versions: await memory.skillHistory(name) });
 				}

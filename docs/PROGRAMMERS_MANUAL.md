@@ -405,7 +405,7 @@ export default defineConfig({
 | `approvals.approvers` | none | With `users`: users besides the owners who may decide a tool's requests, `{ <tool>: [names] }` |
 | `roles` | none | `{ owner?, member?, guest? }`, each `{ tools: { allow?, deny? } }`: changes to what a role may use; needs `users` |
 | `approvals.tools` | none | Tools that need the owner's approval besides those marked with `requireApproval()`, by name, such as `["bash"]`; see [Approvals](#approvals) |
-| `memory` | on | `{ skills?, logDays?, scratchpadDays?, timezone? }`, or `false` for none; see [Memory](#memory) |
+| `memory` | on | `{ skills?, logDays?, scratchpadDays?, timezone?, archiveSkillsAfterDays? }`, or `false` for none; see [Memory](#memory) |
 | `mcp` | none | MCP servers by name: `{ url, headers? }` or `{ command, args?, env?, cwd? }`, plus `tools?`, `approval?`, `timeoutMs?`; see [MCP servers](#mcp-servers) |
 | `compaction` | on | `{ at?, keepTurns?, model?, keepRecentTokens?, reserveTokens?, offloadBytes? }`, or `false` to turn off automatic compaction and offloading; see [Context and compaction](#context-and-compaction) |
 | `review` | on | `{ tools?, model?, timeoutMs?, allow?, deny? }`, or `false` to turn auto-review off; see [Auto-review](#auto-review) |
@@ -870,7 +870,7 @@ data of its own: it asks for a token and reads and changes everything through th
 | Chat | The transcript, then answers and `send_to_user` messages as they come (the `/v1/events` WebSocket) | Send messages; one sent while the agent works joins the running turn |
 | Approvals | Requests waiting, with their arguments and the agent's reason, then the last decided ones; a badge counts the waiting ones | Approve or deny |
 | Routines | Each routine's schedule (or for a turn routine, the messages to go), next run, prompt, and whether the config or the agent made it | Add a routine (cron or one time), delete one the agent or the dashboard made |
-| Skills | The agent's skills, from the config's directories or written by the agent; a skill's instructions and its earlier versions; skills the agent deleted | Delete a skill the agent wrote, restore an earlier version or a deleted skill |
+| Skills | The agent's skills, from the config's directories or written by the agent, with how often and when each was last loaded; a skill's instructions and its earlier versions; skills the agent deleted or that were archived | Pin or unpin a skill the agent wrote, delete one, restore an earlier version or a deleted or archived skill |
 | Memory | The core profile, the scratchpad, the last week's logs, the notes; full-text search over notes and logs | Edit the profile, read a note |
 | Usage | Spending per day for two weeks, requests, tokens, models and the daily budget | |
 
@@ -1193,13 +1193,14 @@ WebSocket at `/v1/agents/researcher/events`.
 | `GET /v1/audit/verify` | `{ ok, events, head, brokenAt?, problem? }`: the trail read back and its chain recomputed |
 | `GET /v1/transcript` | `{ items: [{ entryId, role, text }] }`: the active transcript's inputs (`user`), answers (`assistant`) and `send_to_user` messages. `?user=<name>` reads that user's, with the server's token or an owner's |
 | `GET /v1/sent` | `{ sent: [{ to, cc, subject, text, at, approval }] }`: emails the agent sent with `send_email`, newest first, when `email.send` is set |
-| `GET /v1/memory` | `{ profile, logs, scratchpad, notes: [{ id, title, updatedAt }], skills: [{ name, description, source, files }], deletedSkills: [names] }` (`files`: what a skill folder holds beside its `SKILL.md`); see [Memory](#memory) |
+| `GET /v1/memory` | `{ profile, logs, scratchpad, notes: [{ id, title, updatedAt }], skills: [{ name, description, source, files }], deletedSkills: [names], skillUse: { <name>: { lastUsed, uses, pinned?, archivedAt? } } }` (`files`: what a skill folder holds beside its `SKILL.md`); see [Memory](#memory) |
 | `PUT /v1/memory/profile` | Body `{ text }`: replace the agent's core profile |
 | `GET /v1/memory/search?q=` | `{ hits: [{ kind, id, title, snippet }] }`: full-text search over notes and logs |
 | `GET /v1/memory/notes/:id` | One note `{ id, title, text, createdAt, updatedAt }`, or `404` |
 | `GET /v1/memory/skills/:name` | One skill `{ name, description, source, body, files }`, or `404` |
 | `GET /v1/memory/skills/:name/history` | `{ name, versions: [{ id, at, description, body }] }`: the earlier versions of a skill the agent wrote, newest first (`at`: when it was replaced); also for a deleted skill |
 | `POST /v1/memory/skills/:name/restore` | Body `{ version }`: make that version current. `200 { restored, version }`, `404` for an unknown version, `409` for a skill from the config's directories |
+| `PUT /v1/memory/skills/:name/pin` | Body `{ pinned }` (`true` or `false`): a pinned skill is never archived and the agent cannot delete it. `200 { name, pinned }`, `404` for no such skill |
 | `DELETE /v1/memory/skills/:name` | Delete a skill the agent wrote; its versions are kept. `200 { deleted }`, `404` for an unknown skill, `409` for a skill from the config's directories |
 | `POST /v1/compact` | Body `{ instructions? }` (optional). `202 { taskId }`: summarize the older context now; see [Context and compaction](#context-and-compaction) |
 | `GET /v1/rollouts` | NeMo Gym rollout JSONL (`application/x-ndjson`), one line per turn; `?since=`, `?until=` (dates or ISO times), `?email_bodies=drop`, `?user=<name>`, `?exclude_user=<names>`. The header `x-gbot-skipped` counts turns without a model request; see [Exporting rollouts](#exporting-rollouts) |
@@ -2274,13 +2275,22 @@ config's directories:
 (the version it replaces is kept in turn), on the [dashboard](#the-dashboard) or over HTTP; a deleted skill comes back
 the same way. `GET /v1/memory` lists those under `deletedSkills`.
 
+**Use, pins and archiving.** gbot counts how the agent uses each skill, in the agent's own storage beside the rest of
+its memory: when a skill was last loaded with `skill_load` (or written), and how many times it was loaded.
+`GET /v1/memory` returns this as `skillUse`, by name: `{ lastUsed, uses, pinned?, archivedAt? }`. The owner pins a
+skill with `PUT /v1/memory/skills/:name/pin` (`{ "pinned": true }`, or `false` to unpin) or on the dashboard: the
+agent cannot delete a pinned skill. With `memory.archiveSkillsAfterDays: N`, a skill the agent wrote that is not
+pinned and has gone N days without being loaded or written is archived, at start and then hourly: it is deleted with
+its history kept, the day's log says so, and the owner restores it like any deleted skill (which starts its count
+again). Skills from the config's directories are never archived. Off unless set.
+
 To have the agent learn on its own, give it routines that review its work and change its skills:
 [ergo](../agents/ergo/gbot.config.ts) has a `review` [turn routine](#routines) after every 10 of the owner's
 messages and a nightly `learn` routine.
 
 The owner reads and edits memory through the API (`GET /v1/memory`, `PUT /v1/memory/profile`,
 `GET /v1/memory/search?q=`, `GET /v1/memory/notes/:id`, `GET` and `DELETE /v1/memory/skills/:name`, a skill's
-`history` and `restore`) or on the
+`history`, `restore` and `pin`) or on the
 [dashboard](#the-dashboard).
 
 Examples: [memory-agent](../examples/memory-agent/src/main.ts) saves a profile, a log line and a note, restarts, and
@@ -4075,7 +4085,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `Delivery` | `new Delivery({ retryDelaysMs?, onLog? })` | Durable sends for an agent's channels: `extension`, `attach(host)`, `register(channel, send)`, `deliver({ channel, target, key?, submissionId? \| text })`, `wait(id)`. See [Delivery](#delivery) |
 | `RETRY_DELAYS_MS` | | The default waits between attempts |
 | `Approvals` | `new Approvals({ agent, tools?, timeoutMs?, delivery?, onLog?, now?, setTimer?, approvers?, userOf? })` | An agent's approval gates (on the Harness clock when `now` and `setTimer` are given): `extension`, `attach(host)`, `notifyOn(channel, target)`, `notifyUserOn(user, channel, target)`, `mayDecide(request, user)`, `subscribe(listener)`, `list()`, `get(code)`, `decide(code, "approve" \| "deny", by)`, `tools`; `gbot.approvals` is the server's. See [Approvals](#approvals) |
-| `Memory` | `new Memory({ skills?, logDays?, scratchpadDays?, timezone?, ownSkills?, approvals?, now? })` | An agent's memory: `extension`, `attach(host)`, `core()`, `setProfile(text)`, `notes()`, `search(query, limit?)`, `listSkills()` (each `Skill` has `name`, `description`, `body`, `source`, `files` and, for a folder, `dir`); `skills` is a directory or a list of them; `now` is the clock that dates the prompt (an eval world passes its own); `gbot.memory` is the server's. See [Memory](#memory) |
+| `Memory` | `new Memory({ skills?, logDays?, scratchpadDays?, timezone?, archiveSkillsAfterDays?, ownSkills?, approvals?, now? })` | An agent's memory: `extension`, `attach(host)`, `close()`, `core()`, `setProfile(text)`, `notes()`, `search(query, limit?)`, `listSkills()`, `skillUse()`, `pinSkill(name, pinned)`, `archiveUnused()` (each `Skill` has `name`, `description`, `body`, `source`, `files` and, for a folder, `dir`); `skills` is a directory or a list of them; `now` is the clock that dates the prompt (an eval world passes its own); `gbot.memory` is the server's. See [Memory](#memory) |
 | `configuredMemory` | `(config, agentConfig, approvals?) => Memory \| undefined` | The memory a config gives an agent |
 | `Compaction` | `new Compaction({ outputs, at?, keepTurns?, model?, keepRecentTokens?, reserveTokens?, offloadBytes?, onLog? })` | An agent's context management: `extension` (the hooks and `output_read`), `settings(model, models)` (pi-durable's `compaction` settings), `attach(host)`, `compact(instructions?)`; `gbot.compaction` is the server's. See [Context and compaction](#context-and-compaction) |
 | `Mcp` | `await Mcp.open({ servers, cache, connectTimeoutMs?, onLog?, computer?, secret?, oauth?, userOf?, owner? })` | An agent's MCP servers: `extension` (their tools and the `mcp` section), `gated` (tools that need approval), `tools` (names by server), `oauthServers`, `signInLink(server, user)`, `signedIn()`, `oauthCallback(agent)`, `close()`; `gbot.mcp` is the server's. See [MCP servers](#mcp-servers) |

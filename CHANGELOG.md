@@ -17,6 +17,10 @@ version. Merging a version bump to main tags it and publishes the release (`.git
   (`old_text` to `new_text`), with the owner's approval. Every version a save, edit, restore or delete replaces is
   kept (the newest 20): `GET /v1/memory/skills/:name/history`, `POST /v1/memory/skills/:name/restore`, and
   `deletedSkills` in `GET /v1/memory`. The dashboard shows a skill's versions and restores one, or a deleted skill.
+- **Skill use, pins and archiving.** gbot records when each skill was last loaded or written and how many times it
+  was loaded (`skillUse` in `GET /v1/memory`). `PUT /v1/memory/skills/:name/pin` pins one: the agent cannot delete it
+  and it is never archived. `memory.archiveSkillsAfterDays` archives the agent's unpinned skills left unused that long
+  (deleted with their history kept, restorable, noted in the day's log). The dashboard shows use and pins.
 - **Ergo (`agents/ergo`).** A ready-made personal agent: memory, routines it schedules itself, skills it writes,
   edits and deletes (a `review` after every 10 messages and a nightly `learn` routine), its own computer, Telegram and email, and the dashboard.
 
