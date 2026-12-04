@@ -23,7 +23,7 @@ function el(tag, attrs, ...children) {
 		if (name.startsWith("on")) node.addEventListener(name.slice(2), value);
 		else node.setAttribute(name, value === true ? "" : String(value));
 	}
-	for (const child of children.flat()) {
+	for (const child of children.flat(Infinity)) {
 		if (child === undefined || child === null || child === false) continue;
 		node.append(child instanceof Node ? child : document.createTextNode(String(child)));
 	}
@@ -237,7 +237,13 @@ function routinesView() {
 						" ",
 						el("span", { class: "pill", title: r.source === "config" ? "Defined in the config file" : "Made by the agent or here" }, r.source),
 						el("br"),
-						el("span", { class: "muted" }, r.cron ? `${r.cron} (${r.timezone})` : `once, ${when(r.at)}`, " · next ", r.next ? when(r.next) : "running now"),
+						el(
+							"span",
+							{ class: "muted" },
+							r.everyTurns
+								? `every ${r.everyTurns} messages · next after ${r.turnsLeft} more`
+								: [r.cron ? `${r.cron} (${r.timezone})` : `once, ${when(r.at)}`, " · next ", r.next ? when(r.next) : "running now"],
+						),
 					),
 					r.source === "agent" ? el("button", { class: "act danger", onclick: remove(r.name) }, "Delete") : undefined,
 				),
@@ -287,57 +293,101 @@ function routinesView() {
 function skillsView() {
 	const detail = el("div");
 	const list = card("Skills", async (refresh) => {
-		const { skills } = await api("/memory");
-		if (skills.length === 0) return el("p", { class: "muted" }, "No skills yet.");
-		const open = (name) => async () => {
-			try {
-				const skill = await api(`/memory/skills/${encodeURIComponent(name)}`);
-				detail.replaceChildren(
-					el(
-						"section",
-						{ class: "card" },
-						el("h2", {}, skill.name),
-						el("p", { class: "muted" }, skill.description),
-						skill.files.length > 0 ? el("p", { class: "muted" }, `Files: ${skill.files.join(", ")}`) : undefined,
-						el("pre", {}, skill.body),
-						skill.source === "agent"
-							? el(
-									"button",
-									{
-										class: "act danger",
-										onclick: async () => {
-											if (!confirm(`Delete skill ${skill.name}?`)) return;
-											try {
-												await api(`/memory/skills/${encodeURIComponent(skill.name)}`, { method: "DELETE" });
-												detail.replaceChildren();
-												await refresh();
-											} catch (error) {
-												alertLine(error.message);
-											}
-										},
+		const { skills, deletedSkills = [] } = await api("/memory");
+		const show = (skill, history) => {
+			const restore = (version) => async () => {
+				if (!confirm(`Make the version of ${when(version.at)} the current ${skill.name}?`)) return;
+				try {
+					await api(`/memory/skills/${encodeURIComponent(skill.name)}/restore`, {
+						method: "POST",
+						body: JSON.stringify({ version: version.id }),
+					});
+					await refresh();
+					await open(skill.name)();
+				} catch (error) {
+					alertLine(error.message);
+				}
+			};
+			detail.replaceChildren(
+				el(
+					"section",
+					{ class: "card" },
+					el("h2", {}, skill.name, skill.deleted ? " (deleted)" : ""),
+					el("p", { class: "muted" }, skill.description),
+					skill.files?.length > 0 ? el("p", { class: "muted" }, `Files: ${skill.files.join(", ")}`) : undefined,
+					el("pre", {}, skill.body),
+					skill.source === "agent" && !skill.deleted
+						? el(
+								"button",
+								{
+									class: "act danger",
+									onclick: async () => {
+										if (!confirm(`Delete skill ${skill.name}? Its versions are kept and you can restore it.`)) return;
+										try {
+											await api(`/memory/skills/${encodeURIComponent(skill.name)}`, { method: "DELETE" });
+											detail.replaceChildren();
+											await refresh();
+										} catch (error) {
+											alertLine(error.message);
+										}
 									},
-									"Delete this skill",
-								)
-							: undefined,
-					),
-				);
-				detail.scrollIntoView({ behavior: "smooth" });
+								},
+								"Delete this skill",
+							)
+						: undefined,
+					history.length === 0
+						? undefined
+						: [
+								el("h2", { style: "margin-top:14px" }, "Earlier versions"),
+								history.map((version) =>
+									el(
+										"details",
+										{ class: "item" },
+										el("summary", {}, `Replaced ${when(version.at)}`),
+										el("p", { class: "muted" }, version.description),
+										el("pre", {}, version.body),
+										el("button", { class: "act", onclick: restore(version) }, "Restore this version"),
+									),
+								),
+							],
+				),
+			);
+			detail.scrollIntoView({ behavior: "smooth" });
+		};
+		const open = (name, deleted = false) => async () => {
+			try {
+				const { versions } = await api(`/memory/skills/${encodeURIComponent(name)}/history`);
+				if (deleted) {
+					const latest = versions[0];
+					show({ name, description: latest?.description ?? "", body: latest?.body ?? "", source: "agent", deleted: true }, versions);
+				} else show(await api(`/memory/skills/${encodeURIComponent(name)}`), versions);
 			} catch (error) {
 				alertLine(error.message);
 			}
 		};
-		return table(
-			["Skill", "Source", "When to use it"],
-			skills.map((s) =>
-				el(
-					"tr",
-					{},
-					el("td", {}, el("button", { class: "act", onclick: open(s.name) }, s.name)),
-					el("td", {}, el("span", { class: "pill" }, s.source === "agent" ? "written by the agent" : "config")),
-					el("td", {}, s.description),
+		if (skills.length === 0 && deletedSkills.length === 0) return el("p", { class: "muted" }, "No skills yet.");
+		return [
+			table(
+				["Skill", "Source", "When to use it"],
+				skills.map((s) =>
+					el(
+						"tr",
+						{},
+						el("td", {}, el("button", { class: "act", onclick: open(s.name) }, s.name)),
+						el("td", {}, el("span", { class: "pill" }, s.source === "agent" ? "written by the agent" : "config")),
+						el("td", {}, s.description),
+					),
 				),
 			),
-		);
+			deletedSkills.length === 0
+				? undefined
+				: el(
+						"p",
+						{ class: "muted" },
+						"Deleted, with versions to restore: ",
+						deletedSkills.map((name) => [el("button", { class: "act", onclick: open(name, true) }, name), " "]),
+					),
+		];
 	});
 	return [list, detail];
 }

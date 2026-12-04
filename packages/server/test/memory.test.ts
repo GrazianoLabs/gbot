@@ -236,6 +236,73 @@ describe("memory", () => {
 		expect(gbot!.memory!.listSkills().map((skill) => skill.name)).toEqual(["weekly-report"]);
 	});
 
+	it("edits a skill in place with approval, keeps each old version, and restores one", async () => {
+		await mkdir(join(dir, "skills", "rememberer"), { recursive: true });
+		const file = join(dir, "skills", "rememberer", "report.md");
+		await writeFile(file, "---\ndescription: Weekly report.\n---\n\n1. List what got done.\n2. Send it.\n");
+		const { models } = scripted([
+			[{ tool: "skill_edit", args: { name: "report", old_text: "nothing like this", new_text: "x" } }],
+			[
+				{
+					tool: "skill_edit",
+					args: { name: "report", old_text: "2. Send it.", new_text: "2. Add what comes next.\n3. Send it." },
+				},
+			],
+		]);
+		await start(models);
+		expect(await ask("Fix the report skill")).toContain("old_text is not in skill report");
+		const editing = (async () => ask("Fix it properly"))();
+		let code: string | undefined;
+		const deadline = Date.now() + 5000;
+		while (code === undefined && Date.now() < deadline) {
+			code = (await gbot!.approvals.list()).find((request) => request.status === "pending")?.code;
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		}
+		const request = await gbot!.approvals.get(code as string);
+		expect(request?.tool).toBe("skill_edit");
+		expect(request?.args).toMatchObject({
+			old_text: "2. Send it.",
+			new_text: "2. Add what comes next.\n3. Send it.",
+		});
+		await gbot!.approvals.decide(code as string, "approve", "api");
+		expect(await editing).toBe("Edited skill report.");
+		expect(await readFile(file, "utf8")).toBe(
+			"---\ndescription: Weekly report.\n---\n\n1. List what got done.\n2. Add what comes next.\n3. Send it.\n",
+		);
+
+		const history = (await (await api("/v1/memory/skills/report/history")).json()) as {
+			versions: { id: string; at: string; body: string }[];
+		};
+		expect(history.versions.map((version) => version.body)).toEqual(["1. List what got done.\n2. Send it."]);
+		expect(history.versions[0]?.at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+
+		// The owner restores the old version; the edited one goes into the history in turn.
+		const id = history.versions[0]?.id as string;
+		const restored = await api("/v1/memory/skills/report/restore", {
+			method: "POST",
+			body: JSON.stringify({ version: id }),
+		});
+		expect(await restored.json()).toEqual({ restored: "report", version: id });
+		expect(gbot!.memory!.getSkill("report")?.body).toBe("1. List what got done.\n2. Send it.");
+		expect((await gbot!.memory!.skillHistory("report")).map((version) => version.body)).toEqual([
+			"1. List what got done.\n2. Add what comes next.\n3. Send it.",
+			"1. List what got done.\n2. Send it.",
+		]);
+		expect(
+			(await api("/v1/memory/skills/report/restore", { method: "POST", body: JSON.stringify({ version: "nope" }) }))
+				.status,
+		).toBe(404);
+
+		// A deleted skill keeps its history and comes back from it.
+		await api("/v1/memory/skills/report", { method: "DELETE" });
+		const memory = (await (await api("/v1/memory")).json()) as { skills: unknown[]; deletedSkills: string[] };
+		expect(memory.deletedSkills).toEqual(["report"]);
+		const latest = (await gbot!.memory!.skillHistory("report"))[0]?.id as string;
+		await api("/v1/memory/skills/report/restore", { method: "POST", body: JSON.stringify({ version: latest }) });
+		expect(gbot!.memory!.getSkill("report")?.body).toBe("1. List what got done.\n2. Send it.");
+		expect(await gbot!.memory!.deletedSkills()).toEqual([]);
+	});
+
 	it("lets the owner delete a skill the agent wrote through the API", async () => {
 		await mkdir(join(dir, "skills", "rememberer"), { recursive: true });
 		await writeFile(join(dir, "skills", "rememberer", "old.md"), "---\ndescription: Old way.\n---\n\nDo it.\n");

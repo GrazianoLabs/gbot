@@ -489,6 +489,8 @@ async function openAgent(
 				});
 	feedback?.attach(host);
 	feedback?.watch({ router, approvals });
+	// Turn routines count the answers to the first owner's messages: routines run in that conversation.
+	routines.watch(router, host.root, (user) => user === undefined || user === users?.users.primary.name, onLog);
 	let erasure: Erasure | undefined;
 	let userAdmin: RuntimeUsers | undefined;
 	let gym: GymEndpoint | undefined;

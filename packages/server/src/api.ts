@@ -450,6 +450,7 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 						source,
 						files,
 					})),
+					deletedSkills: await memory.deletedSkills(),
 				});
 			}
 			if (request.method === "PUT" && path === "/v1/memory/profile") {
@@ -469,6 +470,30 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			}
 			if (request.method === "GET" && path === "/v1/memory/search") {
 				return json(response, 200, { hits: await memory.search(url.searchParams.get("q") ?? "") });
+			}
+			const history = /^\/v1\/memory\/skills\/([^/]+)\/(history|restore)$/.exec(path);
+			if (history !== null) {
+				const name = decodeURIComponent(history[1] ?? "");
+				if (request.method === "GET" && history[2] === "history") {
+					return json(response, 200, { name, versions: await memory.skillHistory(name) });
+				}
+				if (request.method === "POST" && history[2] === "restore") {
+					let body: { version?: unknown };
+					try {
+						body = JSON.parse(await readBody(request)) as typeof body;
+					} catch (error) {
+						return json(response, 400, { error: `the body must be JSON: ${(error as Error).message}` });
+					}
+					if (typeof body.version !== "string")
+						return json(response, 400, { error: "`version` must be a string" });
+					try {
+						return (await memory.restoreSkill(name, body.version))
+							? json(response, 200, { restored: name, version: body.version })
+							: json(response, 404, { error: `skill ${name} has no version ${body.version}` });
+					} catch (error) {
+						return json(response, 409, { error: (error as Error).message });
+					}
+				}
 			}
 			const skill = /^\/v1\/memory\/skills\/([^/]+)$/.exec(path);
 			if (skill !== null && (request.method === "GET" || request.method === "DELETE")) {

@@ -11,8 +11,14 @@ version. Merging a version bump to main tags it and publishes the release (`.git
   `gbot serve` prints its address.
 - **Skills the agent deletes.** A `skill_delete` tool removes a skill the agent wrote, with the owner's approval.
   `GET /v1/memory/skills/:name` reads a skill, and `DELETE /v1/memory/skills/:name` deletes one the agent wrote.
+- **Turn routines.** A config routine with `everyTurns: N` runs after every N of the owner's answered messages
+  instead of on a clock; the count is stored, so it carries across restarts. `GET /v1/routines` shows `turnsLeft`.
+- **Skill edits and history.** A `skill_edit` tool changes part of a skill the agent wrote in place
+  (`old_text` to `new_text`), with the owner's approval. Every version a save, edit, restore or delete replaces is
+  kept (the newest 20): `GET /v1/memory/skills/:name/history`, `POST /v1/memory/skills/:name/restore`, and
+  `deletedSkills` in `GET /v1/memory`. The dashboard shows a skill's versions and restores one, or a deleted skill.
 - **Ergo (`agents/ergo`).** A ready-made personal agent: memory, routines it schedules itself, skills it writes,
-  improves and deletes (with a nightly `learn` routine), its own computer, Telegram and email, and the dashboard.
+  edits and deletes (a `review` after every 10 messages and a nightly `learn` routine), its own computer, Telegram and email, and the dashboard.
 
 ## 0.1.0 (2026-12-01)
 

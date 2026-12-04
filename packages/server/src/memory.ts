@@ -96,6 +96,8 @@ const LOG_DAYS_KEPT = 365;
 const NOTE_MAX = 20_000;
 const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const SKILL_DESCRIPTION_MAX = 1024;
+/** Earlier versions kept of each skill the agent writes. */
+const SKILL_VERSIONS_KEPT = 20;
 /** The most files a skill folder may hold beside its SKILL.md. */
 const SKILL_FILES_MAX = 200;
 /** The most characters of a skill's file that `skill_load` returns. */
@@ -117,6 +119,15 @@ export interface Skill {
 	readonly files: readonly string[];
 	/** The name of the folder's skill file where it is not spelled `SKILL.md`, such as `skill.md`. */
 	readonly entry?: string;
+}
+
+/** An earlier version of a skill the agent wrote, as `skillHistory()` gives it. */
+export interface SkillVersion {
+	readonly id: string;
+	/** When this version was replaced or deleted, as an ISO time. */
+	readonly at: string;
+	readonly description: string;
+	readonly body: string;
 }
 
 /** A search hit: a note, or a day's log. */
@@ -428,7 +439,7 @@ export class Memory {
 					name: "skill_save",
 					description:
 						"Save a new skill, or replace one you saved: Markdown instructions for a kind of task you will meet " +
-						"again. The owner approves each save.",
+						"again. To change part of a skill you saved, use skill_edit instead. The owner approves each save.",
 					parameters: Type.Object({
 						name: Type.String({ description: "Lowercase letters, digits and dashes." }),
 						description: Type.String({ description: "One line: when to use it." }),
@@ -437,9 +448,8 @@ export class Memory {
 					}),
 					replay: "safe",
 					execute: async (args, api, context) => {
-						const dir = this.options.ownSkills;
 						const approvals = this.options.approvals;
-						if (dir === undefined || approvals === undefined)
+						if (this.options.ownSkills === undefined || approvals === undefined)
 							return failed("This server does not let you save skills.");
 						if (!SKILL_NAME.test(args.name))
 							return failed("A skill name is lowercase letters, digits and dashes.");
@@ -456,27 +466,75 @@ export class Memory {
 							context,
 						);
 						if (request.status !== "approved") return refused(request);
-						await mkdir(dir, { recursive: true });
-						const description = args.description.replace(/\s+/g, " ").trim();
-						await writeFile(
-							join(dir, `${args.name}.md`),
-							`---\ndescription: ${description}\n---\n\n${args.body.trim()}\n`,
-						);
-						this.skills.set(args.name, {
-							name: args.name,
-							description,
-							body: args.body.trim(),
-							source: "agent",
-							files: [],
-						});
+						await this.writeOwnSkill(args.name, args.description, args.body, api.now());
 						return text(`Saved skill ${args.name}.`);
+					},
+				}),
+				defineTool({
+					name: "skill_edit",
+					description:
+						"Change part of a skill you saved, in place: replace old_text, which must appear in the skill " +
+						"exactly once, with new_text. Use it to fix a step, add one, or add a mistake to avoid, after a task " +
+						"showed the skill was wrong or incomplete. The owner approves each edit, and the old version is kept.",
+					parameters: Type.Object({
+						name: Type.String({ description: "The skill's name." }),
+						old_text: Type.String({ description: "Text from the skill's instructions, copied exactly." }),
+						new_text: Type.String({ description: "What replaces it; empty removes it." }),
+						description: Type.Optional(
+							Type.String({ description: "A new one-line description, if it changes." }),
+						),
+						approval_reason: Type.Optional(Type.String()),
+					}),
+					replay: "safe",
+					execute: async (args, api, context) => {
+						const approvals = this.options.approvals;
+						if (this.options.ownSkills === undefined || approvals === undefined)
+							return failed("This server does not let you edit skills.");
+						const skill = this.skills.get(args.name.trim());
+						if (skill === undefined) return failed(`There is no skill ${args.name}.`);
+						if (skill.source !== "agent")
+							return failed(`${skill.name} is a skill from the config; only the owner changes it.`);
+						if (args.old_text === "")
+							return failed("old_text is empty: copy the text to replace from the skill.");
+						const count = skill.body.split(args.old_text).length - 1;
+						// After a crash the edit may be in already: then this call has nothing left to do.
+						if (count === 0 && args.new_text !== "" && skill.body.includes(args.new_text))
+							return text(`Edited skill ${skill.name}.`);
+						if (count !== 1) {
+							return failed(
+								count === 0
+									? `old_text is not in skill ${skill.name}; load it with skill_load and copy the text exactly.`
+									: `old_text appears ${count} times in skill ${skill.name}; add words around it so it appears once.`,
+							);
+						}
+						const request = await approvals.ask(
+							api,
+							{
+								tool: "skill_edit",
+								args: {
+									name: skill.name,
+									old_text: args.old_text,
+									new_text: args.new_text,
+									...(args.description === undefined ? {} : { description: args.description }),
+								} as JsonObject,
+								reason: args.approval_reason ?? "",
+							},
+							context,
+						);
+						if (request.status !== "approved") return refused(request);
+						const current = this.skills.get(skill.name) ?? skill;
+						if (!current.body.includes(args.old_text))
+							return failed(`Skill ${skill.name} changed meanwhile; load it again.`);
+						const body = current.body.replace(args.old_text, () => args.new_text);
+						await this.writeOwnSkill(skill.name, args.description ?? current.description, body, api.now());
+						return text(`Edited skill ${skill.name}.`);
 					},
 				}),
 				defineTool({
 					name: "skill_delete",
 					description:
 						"Delete a skill you saved with skill_save, such as one that is wrong or that a better one replaced. " +
-						"The owner approves each delete.",
+						"The owner approves each delete, and can restore it.",
 					parameters: Type.Object({
 						name: Type.String({ description: "The skill's name." }),
 						approval_reason: Type.Optional(Type.String()),
@@ -601,9 +659,93 @@ export class Memory {
 		if (skill.source !== "agent" || this.options.ownSkills === undefined) {
 			throw new Error(`${name} is a skill from the config's directories; remove it there`);
 		}
+		await this.archive(name, this.now());
 		await rm(join(this.options.ownSkills, `${name}.md`), { force: true });
 		this.skills.delete(name);
 		return true;
+	}
+
+	/**
+	 * Write a skill of the agent's own, `<ownSkills>/<name>.md`, keeping the version it replaces in the skill's history.
+	 */
+	private async writeOwnSkill(name: string, description: string, body: string, now: number): Promise<void> {
+		const dir = this.options.ownSkills;
+		if (dir === undefined) throw new Error("this server does not keep skills the agent writes");
+		await this.archive(name, now);
+		await mkdir(dir, { recursive: true });
+		const line = description.replace(/\s+/g, " ").trim();
+		await writeFile(join(dir, `${name}.md`), `---\ndescription: ${line}\n---\n\n${body.trim()}\n`);
+		this.skills.set(name, { name, description: line, body: body.trim(), source: "agent", files: [] });
+	}
+
+	/** Copy the agent's skill file, if there is one, into its history, and keep the newest `SKILL_VERSIONS_KEPT`. */
+	private async archive(name: string, now: number): Promise<void> {
+		const dir = this.options.ownSkills;
+		if (dir === undefined) return;
+		const current = await readFile(join(dir, `${name}.md`), "utf8").catch(() => undefined);
+		if (current === undefined) return;
+		const history = join(dir, ".history", name);
+		await mkdir(history, { recursive: true });
+		const taken = new Set(await readdir(history));
+		const stamp = new Date(now).toISOString().replace(/[:.]/g, "-");
+		let id = stamp;
+		for (let n = 2; taken.has(`${id}.md`); n++) id = `${stamp}-${n}`;
+		// The newest version is a copy of the current file: nothing to keep when the skill is written again unchanged.
+		const newest = [...taken]
+			.filter((file) => file.endsWith(".md"))
+			.sort()
+			.at(-1);
+		if (newest !== undefined && (await readFile(join(history, newest), "utf8")) === current) return;
+		await writeFile(join(history, `${id}.md`), current);
+		const versions = [...taken, `${id}.md`].filter((file) => file.endsWith(".md")).sort();
+		for (const old of versions.slice(0, -SKILL_VERSIONS_KEPT)) await rm(join(history, old), { force: true });
+	}
+
+	/**
+	 * The earlier versions of a skill the agent wrote, newest first, including one it has since deleted: `id` names the
+	 * version for `skillVersion()` and `restoreSkill()`, `at` is when it was replaced.
+	 */
+	async skillHistory(name: string): Promise<SkillVersion[]> {
+		const dir = this.options.ownSkills;
+		if (dir === undefined || !SKILL_NAME.test(name)) return [];
+		const files = await readdir(join(dir, ".history", name)).catch(() => [] as string[]);
+		const versions: SkillVersion[] = [];
+		for (const file of files
+			.filter((entry) => entry.endsWith(".md"))
+			.sort()
+			.reverse()) {
+			const id = file.slice(0, -3);
+			const text = await readFile(join(dir, ".history", name, file), "utf8");
+			const skill = parseSkill(name, text, "agent");
+			versions.push({ id, at: versionTime(id), description: skill.description, body: skill.body });
+		}
+		return versions;
+	}
+
+	/** The names of skills the agent wrote and later deleted that still have a history to restore from. */
+	async deletedSkills(): Promise<string[]> {
+		const dir = this.options.ownSkills;
+		if (dir === undefined) return [];
+		const names = await readdir(join(dir, ".history")).catch(() => [] as string[]);
+		return names.filter((name) => SKILL_NAME.test(name) && !this.skills.has(name)).sort();
+	}
+
+	/**
+	 * Make an earlier version the current one; the version it replaces goes into the history in turn. `false` for no
+	 * such version. A skill from the config's directories cannot be restored over.
+	 */
+	async restoreSkill(name: string, id: string): Promise<boolean> {
+		if (this.skills.get(name)?.source === "config") {
+			throw new Error(`${name} is a skill from the config's directories; change it there`);
+		}
+		const version = (await this.skillHistory(name)).find((candidate) => candidate.id === id);
+		if (version === undefined) return false;
+		await this.writeOwnSkill(name, version.description, version.body, this.now());
+		return true;
+	}
+
+	private now(): number {
+		return (this.options.now ?? Date.now)();
 	}
 
 	private requireHost(): AgentHost {
@@ -832,4 +974,10 @@ export function dateIn(time: number, timezone?: string): string {
 		month: "2-digit",
 		day: "2-digit",
 	}).format(time);
+}
+
+/** The time in a history version's ID (`2026-03-02T23-30-05-000Z`, maybe with `-2`), as an ISO string. */
+function versionTime(id: string): string {
+	const match = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z/.exec(id);
+	return match === null ? id : `${match[1]}T${match[2]}:${match[3]}:${match[4]}.${match[5]}Z`;
 }

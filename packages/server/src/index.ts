@@ -305,6 +305,7 @@ export {
 	parseSkill,
 	renderMemory,
 	type Skill,
+	type SkillVersion,
 } from "./memory.ts";
 export { type RefreshingTokenOptions, refreshingToken } from "./oauth.ts";
 export {

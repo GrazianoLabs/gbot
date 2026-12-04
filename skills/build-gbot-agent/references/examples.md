@@ -26,7 +26,7 @@ what each prints, is `examples/README.md`; the manual section named in the last 
 | Sub-agents in the background | `helpers-agent` | Helpers |
 | Memory that survives restarts (profile, daily log, notes) | `memory-agent` | Memory |
 | Skills the agent loads on demand | `skills-agent` | Skills |
-| A whole personal agent (Ergo): routines it schedules itself, skills it writes and deletes with approval, a nightly learning routine, the web dashboard | `agents/ergo` (not under `examples/`) | Ready-made agents; The dashboard |
+| A whole personal agent (Ergo): routines it schedules itself, skills it writes, edits in place and deletes with approval (history and restore), a review every N messages (`everyTurns`) and a nightly learning routine, the web dashboard | `agents/ergo` (not under `examples/`) | Ready-made agents; The dashboard |
 | Long tool outputs and long conversations | `context-agent` | Context and compaction |
 | A cap on steps or tool calls per turn | `turn-limits` | Turn limits |
 | Temperature and max tokens | `sampling` | Sampling settings |
