@@ -6,6 +6,8 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+- **Ergo reads `.env`.** `agents/ergo/.env.example` lists every setting (optional ones commented out); `pnpm serve`,
+  `pnpm chat` and the new `pnpm gbot <command>` in `agents/ergo` read `.env` from there.
 - **Ergo sends telemetry to Honeycomb** when `HONEYCOMB_API_KEY` is set (traces in the `ergo` dataset).
 
 ## 0.2.0 (2026-12-04)
