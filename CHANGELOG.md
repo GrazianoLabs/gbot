@@ -8,6 +8,9 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 - **Ergo reads `.env`.** `agents/ergo/.env.example` lists every setting (optional ones commented out); `pnpm serve`,
   `pnpm chat` and the new `pnpm gbot <command>` in `agents/ergo` read `.env` from there.
+- **Ergo user manual.** [agents/ergo/USER_MANUAL.md](agents/ergo/USER_MANUAL.md) takes an owner from a fresh machine
+  to a running Ergo (install, `.env`, the dashboard from another machine, Telegram through a tunnel, email, the
+  microVM computer, a systemd service) and explains day-to-day use and troubleshooting.
 - **Ergo sends telemetry to Honeycomb** when `HONEYCOMB_API_KEY` is set (traces in the `ergo` dataset).
 
 ## 0.2.0 (2026-12-04)
