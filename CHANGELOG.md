@@ -4,6 +4,10 @@ gbot has one version, shared by `@gbot/sdk`, `@gbot/server` and `@gbot/computer`
 repository. `gbot --version` prints it and `GET /v1/health` returns it. Before 1.0, a breaking change bumps the minor
 version. Merging a version bump to main tags it and publishes the release (`.github/workflows/release.yml`).
 
+## Unreleased
+
+- **Ergo sends telemetry to Honeycomb** when `HONEYCOMB_API_KEY` is set (traces in the `ergo` dataset).
+
 ## 0.2.0 (2026-12-04)
 
 - **Dashboard.** `gbot serve` serves a web dashboard at `/dashboard`: chat, approvals (approve or deny), routines
