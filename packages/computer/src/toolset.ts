@@ -184,7 +184,12 @@ export function toClientToolsetRequest(
 		offered.get(toolset)?.add(toolset.member(name) ?? name);
 		cacheControl ??= (tool as Json).cache_control;
 	}
-	if (offered.size === 0) return undefined;
+	// pi-ai 1.7 keeps the request's tool list fixed for the whole conversation and sends tools that arrive later, such
+	// as computer use turned on mid-conversation, by value in `tool_addition` blocks of a system message (and withdraws
+	// them with `tool_removal`). A member sent that way would reach the API as a plain tool, so its definition is taken
+	// out of the message and the member joins the toolset entry instead.
+	const { messages: changedMessages, changed } = hoistToolChanges(payload.messages, offered);
+	if (offered.size === 0 && !changed) return undefined;
 
 	for (const toolset of TOOLSETS) {
 		const members = offered.get(toolset);
@@ -200,8 +205,8 @@ export function toClientToolsetRequest(
 	if (cacheControl !== undefined) tools[tools.length - 1] = { ...(tools.at(-1) as Json), cache_control: cacheControl };
 
 	const calls = new Map<string, Toolset>();
-	const messages = Array.isArray(payload.messages)
-		? payload.messages.map((message) => {
+	const messages = Array.isArray(changedMessages)
+		? changedMessages.map((message) => {
 				if (!isObject(message) || !Array.isArray(message.content)) return message;
 				const content = message.content.map((block) => {
 					if (!isObject(block)) return block;
@@ -233,6 +238,67 @@ export function toClientToolsetRequest(
 		else delete result.betas;
 	}
 	return result;
+}
+
+/** The toolset and member a `tool_addition` or `tool_removal` block names, if it names a member. */
+function toolChangeMember(block: unknown): { toolset: Toolset; member: string } | undefined {
+	if (!isObject(block) || !isObject(block.tool)) return undefined;
+	let name: unknown;
+	if (block.type === "tool_addition" && isObject(block.tool.definition) && block.tool.definition.type === undefined) {
+		name = block.tool.definition.name;
+	} else if (block.type === "tool_removal") {
+		name = block.tool.name;
+	}
+	if (typeof name !== "string") return undefined;
+	for (const toolset of TOOLSETS) {
+		const member = toolset.member(name);
+		if (member !== undefined) return { toolset, member };
+	}
+	return undefined;
+}
+
+/**
+ * Takes the `tool_addition` and `tool_removal` blocks of toolset members out of `messages`, in order, adding members to
+ * and removing them from `offered`. A message left with no content is dropped; a cache breakpoint on a dropped block
+ * moves to the block before it.
+ */
+function hoistToolChanges(
+	messages: unknown,
+	offered: Map<Toolset, Set<string>>,
+): { messages: unknown; changed: boolean } {
+	if (!Array.isArray(messages)) return { messages, changed: false };
+	let changed = false;
+	const result: unknown[] = [];
+	for (const message of messages) {
+		if (!isObject(message) || !Array.isArray(message.content) || !message.content.some(toolChangeMember)) {
+			result.push(message);
+			continue;
+		}
+		changed = true;
+		const content: unknown[] = [];
+		for (const block of message.content) {
+			const change = toolChangeMember(block);
+			if (change === undefined) {
+				content.push(block);
+				continue;
+			}
+			const { toolset, member } = change;
+			if ((block as Json).type === "tool_addition") {
+				if (!offered.has(toolset)) offered.set(toolset, new Set());
+				offered.get(toolset)?.add(member);
+			} else {
+				offered.get(toolset)?.delete(member);
+				if (offered.get(toolset)?.size === 0) offered.delete(toolset);
+			}
+			const cacheControl = (block as Json).cache_control;
+			const last = content.at(-1);
+			if (cacheControl !== undefined && isObject(last)) {
+				content[content.length - 1] = { ...last, cache_control: cacheControl };
+			}
+		}
+		if (content.length > 0) result.push({ ...message, content });
+	}
+	return { messages: result, changed };
 }
 
 function withBrowserState(content: unknown, details: BrowserResultDetails): unknown[] {

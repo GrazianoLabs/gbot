@@ -3124,6 +3124,10 @@ How it works:
   request just before it is sent: the member tools become one `{ "type": "computer_toolset_20260801" }` entry, and their
   calls and results carry `"toolset_name": "computer"`. Requests without these tools are not changed. Use
   `withClientToolsets(models)` yourself if you call pi-durable without `AgentHost`.
+- **Turned on mid-conversation:** when an agent gains computer use in a storage that already holds a conversation,
+  pi-ai sends the new tools in `tool_addition` blocks of a system message, not in the request's tool list. The
+  rewrite takes those members out of the message and into the toolset entry, and a `tool_removal` of a member turns
+  that member off, so the conversation carries on.
 - **Batches:** Claude often sends several actions in one turn, such as click, type, Return, screenshot. They run in
   order, and when one fails, the rest are answered with `Not executed: an earlier computer action in this turn failed.`
   instead of running, as the API requires.

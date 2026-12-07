@@ -25,6 +25,75 @@ describe("toClientToolsetRequest", () => {
 		expect(toClientToolsetRequest({ model: "m", messages: [] })).toBeUndefined();
 	});
 
+	it("moves members added mid-conversation into the toolset entry", () => {
+		const placeholder = tool("__pi_deferred_placeholder__", { defer_loading: true });
+		const addition = (name: string, extra: object = {}) => ({
+			type: "tool_addition",
+			tool: { type: "tool_definition", definition: tool(name) },
+			...extra,
+		});
+		const payload = {
+			model: "claude-opus-5-5",
+			tools: [tool("bash"), placeholder],
+			messages: [
+				{ role: "user", content: [{ type: "text", text: "Hello." }] },
+				{ role: "assistant", content: [{ type: "text", text: "Hi." }] },
+				{
+					role: "system",
+					content: [
+						...COMPUTER_MEMBERS.map((name) => addition(name)),
+						addition("memory_search", { cache_control: { type: "ephemeral" } }),
+					],
+				},
+				{ role: "system", content: [addition("zoom", { cache_control: { type: "ephemeral" } })] },
+				{ role: "user", content: [{ type: "text", text: "Take a screenshot." }] },
+				{
+					role: "assistant",
+					content: [{ type: "tool_use", id: "c1", name: "screenshot", input: {} }],
+				},
+				{ role: "user", content: [{ type: "tool_result", tool_use_id: "c1", content: "ok" }] },
+			],
+		};
+		const request = toClientToolsetRequest(payload);
+		expect(request?.tools).toEqual([tool("bash"), placeholder, { type: COMPUTER_TOOLSET }]);
+		const messages = request?.messages as { role: string; content: Record<string, unknown>[] }[];
+		expect(messages.map((message) => message.role)).toEqual([
+			"user",
+			"assistant",
+			"system",
+			"user",
+			"assistant",
+			"user",
+		]);
+		expect(messages[2]?.content).toEqual([addition("memory_search", { cache_control: { type: "ephemeral" } })]);
+		expect(messages[4]?.content[0]).toMatchObject({ name: "screenshot", toolset_name: "computer" });
+		expect(messages[5]?.content[0]).toMatchObject({ toolset_name: "computer" });
+		expect(payload.messages).toHaveLength(7);
+	});
+
+	it("turns off members removed mid-conversation", () => {
+		const removal = (name: string) => ({ type: "tool_removal", tool: { type: "tool_reference", name } });
+		const payload = {
+			model: "claude-opus-5-5",
+			tools: [tool("bash"), ...COMPUTER_MEMBERS.map((name) => tool(name))],
+			messages: [
+				{ role: "user", content: [{ type: "text", text: "Hello." }] },
+				{ role: "system", content: [{ type: "text", text: "Zoom is gone." }, removal("zoom")] },
+			],
+		};
+		const request = toClientToolsetRequest(payload);
+		expect(request?.tools).toEqual([tool("bash"), { type: COMPUTER_TOOLSET, configs: { zoom: { enabled: false } } }]);
+		const messages = request?.messages as { content: unknown[] }[];
+		expect(messages[1]?.content).toEqual([{ type: "text", text: "Zoom is gone." }]);
+
+		const all = toClientToolsetRequest({
+			...payload,
+			messages: [payload.messages[0], { role: "system", content: COMPUTER_MEMBERS.map(removal) }],
+		});
+		expect(all?.tools).toEqual([tool("bash")]);
+		expect(all?.messages).toEqual([payload.messages[0]]);
+	});
+
 	it("sends the members as one toolset entry and tags their calls and results", () => {
 		const members = COMPUTER_MEMBERS.filter((name) => name !== "zoom");
 		const payload = {
