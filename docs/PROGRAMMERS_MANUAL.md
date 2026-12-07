@@ -121,6 +121,9 @@ pnpm --filter @gbot/ergo start                           # one day, offline, on 
 cd agents/ergo && ANTHROPIC_API_KEY=sk-... pnpm serve    # for real; open http://127.0.0.1:8080/dashboard
 ```
 
+Ergo's [user manual](../agents/ergo/USER_MANUAL.md) takes its owner through installation, the settings in `.env`,
+Telegram, email, the microVM computer and running it as a service.
+
 ### Building agents with Claude Code
 
 The repository is also a [Claude Code](https://claude.com/claude-code) plugin, named `gbot`, for developers who build
