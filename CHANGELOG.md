@@ -6,6 +6,9 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+- **Ergo's docs explain its sandbox.** The user manual's intro and "Ergo's computer" section set the microVM sandbox
+  (`GBOT_FC=1`: own disk and IP, no access to the host) beside the default local computer (no sandbox), and show how
+  to switch to the local computer to have Ergo troubleshoot the host.
 - **The dashboard's chat shows screenshots and renders markdown.** The last screenshot (or other image) a tool
   returned before an answer shows above it; click it to enlarge. The agent's messages are rendered as markdown
   (headings, emphasis, code, lists, quotes, tables, links) without ever reading them as HTML. `GET /v1/transcript`
