@@ -110,10 +110,20 @@ export interface ApiServer {
 /** One line of the transcript as `GET /v1/transcript` returns it. */
 export interface TranscriptItem {
 	readonly entryId: EntryId;
-	/** `user`: an input; `assistant`: the agent's text; `send_to_user`: a message the agent sent with the tool. */
-	readonly role: "user" | "assistant" | "send_to_user";
+	/**
+	 * `user`: an input; `assistant`: the agent's text; `send_to_user`: a message the agent sent with the tool;
+	 * `image`: with `?images=1` only, the last image (such as a screenshot) a tool returned before the agent spoke.
+	 */
+	readonly role: "user" | "assistant" | "send_to_user" | "image";
+	/** The text; for an `image`, the name of the tool that returned it. */
 	readonly text: string;
+	/** For an `image`: the picture, base64, and how many images tools returned since the agent last spoke. */
+	readonly image?: { readonly mimeType: string; readonly data: string; readonly count: number };
 }
+
+/** With `?images=1`, the transcript carries at most this many images, the newest. */
+export const TRANSCRIPT_IMAGES = 20;
+const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 
 const MAX_BODY = 1024 * 1024;
 
@@ -198,6 +208,9 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		}
 		if (request.method === "GET" && url.pathname === "/dashboard.js") {
 			return page(response, "text/javascript; charset=utf-8", "dashboard.js");
+		}
+		if (request.method === "GET" && url.pathname === "/markdown.js") {
+			return page(response, "text/javascript; charset=utf-8", "markdown.js");
 		}
 		const webhook = options.webhooks?.find(
 			(candidate) => url.pathname === candidate.path || url.pathname.startsWith(`${candidate.path}/`),
@@ -738,16 +751,17 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		}
 		if (request.method === "GET" && path === "/v1/transcript") {
 			// The server's token and an owner's may read any user's: `?user=<name>`.
+			const images = url.searchParams.get("images") === "1";
 			const asked = url.searchParams.get("user");
 			if (asked !== null && asked !== user?.name) {
 				if (user !== undefined && user.role !== "owner") {
 					return json(response, 403, { error: `${user.name} (${user.role}) may only read their own transcript` });
 				}
 				if (users?.users.get(asked) === undefined) return json(response, 404, { error: `no user ${asked}` });
-				return json(response, 200, { items: await conversationTranscript(users.conversation(asked)) });
+				return json(response, 200, { items: await conversationTranscript(users.conversation(asked), { images }) });
 			}
 			const conversation = user === undefined || users === undefined ? host.root : users.conversation(user.name);
-			return json(response, 200, { items: await conversationTranscript(conversation) });
+			return json(response, 200, { items: await conversationTranscript(conversation, { images }) });
 		}
 
 		json(response, 404, { error: `no route ${request.method} ${path}` });
@@ -864,25 +878,71 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 }
 
 /** The agent's active transcript, as text: inputs, answers, and `send_to_user` messages. */
-export async function transcript(host: AgentHost): Promise<TranscriptItem[]> {
-	return await conversationTranscript(host.root);
+export async function transcript(host: AgentHost, options: TranscriptOptions = {}): Promise<TranscriptItem[]> {
+	return await conversationTranscript(host.root, options);
+}
+
+export interface TranscriptOptions {
+	/**
+	 * Add an `image` item before each answer that followed tool calls returning images: the last one, as the agent
+	 * saw it when it spoke. Only the newest {@link TRANSCRIPT_IMAGES} are kept.
+	 */
+	readonly images?: boolean;
 }
 
 /** The transcript of any conversation of the agent, such as a helper's. */
-export async function conversationTranscript(conversation: {
-	context: AgentHost["root"]["context"];
-}): Promise<TranscriptItem[]> {
-	return (await conversation.context(BACKGROUND_CONTEXT)).entries.flatMap(transcriptItems);
+export async function conversationTranscript(
+	conversation: { context: AgentHost["root"]["context"] },
+	options: TranscriptOptions = {},
+): Promise<TranscriptItem[]> {
+	const { entries } = await conversation.context(BACKGROUND_CONTEXT);
+	const items: TranscriptItem[] = [];
+	const seen: Seen = { count: 0 };
+	for (const entry of entries) transcriptItems(entry, items, options.images === true ? seen : undefined);
+	if (options.images !== true) return items;
+	let keep = TRANSCRIPT_IMAGES;
+	for (let i = items.length - 1; i >= 0; i--) {
+		if (items[i]!.role === "image" && keep-- <= 0) items.splice(i, 1);
+	}
+	return items;
 }
 
-function transcriptItems(entry: EntryRecord): TranscriptItem[] {
-	const items: TranscriptItem[] = [];
+/** Images tools returned since the agent last spoke: the last one and how many. */
+interface Seen {
+	last?: { entryId: EntryId; tool: string; mimeType: string; data: string };
+	count: number;
+}
+
+function flush(items: TranscriptItem[], seen: Seen | undefined): void {
+	if (seen?.last === undefined) return;
+	const { entryId, tool, mimeType, data } = seen.last;
+	items.push({ entryId, role: "image", text: tool, image: { mimeType, data, count: seen.count } });
+	seen.last = undefined;
+	seen.count = 0;
+}
+
+function transcriptItems(entry: EntryRecord, items: TranscriptItem[], seen: Seen | undefined): void {
 	for (const message of entry.model ?? []) {
 		const role = (message as { role?: string }).role;
 		const content = (message as { content?: unknown }).content;
 		if (role === "user") {
 			const text = typeof content === "string" ? content : textOf(content);
-			if (text !== "") items.push({ entryId: entry.id, role: "user", text });
+			if (text === "") continue;
+			// Images no answer followed (the run stopped) are dropped: nothing in the chat refers to them.
+			if (seen !== undefined) {
+				seen.last = undefined;
+				seen.count = 0;
+			}
+			items.push({ entryId: entry.id, role: "user", text });
+		} else if (role === "toolResult" && seen !== undefined && Array.isArray(content)) {
+			const tool = String((message as { toolName?: unknown }).toolName ?? "");
+			for (const block of content as { type?: string; data?: unknown; mimeType?: unknown }[]) {
+				if (block?.type !== "image" || typeof block.data !== "string") continue;
+				const mimeType = String(block.mimeType);
+				if (!IMAGE_TYPES.has(mimeType)) continue;
+				seen.last = { entryId: entry.id, tool, mimeType, data: block.data };
+				seen.count++;
+			}
 		} else if (role === "assistant" && Array.isArray(content)) {
 			for (const block of content as {
 				type?: string;
@@ -890,19 +950,21 @@ function transcriptItems(entry: EntryRecord): TranscriptItem[] {
 				name?: string;
 				arguments?: { text?: unknown };
 			}[]) {
-				if (block.type === "text" && block.text)
+				if (block.type === "text" && block.text) {
+					flush(items, seen);
 					items.push({ entryId: entry.id, role: "assistant", text: block.text });
+				}
 				if (
 					block.type === "toolCall" &&
 					block.name === "send_to_user" &&
 					typeof block.arguments?.text === "string"
 				) {
+					flush(items, seen);
 					items.push({ entryId: entry.id, role: "send_to_user", text: block.arguments.text });
 				}
 			}
 		}
 	}
-	return items;
 }
 
 function textOf(content: unknown): string {

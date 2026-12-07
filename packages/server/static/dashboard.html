@@ -57,6 +57,26 @@ pre { background: var(--code); padding: 10px; border-radius: 6px; white-space: p
 .bubble.assistant { background: var(--agent); align-self: flex-start; }
 .bubble.send_to_user { background: var(--said); align-self: flex-start; }
 .bubble small { display: block; color: var(--muted); font-size: 11px; margin-bottom: 2px; }
+.bubble.md { white-space: normal; }
+.md > :first-child, .md > small + * { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p, .md ul, .md ol, .md blockquote, .md pre, .md .scroll { margin: 6px 0; }
+.md ul, .md ol { padding-left: 22px; }
+.md li > ul, .md li > ol, .md li > p { margin: 2px 0; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 10px 0 4px; font-size: 15px; font-weight: 650; }
+.md h1 { font-size: 17px; } .md h2 { font-size: 16px; }
+.md code { background: var(--code); border-radius: 4px; padding: 0 4px; font: 13px ui-monospace, Menlo, Consolas, monospace; }
+.md pre code { background: none; padding: 0; }
+.md pre { background: var(--panel); }
+.md blockquote { border-left: 3px solid var(--line); padding-left: 10px; color: var(--muted); }
+.md hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; }
+.md table { font-size: 13px; }
+.md th, .md td { padding: 4px 8px; }
+.md a { color: var(--accent); }
+.bubble.image { align-self: flex-start; background: var(--agent); max-width: 85%; }
+.bubble.image img { display: block; width: 560px; max-width: 100%; border-radius: 6px; border: 1px solid var(--line); cursor: zoom-in; }
+.bubble.image img.zoom { width: 100%; cursor: zoom-out; }
+.bubble.image.zoom { max-width: 100%; }
 .row { display: flex; gap: 8px; align-items: flex-start; }
 .row > .grow { flex: 1; }
 .pill { display: inline-block; font-size: 12px; padding: 0 7px; border-radius: 9px; border: 1px solid var(--line); color: var(--muted); }
@@ -96,6 +116,7 @@ details summary { cursor: pointer; }
 	<nav id="tabs"></nav>
 	<main id="view"></main>
 </div>
+<script src="/markdown.js"></script>
 <script src="/dashboard.js"></script>
 </body>
 </html>

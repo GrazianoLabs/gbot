@@ -107,6 +107,9 @@ describe("gbot server", () => {
 		const script = await fetch(`${gbot!.api.url}/dashboard.js`);
 		expect(script.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
 		expect(await script.text()).toContain("/v1/agents/");
+		const markdown = await fetch(`${gbot!.api.url}/markdown.js`);
+		expect(markdown.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+		expect(await markdown.text()).toContain("gbotMarkdown");
 		expect((await fetch(`${gbot!.api.url}/v1/agents`)).status).toBe(401);
 	});
 

@@ -870,7 +870,7 @@ data of its own: it asks for a token and reads and changes everything through th
 
 | Tab | Shows | You can |
 | --- | --- | --- |
-| Chat | The transcript, then answers and `send_to_user` messages as they come (the `/v1/events` WebSocket) | Send messages; one sent while the agent works joins the running turn |
+| Chat | The transcript, then answers and `send_to_user` messages as they come (the `/v1/events` WebSocket). The agent's messages are rendered as markdown, and the last screenshot (or other image) a tool returned before an answer shows above it | Send messages; one sent while the agent works joins the running turn; click a screenshot to enlarge it |
 | Approvals | Requests waiting, with their arguments and the agent's reason, then the last decided ones; a badge counts the waiting ones | Approve or deny |
 | Routines | Each routine's schedule (or for a turn routine, the messages to go), next run, prompt, and whether the config or the agent made it | Add a routine (cron or one time), delete one the agent or the dashboard made |
 | Skills | The agent's skills, from the config's directories or written by the agent, with how often and when each was last loaded; a skill's instructions and its earlier versions; skills the agent deleted or that were archived | Pin or unpin a skill the agent wrote, delete one, restore an earlier version or a deleted or archived skill |
@@ -887,12 +887,17 @@ keeps it in the tab (in the browser's storage too with "Remember on this device"
 A server that made up its own token prints a link with the token after `#token=`; the part after `#` never leaves the
 browser. With several agents, a menu at the top picks one; each tab then uses `/v1/agents/<name>/...`.
 
-The page and its script are served without a token, with a strict content security policy (only its own script, and
-connections only to this server). Reach it from other machines as you reach the API, behind a tunnel or on a trusted
+The page and its scripts are served without a token, with a strict content security policy (only its own scripts, and
+connections only to this server). The chat builds the agent's markdown (headings, emphasis, code, lists, quotes,
+tables and links) into page elements itself and never reads a message as HTML, so a model cannot inject markup; a
+link keeps its address only when it is `http`, `https` or `mailto`, and opens in a new tab. Images come from
+`GET /v1/transcript?images=1`; the newest 20 are kept, and only PNG, JPEG, GIF and WebP. Reach it from other machines as you reach the API, behind a tunnel or on a trusted
 network: see [Reaching the server from the internet](#reaching-the-server-from-the-internet-cloudflare-tunnel).
 
 Example: [ergo](../agents/ergo/README.md), the personal agent, approves the skill it writes through the API,
-as the dashboard's Approve button does.
+as the dashboard's Approve button does. [dashboard-chat](../examples/dashboard-chat/src/main.ts) reads the transcript
+with its screenshot as the chat does; `node src/main.ts --stay` in `examples/dashboard-chat` keeps the server up and
+prints the dashboard's address.
 
 ### The router
 
@@ -1194,7 +1199,7 @@ WebSocket at `/v1/agents/researcher/events`.
 | `DELETE /v1/users/:name/conversation` | With `users`: erase that user's conversation. `200` with the report, `404` for an unknown user, `409` for the first owner or a storage that cannot be erased from; see [Erasure and retention](#erasure-and-retention) |
 | `GET /v1/audit` | `{ events, head }`: the audit trail, oldest first; `?after=<seq>` and `?limit=` (1 to 1000, default 200). See [The audit trail](#the-audit-trail) |
 | `GET /v1/audit/verify` | `{ ok, events, head, brokenAt?, problem? }`: the trail read back and its chain recomputed |
-| `GET /v1/transcript` | `{ items: [{ entryId, role, text }] }`: the active transcript's inputs (`user`), answers (`assistant`) and `send_to_user` messages. `?user=<name>` reads that user's, with the server's token or an owner's |
+| `GET /v1/transcript` | `{ items: [{ entryId, role, text }] }`: the active transcript's inputs (`user`), answers (`assistant`) and `send_to_user` messages. `?user=<name>` reads that user's, with the server's token or an owner's. `?images=1` adds an `image` item before each answer that followed tool results with images: the last of them, `{ role: "image", text: <tool>, image: { mimeType, data (base64), count } }`, the newest 20 only |
 | `GET /v1/sent` | `{ sent: [{ to, cc, subject, text, at, approval }] }`: emails the agent sent with `send_email`, newest first, when `email.send` is set |
 | `GET /v1/memory` | `{ profile, logs, scratchpad, notes: [{ id, title, updatedAt }], skills: [{ name, description, source, files }], deletedSkills: [names], skillUse: { <name>: { lastUsed, uses, pinned?, archivedAt? } } }` (`files`: what a skill folder holds beside its `SKILL.md`); see [Memory](#memory) |
 | `PUT /v1/memory/profile` | Body `{ text }`: replace the agent's core profile |
@@ -4156,7 +4161,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `router.stored` | `(id) => Promise<MessageStatus>` | Resolves once the message's input is stored (or failed) |
 | `Outbox` | class | The `send_to_user` tool as `outbox.extension`; `subscribe(listener)` |
 | `startApiServer` | `({ agents \| host, router, routines?, webhooks?, listen?, token? }) => Promise<ApiServer>` | The HTTP and WebSocket API on its own; `ApiServer` is `{ url, host, port, token, close() }` |
-| `transcript` | `(host) => Promise<TranscriptItem[]>` | What `GET /v1/transcript` returns |
+| `transcript` | `(host, { images? }) => Promise<TranscriptItem[]>` | What `GET /v1/transcript` returns; `images: true` as with `?images=1` |
 | `trainingRollouts`, `sftExamples`, `preferencePairs`, `writtenByClaude`, `chatMessages`, `cleanTurn`, `approxTokens`, `trainingStats`, `judgeUnrated` | | Training exports ([Training an open-weights model](#training-an-open-weights-model)) |
 | `resolveJobModels`, `JOBS`, `DEFAULT_JOB_MODELS` | `(models, agentModel, configured?) => Promise<Record<Job, ModelRef>>` | The model each side job runs on ([A model per job](#a-model-per-job)) |
 | `gbotModels`, `checkModels`, `configuredModels` | `({ providers?, refs?, onLog? }) => Promise<Models>`; `(models, uses) => Promise<void>`; `(config) => Promise<Models>` | The models a config runs on, and the start-up check of each agent's model and key ([Model providers](#model-providers)) |

@@ -6,6 +6,11 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+- **The dashboard's chat shows screenshots and renders markdown.** The last screenshot (or other image) a tool
+  returned before an answer shows above it; click it to enlarge. The agent's messages are rendered as markdown
+  (headings, emphasis, code, lists, quotes, tables, links) without ever reading them as HTML. `GET /v1/transcript`
+  takes `?images=1` for those images. Ergo's desktop instructions now say to describe the screen in words rather than
+  point to a screenshot, since Telegram and email show none. Example: `examples/dashboard-chat`.
 - **Fix: computer and browser use turned on mid-conversation.** pi-ai 1.7 sends tools that join a conversation later
   in `tool_addition` blocks, which gbot passed on as plain tools, so the API refused the request ("input_schema: JSON
   schema is invalid"). `withClientToolsets()` now moves those members into the toolset entry, and honours
