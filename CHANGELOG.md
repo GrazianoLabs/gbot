@@ -6,6 +6,8 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+- **Ergo uses the desktop.** With `GBOT_FC=1` and `GBOT_FC_IMAGE=desktop`, Ergo gets Claude's computer use tools, a 2 GiB VM
+  and desktop instructions; `GBOT_VIEW_LISTEN` serves the live view of its screen from `gbot serve`.
 - **Ergo reads `.env`.** `agents/ergo/.env.example` lists every setting (optional ones commented out); `pnpm serve`,
   `pnpm chat` and the new `pnpm gbot <command>` in `agents/ergo` read `.env` from there.
 - **Ergo user manual.** [agents/ergo/USER_MANUAL.md](agents/ergo/USER_MANUAL.md) takes an owner from a fresh machine
