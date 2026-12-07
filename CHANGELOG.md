@@ -11,11 +11,17 @@ version. Merging a version bump to main tags it and publishes the release (`.git
   (headings, emphasis, code, lists, quotes, tables, links) without ever reading them as HTML. `GET /v1/transcript`
   takes `?images=1` for those images. Ergo's desktop instructions now say to describe the screen in words rather than
   point to a screenshot, since Telegram and email show none. Example: `examples/dashboard-chat`.
-
+- **Fix: computer and browser use turned on mid-conversation.** pi-ai 1.7 sends tools that join a conversation later
+  in `tool_addition` blocks, which gbot passed on as plain tools, so the API refused the request ("input_schema: JSON
+  schema is invalid"). `withClientToolsets()` now moves those members into the toolset entry, and honours
+  `tool_removal` of members.
 - **Ergo uses the desktop.** With `GBOT_FC=1` and `GBOT_FC_IMAGE=desktop`, Ergo gets Claude's computer use tools, a 2 GiB VM
   and desktop instructions; `GBOT_VIEW_LISTEN` serves the live view of its screen from `gbot serve`.
 - **Ergo reads `.env`.** `agents/ergo/.env.example` lists every setting (optional ones commented out); `pnpm serve`,
   `pnpm chat` and the new `pnpm gbot <command>` in `agents/ergo` read `.env` from there.
+- **Ergo user manual.** [agents/ergo/USER_MANUAL.md](agents/ergo/USER_MANUAL.md) takes an owner from a fresh machine
+  to a running Ergo (install, `.env`, the dashboard from another machine, Telegram through a tunnel, email, the
+  microVM computer, a systemd service) and explains day-to-day use and troubleshooting.
 - **Ergo sends telemetry to Honeycomb** when `HONEYCOMB_API_KEY` is set (traces in the `ergo` dataset).
 
 ## 0.2.0 (2026-12-04)

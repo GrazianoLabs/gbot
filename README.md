@@ -52,7 +52,7 @@ The system has three parts:
 | `packages/computer` | `@gbot/computer` | The agent's computer: `firecrackerComputer()` (snapshot on idle, optional jailer), `localComputer()` and `testVm()` for development; `computerUse()` and `browserUse()` with `desktopBrowser()` and `cdpBrowser()` |
 | `packages/server` | `@gbot/server` | `AgentHost`: one agent on one Harness, with recovery on open; `startGbot()`: one or more agents with their users, router, routines, email and Telegram channels, MCP servers and the HTTP API; model providers and the model per job; evals; `startViewServer()`; the `gbot serve`, `gbot chat`, `gbot attach`, `gbot view`, `gbot export` and `gbot eval` CLI |
 | `examples/` | | Runnable examples; see [examples/README.md](examples/README.md) |
-| `agents/` | | Ready-made agents to run as they are or start from: [ergo](agents/ergo/README.md), a personal agent that runs in the background, with routines, self-written skills and the dashboard |
+| `agents/` | | Ready-made agents to run as they are or start from: [ergo](agents/ergo/README.md), a personal agent that runs in the background, with routines, self-written skills and the dashboard; its [user manual](agents/ergo/USER_MANUAL.md) covers installation and setup |
 | `infra/firecracker` | | `setup.sh` prepares a KVM host to run the agent's microVMs; `gbot-jail`, the jailer's root helper |
 | `training/` | | The fine-tuning trainer for open-weights models (Qwen 3.5, Nemotron 3 Nano): `round.sh` and the Python prep, SFT and GRPO scripts; see [training/README.md](training/README.md) |
 
