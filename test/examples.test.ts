@@ -1045,6 +1045,15 @@ describe("examples", () => {
 		}
 	});
 
+	it("dashboard-chat returns the screenshot before the answer, as the dashboard shows it", async () => {
+		const out = await example("dashboard-chat");
+		expect(out).toContain("model: faux, scripted");
+		expect(out).toContain("- **billing:** down");
+		expect(out).toContain("transcript: user, assistant");
+		expect(out).toContain("with images: user, image, assistant");
+		expect(out).toMatch(/image: image\/png from screenshot, \d+ bytes, png: PNG/);
+	}, 60_000);
+
 	it("attach-agent follows a turn live and interrupts the next", async () => {
 		const out = await example("attach-agent", { GBOT_CHECK_MS: "600" });
 		expect(out).toContain("model: faux, scripted");

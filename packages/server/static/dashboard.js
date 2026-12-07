@@ -1,6 +1,7 @@
 // The gbot dashboard: one page over the server's HTTP and WebSocket API. It keeps the token in this tab (or, when
 // asked, in localStorage), and every number on it comes from a `/v1/agents/<name>/...` route. Text from the agent and
-// its users is only ever set with textContent. See "The dashboard" in docs/PROGRAMMERS_MANUAL.md.
+// its users is only ever set with textContent; the agent's chat messages go through markdown.js, which builds its
+// elements the same way. See "The dashboard" in docs/PROGRAMMERS_MANUAL.md.
 "use strict";
 
 const KEY = "gbot.dashboard.token";
@@ -110,8 +111,29 @@ const table = (head, rows) =>
 
 // ---- Chat
 
+/** A chat message. The agent's are markdown (see markdown.js); the user's stay as typed. */
 function bubble(role, text, label) {
-	return el("div", { class: `bubble ${role}` }, el("small", {}, label), text);
+	if (role === "user" || globalThis.gbotMarkdown === undefined) {
+		return el("div", { class: `bubble ${role}` }, el("small", {}, label), text);
+	}
+	const node = el("div", { class: `bubble ${role} md` }, el("small", {}, label));
+	node.append(gbotMarkdown.render(gbotMarkdown.parse(text)));
+	return node;
+}
+
+/** The last image a tool returned before the agent spoke, such as the screenshot its answer describes. */
+function imageBubble(item) {
+	const { mimeType, data, count } = item.image;
+	const what = /computer|screen|browser/.test(item.text) ? "screenshot" : `image from ${item.text}`;
+	const label = count > 1 ? `${what}, the last of ${count}` : what;
+	const node = el("div", { class: "bubble image" }, el("small", {}, label));
+	const img = el("img", { src: `data:${mimeType};base64,${data}`, alt: label, title: "Click to enlarge" });
+	img.addEventListener("click", () => {
+		img.classList.toggle("zoom");
+		node.classList.toggle("zoom");
+	});
+	node.append(img);
+	return node;
 }
 
 function chatView() {
@@ -141,10 +163,15 @@ function chatView() {
 		el("div", { class: "grow" }, input),
 		el("input", { type: "submit", value: "Send" }),
 	);
-	const section = card("Conversation", async () => {
-		const { items } = await api("/transcript");
+	const section = card("Conversation", async (refresh) => {
+		state.chatRefresh = refresh;
+		const { items } = await api("/transcript?images=1");
 		const labels = { user: "input", assistant: "agent", send_to_user: "agent said" };
-		list.replaceChildren(...items.slice(-200).map((item) => bubble(item.role, item.text, labels[item.role])));
+		list.replaceChildren(
+			...items
+				.slice(-200)
+				.map((item) => (item.role === "image" ? imageBubble(item) : bubble(item.role, item.text, labels[item.role]))),
+		);
 		setTimeout(() => {
 			list.scrollTop = list.scrollHeight;
 		});
@@ -161,6 +188,8 @@ function onChatEvent(event) {
 	if (event.type === "answer") {
 		list.append(bubble(event.status === "done" ? "assistant" : "send_to_user", event.text, event.status === "done" ? "agent" : "unanswered"));
 		if (state.chatStatus) state.chatStatus.textContent = "";
+		// The answer is stored by now: read the transcript again for the screenshots the agent took on the way.
+		if (event.status === "done") state.chatRefresh?.();
 	} else if (event.type === "message") {
 		list.append(bubble("send_to_user", event.text, event.user ? `agent said to ${event.user}` : "agent said"));
 	} else return;

@@ -6,6 +6,12 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+- **The dashboard's chat shows screenshots and renders markdown.** The last screenshot (or other image) a tool
+  returned before an answer shows above it; click it to enlarge. The agent's messages are rendered as markdown
+  (headings, emphasis, code, lists, quotes, tables, links) without ever reading them as HTML. `GET /v1/transcript`
+  takes `?images=1` for those images. Ergo's desktop instructions now say to describe the screen in words rather than
+  point to a screenshot, since Telegram and email show none. Example: `examples/dashboard-chat`.
+
 - **Ergo uses the desktop.** With `GBOT_FC=1` and `GBOT_FC_IMAGE=desktop`, Ergo gets Claude's computer use tools, a 2 GiB VM
   and desktop instructions; `GBOT_VIEW_LISTEN` serves the live view of its screen from `gbot serve`.
 - **Ergo reads `.env`.** `agents/ergo/.env.example` lists every setting (optional ones commented out); `pnpm serve`,

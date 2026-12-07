@@ -5,7 +5,9 @@ export {
 	type ApiServerOptions,
 	conversationTranscript,
 	startApiServer,
+	TRANSCRIPT_IMAGES,
 	type TranscriptItem,
+	type TranscriptOptions,
 	transcript,
 	type Webhook,
 } from "./api.ts";
