@@ -6,6 +6,9 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+- **Ergo user manual: TUI and API.** Section 8 is now two: "TUI" (`pnpm gbot attach`, its keys, from another machine)
+  and "API" (a tested `curl` example for messages, approvals, routines, memory and skills, the model, the audit
+  trail, spending, metrics, rollouts and compaction).
 - **Ergo's docs explain its sandbox.** The user manual's intro and "Ergo's computer" section set the microVM sandbox
   (`GBOT_FC=1`: own disk and IP, no access to the host) beside the default local computer (no sandbox), and show how
   to switch to the local computer to have Ergo troubleshoot the host.
