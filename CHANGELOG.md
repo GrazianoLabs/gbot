@@ -6,6 +6,15 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+- **Install Ergo and run it in the background with the `ergo` command.** `agents/ergo/install.sh` installs the
+  packages and runs `ergo setup`, which asks for the API key, model, network access, time zone and (Linux x86_64)
+  the microVM, writes `~/.ergo/.env` (mode 600, with a new token), puts `ergo` in `~/.local/bin`, and starts Ergo.
+  `ergo start` and `ergo stop` run it as a systemd user service (Linux) or launchd agent (macOS) that starts at boot
+  or login; `ergo status` shows the service, address, model, spending today, approvals waiting and next routines;
+  `ergo chat` is the TUI, `ergo dashboard` opens the dashboard logged in, `ergo logs` follows the log, `ergo doctor`
+  checks Node, the key, the port, the service and the microVM host, and `ergo serve` runs in the foreground. Settings
+  from an earlier `agents/ergo/.env` are taken over, with the storage left where it was. The user manual's install,
+  configure, start, keep-running and update sections now use it.
 - **Ergo user manual: TUI and API.** Section 8 is now two: "TUI" (`pnpm gbot attach`, its keys, from another machine)
   and "API" (a tested `curl` example for messages, approvals, routines, memory and skills, the model, the audit
   trail, spending, metrics, rollouts and compaction).

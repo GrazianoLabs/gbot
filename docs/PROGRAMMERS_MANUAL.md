@@ -119,6 +119,7 @@ with its own `gbot.config.ts` and README, and an offline run that `test/examples
 ```bash
 pnpm --filter @gbot/ergo start                           # one day, offline, on a scripted model
 cd agents/ergo && ANTHROPIC_API_KEY=sk-... pnpm serve    # for real; open http://127.0.0.1:8080/dashboard
+agents/ergo/install.sh                                   # install it: ergo setup, then ergo start, status, chat, ...
 ```
 
 Ergo's [user manual](../agents/ergo/USER_MANUAL.md) takes its owner through installation, the settings in `.env`,
