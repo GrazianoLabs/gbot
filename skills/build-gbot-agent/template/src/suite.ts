@@ -1,4 +1,6 @@
-// The agent's eval suite. `pnpm eval:faux` runs it offline on fauxModels(); `pnpm eval` runs it on Claude.
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
+// The agent's eval suite. `npm run eval:faux` runs it offline on fauxModels(); `npm run eval` runs it on Claude.
 import type { Context } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";

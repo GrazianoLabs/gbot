@@ -1,5 +1,7 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // My agent: an order desk that looks orders up and never guesses. Tools that change things outside gbot go behind
-// requireApproval() (see examples/approval-agent).
+// requireApproval() (the manual's section 7, Approvals).
 import { defineTool } from "@earendil-works/pi-durable";
 import { defineAgent } from "@gbot/sdk";
 import { Type } from "typebox";

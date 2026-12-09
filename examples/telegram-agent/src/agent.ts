@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // An assistant you message on Telegram. Its answers come back in the chat; send_to_user messages arrive there too.
 import { defineAgent } from "@gbot/sdk";
 

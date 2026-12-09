@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The Telegram channel: Telegram posts each update for the bot to a webhook, and the Bot API sends the agent's answers.
 // See "Telegram" in docs/PROGRAMMERS_MANUAL.md.
 import type { IncomingMessage, ServerResponse } from "node:http";

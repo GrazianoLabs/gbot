@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The SQL database behind a storage gbot opened. pi-durable's storage has no delete, so erasure removes rows through
 // the database itself; this is where it finds it.
 import type { SqliteDatabase } from "@earendil-works/chord/sqlite";

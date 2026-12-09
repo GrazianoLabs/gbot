@@ -1,3 +1,6 @@
+#!/usr/bin/env node
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // gbot command line.
 //
 //   node packages/server/src/cli.ts serve [--config <file>] [--data <dir>] [--faux]

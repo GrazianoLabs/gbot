@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // A stand-in for Telegram's Bot API, for trying the Telegram channel without a bot: `node fake-telegram.ts`, then
 // start the server with TELEGRAM_API_BASE=http://127.0.0.1:3026 (and any TELEGRAM_BOT_TOKEN of the form <id>:<secret>).
 // It prints each call the server makes, the messages the bot sends above all, and answers as Telegram does.

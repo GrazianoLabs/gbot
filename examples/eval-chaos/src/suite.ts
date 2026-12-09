@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // A durability eval: a billing agent with two tools that must act once. `send_invoice` is marked replay-safe but is
 // not: run again after a crash, it sends a second invoice. `charge` is safe to replay because it checks the ledger by
 // its task's ID first. `runChaos()` kills the agent's process at random points and restarts it; `effectsOnce()` fails

@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Checks an invoice's arithmetic: node check-totals.mjs invoice.json
 // The VAT rates come from ../reference/vat-rates.md, so the skill's folder must be copied whole.
 import { readFileSync } from "node:fs";

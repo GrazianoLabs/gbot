@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 import {
 	type AgentChange,
 	type AnyTask,

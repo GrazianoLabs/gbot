@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // A scripted VNC viewer for the example: it connects through the view server's WebSocket as the page does, keeps
 // asking for screen updates and counts them, and can send a pointer move or a key press. It asks only for raw
 // rectangles, which every VNC server can send.

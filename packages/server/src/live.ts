@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Live activity of one conversation, for clients that watch an agent work: `gbot attach` and any WebSocket client of
 // `/v1/events?live=1`. pi-durable keeps a live document per conversation (`pi.live`: the run, the partial answer as it
 // streams, the tool calls of the current round); this module follows it with `Conversation.watch()` and turns it into

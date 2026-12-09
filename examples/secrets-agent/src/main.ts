@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Secrets kept out of the agent's context. The program runs a small API that wants a bearer token, and gives the
 // agent that token as the secret `api`, read from EXAMPLE_API_TOKEN. A scripted agent uses it twice by placeholder:
 // in a shell command, where it is an environment variable, and in the `api_get` tool's header argument. The token

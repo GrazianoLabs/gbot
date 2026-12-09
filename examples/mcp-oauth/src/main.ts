@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // OAuth sign-in to an MCP server, per user. The accounts server wants an OAuth token; gbot registers itself with the
 // server's authorization server, and each user signs in in their own browser. Marco, the owner, signs in from the
 // link gbot logs at start; his sign-in lists the server's tools, which the agent has from the next start. Ann's first

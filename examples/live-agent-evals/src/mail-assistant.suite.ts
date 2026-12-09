@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // An eval suite for mail-assistant, the live agent from email-agent: emails it answers with a reply body, chat
 // messages it answers briefly, a fact it keeps in memory, a reminder it schedules, and an email it has no tool to send.
 // It runs the agent as the live config does (on GBOT_MODEL, default Claude Haiku 5.5) in a simulated world, so the same

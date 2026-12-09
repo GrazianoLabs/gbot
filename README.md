@@ -40,9 +40,11 @@ The system has three parts:
 > supervised and GRPO fine-tuning rounds with `training/round.sh`, and model sweeps gated on the base model). The API
 > can still change.
 >
-> **Version 0.2.0.** `@gbot/sdk`, `@gbot/server` and `@gbot/computer` share one version, tagged `v<version>` in this
+> **Version 0.3.0.** `@gbot/sdk`, `@gbot/server` and `@gbot/computer` share one version, tagged `v<version>` in this
 > repository; `gbot --version` prints it and `GET /v1/health` returns it. Changes are listed in
-> [CHANGELOG.md](CHANGELOG.md).
+> [CHANGELOG.md](CHANGELOG.md). Each GitHub release attaches the library on its own (the three packages as npm
+> tarballs, the Firecracker host setup and the programming docs), for projects that use gbot without cloning it; see
+> [docs/LIBRARY.md](docs/LIBRARY.md) and [Installing a release](docs/PROGRAMMERS_MANUAL.md#installing-a-release).
 
 ## Layout
 
@@ -54,6 +56,7 @@ The system has three parts:
 | `examples/` | | Runnable examples; see [examples/README.md](examples/README.md) |
 | `agents/` | | Ready-made agents to run as they are or start from: [ergo](agents/ergo/README.md), a personal agent that runs in the background, with routines, self-written skills and the dashboard; its [user manual](agents/ergo/USER_MANUAL.md) covers installation and setup |
 | `infra/firecracker` | | `setup.sh` prepares a KVM host to run the agent's microVMs; `gbot-jail`, the jailer's root helper |
+| `scripts/release.ts` | | Builds the library release attached to each GitHub release: compiled package tarballs, the Firecracker setup and the docs bundle ([docs/LIBRARY.md](docs/LIBRARY.md) is its README) |
 | `training/` | | The fine-tuning trainer for open-weights models (Qwen 3.5, Nemotron 3 Nano): `round.sh` and the Python prep, SFT and GRPO scripts; see [training/README.md](training/README.md) |
 
 ## Getting started

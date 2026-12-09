@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Training data for an open-weights model from gbot's eval rollouts. An eval suite runs four samples of one case on
 // the open model and two on Claude; each sample's rollout carries its reward. The export then keeps only what the open
 // model wrote (Anthropic's terms limit training other models on Claude's outputs), turns the good answers into SFT

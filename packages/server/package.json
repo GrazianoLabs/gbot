@@ -1,11 +1,30 @@
 {
 	"name": "@gbot/server",
-	"version": "0.2.0",
+	"version": "0.3.0",
 	"private": true,
 	"type": "module",
 	"description": "The gbot server: hosts each agent on its own pi-durable Harness, with channels, routines, memory, and context",
+	"license": "SEE LICENSE IN COPYRIGHT",
+	"author": "Graziano Labs Corp.",
 	"exports": {
 		".": "./src/index.ts"
+	},
+	"files": [
+		"dist",
+		"COPYRIGHT",
+		"static"
+	],
+	"publishConfig": {
+		"exports": {
+			".": {
+				"types": "./dist/index.d.ts",
+				"default": "./dist/index.js"
+			}
+		},
+		"types": "./dist/index.d.ts",
+		"bin": {
+			"gbot": "./dist/cli.js"
+		}
 	},
 	"dependencies": {
 		"@earendil-works/chord": "1.7.0",
@@ -26,5 +45,8 @@
 		"@types/pg": "8.11.10",
 		"@types/ws": "8.18.1",
 		"zod": "4.6.7"
+	},
+	"engines": {
+		"node": ">=22.19.0"
 	}
 }

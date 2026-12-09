@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 import { describe, expect, it } from "vitest";
 import { conversationTranscript, TRANSCRIPT_IMAGES } from "../src/index.ts";
 

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The Telegram channel end to end, offline: this program plays both Telegram's Bot API (a fake that prints each
 // message the bot sends) and the owner (it posts updates to the server's webhook, the way Telegram does).
 // The agent is the example's own, with an echo model unless ANTHROPIC_API_KEY is set.

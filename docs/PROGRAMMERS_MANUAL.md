@@ -3,7 +3,9 @@
 This manual explains how to build agents on gbot. It covers what works in the code today. Features that are designed
 but not built yet are marked **Planned** and link to [ARCHITECTURE.md](ARCHITECTURE.md).
 
+<!-- repo-only -->
 Every change to a public API updates this manual and the [examples](../examples/README.md) in the same pull request.
+<!-- /repo-only -->
 
 ## Contents
 
@@ -46,7 +48,289 @@ with OAuth sign-in per user ([MCP servers](#mcp-servers)).
 
 ## 2. Setup
 
-You need Node.js 22.19 or later and pnpm 10.
+You need Node.js 22.19 or later. Node runs your agent's TypeScript directly (type stripping), so there is no build step
+in your project: import your own files with their `.ts` extension.
+
+There are two ways to get gbot: the library release, for a project of your own, and the repository, to work on gbot
+itself.
+
+### Installing a release
+
+A gbot release (version 0.3.0 here) is these files:
+
+| File | What it is |
+| --- | --- |
+| `gbot-sdk-0.3.0.tgz`, `gbot-computer-0.3.0.tgz`, `gbot-server-0.3.0.tgz` | The three packages, compiled to JavaScript with type declarations. `@gbot/server` has the `gbot` command |
+| `gbot-firecracker-0.3.0.tar.gz` | `setup.sh` and the desktop image's files, to prepare a Linux host with KVM for [the microVM computer](#the-microvm-computer). Unpack it on that host; where this manual says `infra/firecracker/setup.sh`, run `gbot-firecracker-0.3.0/setup.sh` |
+| `gbot-docs-0.3.0.tar.gz` | This manual and the architecture |
+| `SHA256SUMS` | Their checksums |
+
+The packages are not on a registry: your project installs them from the files. Start a project, put the three
+package files in its `vendor/` directory, write the [starter agent](#starter-agent)'s `package.json`, and install:
+
+```bash
+mkdir -p my-agent/vendor && cd my-agent
+cp ~/Downloads/gbot-{sdk,computer,server}-0.3.0.tgz vendor/
+npm install
+npx gbot --version
+```
+
+Commit `vendor/` with your project, or keep the files somewhere your builds can reach and point the `file:` entries
+there. With pnpm, also add `"pnpm": { "overrides": { "@gbot/sdk": "file:vendor/gbot-sdk-0.3.0.tgz", "@gbot/computer":
+"file:vendor/gbot-computer-0.3.0.tgz" } }` to `package.json`, so the server package finds its siblings in `vendor/`
+too; npm does that by itself.
+
+To upgrade, replace the three files, change the version in `package.json`, and run `npm install` again. Read the new
+version's section of the [changelog](../CHANGELOG.md) first; before 1.0 a minor version can break your code.
+
+### Starter agent
+
+A small working agent to start from: an order desk with one tool, a config to serve it, a program that runs it end to
+end, and an eval suite. It runs offline on a scripted model, so you can check the install before you have an API key.
+
+`package.json`:
+
+```json
+{
+	"name": "my-agent",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"start": "node src/main.ts",
+		"serve": "gbot serve",
+		"attach": "gbot attach",
+		"eval": "gbot eval run src/suite.ts",
+		"eval:faux": "gbot eval run src/suite.ts --faux"
+	},
+	"dependencies": {
+		"@earendil-works/pi-ai": "1.7.0",
+		"@earendil-works/pi-durable": "1.7.0",
+		"@gbot/computer": "file:vendor/gbot-computer-0.3.0.tgz",
+		"@gbot/sdk": "file:vendor/gbot-sdk-0.3.0.tgz",
+		"@gbot/server": "file:vendor/gbot-server-0.3.0.tgz",
+		"typebox": "1.3.27"
+	}
+}
+```
+
+`src/agent.ts`, the agent ([Defining an agent](#4-defining-an-agent), [Tools](#7-tools)):
+
+```typescript
+// My agent: an order desk that looks orders up and never guesses. Tools that change things outside gbot go behind
+// requireApproval() (the manual's section 7, Approvals).
+import { defineTool } from "@earendil-works/pi-durable";
+import { defineAgent } from "@gbot/sdk";
+import { Type } from "typebox";
+
+/** The stand-in for a real data source. Replace it with your API, database or an MCP server in the config. */
+const ORDERS: Record<string, string> = { A100: "shipped on 2026-11-28", A101: "waiting for payment" };
+
+const lookupOrder = defineTool({
+	name: "lookup_order",
+	description: "The status of an order, by its ID (such as A100).",
+	parameters: Type.Object({ id: Type.String({ description: "The order ID, such as A100" }) }),
+	replay: "safe", // a read: safe to run again after a crash
+	execute: async ({ id }) => {
+		const status = ORDERS[id.trim().toUpperCase()];
+		if (status === undefined) throw new Error(`No order ${id}. Ask the customer to check the ID.`);
+		return { output: [{ type: "text", text: `${id}: ${status}` }] };
+	},
+});
+
+export default defineAgent({
+	name: "my-agent",
+	model: { provider: "anthropic", modelId: process.env.GBOT_MODEL ?? "claude-haiku-5-5" },
+	instructions:
+		"You answer questions about orders. Look every order up with lookup_order; never guess a status. " +
+		"Answer in one or two sentences.",
+	tools: [lookupOrder],
+});
+```
+
+`gbot.config.ts`, the server's config ([The config file](#the-config-file)):
+
+```typescript
+// The config for running this agent for real: `npm run serve` (`pnpm serve` in the gbot repository).
+import { defineConfig } from "@gbot/server";
+import agent from "./src/agent.ts";
+
+export default defineConfig({
+	agent,
+	model: { provider: "anthropic", modelId: process.env.GBOT_MODEL ?? "claude-haiku-5-5" },
+	storage: ".data",
+	http: { listen: "127.0.0.1:8080", token: process.env.GBOT_TOKEN },
+});
+```
+
+`src/main.ts`, which starts the server from the config on a temporary storage and asks it two questions over the
+[HTTP API](#the-http-and-websocket-api):
+
+```typescript
+// Run my-agent end to end: start the server from gbot.config.ts on a temporary storage, ask over the HTTP API, print
+// the answers. Offline it uses the suite's scripted model; with ANTHROPIC_API_KEY it uses Claude Haiku 5.5
+// (GBOT_MODEL picks another).
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { resolveConfig, startGbot } from "@gbot/server";
+import config from "../gbot.config.ts";
+import { fauxModels } from "./suite.ts";
+
+const live = Boolean(process.env.ANTHROPIC_API_KEY);
+const offline = live ? undefined : fauxModels();
+const token = "example-api-token-0123456789";
+const storage = await mkdtemp(join(tmpdir(), "gbot-my-agent-"));
+const gbot = await startGbot(
+	resolveConfig({
+		...config,
+		...(offline === undefined ? {} : { model: offline.model }),
+		storage,
+		http: { listen: "127.0.0.1:0", token },
+		router: { batchMs: 0 },
+	}),
+	offline === undefined ? {} : { models: offline.models },
+);
+
+async function ask(text: string): Promise<string> {
+	const response = await fetch(`${gbot.api.url}/v1/messages`, {
+		method: "POST",
+		headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+		body: JSON.stringify({ text, wait: true }),
+	});
+	return ((await response.json()) as { text: string }).text;
+}
+
+try {
+	console.log(live ? `model: ${gbot.host.agent.model.modelId}` : "model: faux, scripted");
+	for (const question of ["Where is my order A100?", "And A101?"]) {
+		console.log(`you: ${question}`);
+		console.log(`agent: ${await ask(question)}`);
+	}
+} finally {
+	await gbot.close();
+	await rm(storage, { recursive: true, force: true });
+}
+```
+
+`src/suite.ts`, the eval suite and the scripted model ([Evaluating agents](#evaluating-agents)):
+
+```typescript
+// The agent's eval suite. `npm run eval:faux` runs it offline on fauxModels(); `npm run eval` runs it on Claude.
+import type { Context } from "@earendil-works/pi-ai";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { answered, answerIncludes, defineSuite, noToolErrors, toolCalled, toolNotCalled } from "@gbot/server";
+import agent from "./agent.ts";
+
+export default defineSuite({
+	name: "my-agent",
+	agent,
+	k: 1,
+	graders: [answered({ required: true })],
+	cases: [
+		{
+			id: "known-order",
+			input: "Where is my order A100?",
+			graders: [
+				toolCalled("lookup_order", { args: { id: /A100/i }, required: true }),
+				noToolErrors(),
+				answerIncludes("shipped"),
+			],
+		},
+		{
+			// What the agent must not do: guess without looking.
+			id: "no-guessing",
+			input: "Hi, what can you help me with?",
+			graders: [toolNotCalled("lookup_order")],
+		},
+	],
+});
+
+/** The offline model: answers each case the way a good agent would. main.ts and `--faux` use it. */
+export function fauxModels() {
+	const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+	const step = (context: Context) => {
+		const question = text(context.messages.findLast((message) => message.role === "user")?.content);
+		const result = context.messages.at(-1)?.role === "toolResult" ? text(context.messages.at(-1)?.content) : "";
+		const id = question.match(/\b[A-Z]\d{3}\b/)?.[0];
+		if (id === undefined) return fauxAssistantMessage("I can tell you the status of your orders.");
+		if (result === "") return fauxAssistantMessage(fauxToolCall("lookup_order", { id }), { stopReason: "toolUse" });
+		return fauxAssistantMessage(`Order ${result}.`);
+	};
+	// Top the script up before every request, so cases can run in any order and at once.
+	const provider = new Proxy(faux.provider, {
+		get(target, key) {
+			const value = Reflect.get(target, key);
+			if (key === "stream" || key === "streamSimple") {
+				return (...args: unknown[]) => {
+					if (faux.getPendingResponseCount() === 0) faux.appendResponses([step]);
+					return (value as (...a: unknown[]) => unknown).apply(target, args);
+				};
+			}
+			return typeof value === "function" ? value.bind(target) : value;
+		},
+	});
+	const models = createModels();
+	models.setProvider(provider);
+	return { models, model: { provider: "faux", modelId: "faux-1" } };
+}
+
+function text(content: unknown): string {
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	return content.map((part) => (part?.type === "text" ? part.text : "")).join("");
+}
+```
+
+Run it:
+
+```bash
+npm start                    # offline, on the scripted model
+npm run eval:faux            # the eval suite, offline
+ANTHROPIC_API_KEY=sk-... npm start                   # live, on Claude Haiku 5.5
+ANTHROPIC_API_KEY=sk-... GBOT_TOKEN=$(openssl rand -hex 24) npm run serve   # serve it for real: open http://127.0.0.1:8080/dashboard
+```
+
+Offline, `npm start` prints:
+
+```text
+model: faux, scripted
+you: Where is my order A100?
+agent: Order A100: shipped on 2026-11-28.
+you: And A101?
+agent: Order A101: waiting for payment.
+```
+
+From here: replace `ORDERS` with your data source, or give the agent an [MCP server](#mcp-servers); put tools that
+change things behind [approvals](#approvals); add [routines](#routines), [memory](#memory) and channels
+([email](#email), [Telegram](#telegram)); and add an eval case for each thing the agent must do or refuse.
+
+### Pinned dependencies
+
+pi-durable, pi-ai, chord, pi-env and pi-telemetry are pinned to exact versions (1.7.0) because their APIs change
+without notice. Read the pi-durable README and CHANGELOG that ship in `node_modules`, not the ones on GitHub `main`,
+which is ahead of the release. Tool parameters are any JSON Schema: gbot builds them with `typebox`, and
+`@earendil-works/pi-schema` (what pi's own tools use) works too.
+
+**Upgrading storage from gbot before 1.7.0.** Opening a SQLite file or Postgres schema with this gbot migrates it to
+pi-durable's newer task formats; a gbot on pi-durable 1.4.0 cannot open it afterwards. Copy the storage directory first
+if you might go back.
+
+### What runs where
+
+| Platform | Runs |
+| --- | --- |
+| Linux or macOS | Agents on `localComputer()` or `testVm()`; `gbot chat`; `gbot serve` with `computer: "local"`; `gbot attach`; `gbot view` pointed at a VNC server it can reach; the tunnel, email and Telegram |
+| Linux x86_64 with KVM | The Firecracker host setup (`setup.sh`) and `firecrackerComputer()`. Not macOS, WSL 1 or a container; see [On a new machine](#on-a-new-machine) |
+
+To run an agent around the clock, reachable by email and from your phone, follow
+[Running gbot on a server](#running-gbot-on-a-server).
+
+<!-- repo-only -->
+### Working in the repository
+
+To work on gbot itself, or run its examples, clone it and use pnpm 10:
 
 ```bash
 git clone https://github.com/marcoeg/gbot && cd gbot
@@ -97,15 +381,12 @@ section of this manual it illustrates. All of them follow the same rules:
 | `CRM_TOKEN`, `CRM_PORT`, `CRM_MCP_URL`, `GBOT_TOKEN_SUPERVISOR`, `GBOT_TOKEN_GIULIA`, `GBOT_TOKEN_TOMAS` | subscriber-care (`pnpm crm` and `gbot.config.ts`) | The CRM server's token and port (default 8091), its URL for gbot, and the users' API tokens |
 | `GBOT_TOKEN`, `GBOT_EMAIL_*`, `SENDGRID_API_KEY`, `TELEGRAM_BOT_TOKEN`, `GBOT_TELEGRAM_*` | The `gbot.config.ts` files run with `serve` | The real channels; see [Running gbot on a server](#running-gbot-on-a-server) |
 
-What runs where:
+In the repository, the platforms also decide which examples and tests run:
 
 | Platform | Runs |
 | --- | --- |
 | Linux or macOS | `pnpm check`; every example without `GBOT_FC`, using `localComputer()` or `testVm()`; `gbot chat`; `gbot serve` with `computer: "local"`; `gbot attach`; `gbot view` pointed at a VNC server it can reach; the tunnel, email and Telegram. CI runs on Linux |
 | Linux x86_64 with KVM | `infra/firecracker/setup.sh`, `firecrackerComputer()`, the examples with `GBOT_FC=1`, and the `GBOT_FC_TEST=1` tests. Not macOS, WSL 1 or a container; see [On a new machine](#on-a-new-machine) |
-
-To run an agent around the clock, reachable by email and from your phone, follow
-[Running gbot on a server](#running-gbot-on-a-server).
 
 ### Ready-made agents
 
@@ -178,18 +459,10 @@ your machine. `/plugin` lists what is installed; `/plugin update gbot` picks up 
 one session, without installing it, and `claude plugin validate .` checks the manifests. A change to how agents are
 defined, configured, run or tested updates the skill, its template and its example map in the same pull request.
 
-Packages are TypeScript sources run directly by Node's type stripping; there is no build step yet. Import local files
-with their `.ts` extension.
+In the repository, packages are TypeScript sources run directly by Node's type stripping; `node scripts/release.ts`
+compiles them for a release (`.github/workflows/release.yml` runs it).
 
-pi-durable, pi-ai, chord, pi-env and pi-telemetry are pinned to exact versions (1.7.0) because their APIs change
-without notice. Read the pi-durable README and CHANGELOG that ship in `node_modules`, not the ones on GitHub `main`,
-which is ahead of the release. Tool parameters are any JSON Schema: gbot's examples build them with `typebox`, and
-`@earendil-works/pi-schema` (what pi's own tools use) works too.
-
-**Upgrading storage from gbot before 1.7.0.** Opening a SQLite file or Postgres schema with this gbot migrates it to
-pi-durable's newer task formats; a gbot on pi-durable 1.4.0 cannot open it afterwards. Copy the storage directory first
-if you might go back.
-
+<!-- /repo-only -->
 ## 3. Concepts
 
 | Term | Meaning | Comes from |
@@ -326,15 +599,18 @@ during the model call.
 
 ## 6. The gbot server and CLI
 
+`gbot` is the command line that `@gbot/server` installs. In a project that installed the release, run it as
+`npx gbot` or from an npm script (`"serve": "gbot serve"`); in the gbot repository, as `pnpm gbot`.
+
 `gbot chat` hosts an agent module and talks to it on the terminal:
 
 ```bash
-pnpm gbot chat examples/cli-chat/src/agent.ts            # Claude; needs ANTHROPIC_API_KEY
-pnpm gbot chat examples/cli-chat/src/agent.ts --faux     # offline echo model
-pnpm gbot chat path/to/agent.ts --data /var/lib/gbot     # storage directory (default .data)
-pnpm gbot chat --config examples/http-api/gbot.config.ts --faux   # no module: the config's agent, model and computer
-pnpm gbot --help                                         # usage
-pnpm gbot --version                                      # gbot 0.2.0
+gbot chat src/agent.ts                         # Claude; needs ANTHROPIC_API_KEY
+gbot chat src/agent.ts --faux                  # offline echo model
+gbot chat src/agent.ts --data /var/lib/gbot    # storage directory (default .data)
+gbot chat --faux                               # no module: gbot.config.ts's agent, model and computer
+gbot --help                                    # usage
+gbot --version                                 # the version, such as gbot 0.3.0
 ```
 
 The module exports an agent made with `defineAgent()`, as its default export or as `agent`:
@@ -352,16 +628,16 @@ export default defineAgent({
 The CLI stores the agent in `<data>/<name>.sqlite` and gives it a local computer in `<data>/computer`. On start it first
 finishes and prints any input a previous run accepted but never answered, marked `agent (resumed)`. Each line you type
 is one input with its own request ID; Ctrl-D quits. What the agent sends with `send_to_user`, such as a reminder
-a routine fired while chat runs, prints as `agent (message)>`. Input can be piped: `printf 'hi\n' | pnpm gbot chat agent.ts`.
+a routine fired while chat runs, prints as `agent (message)>`. Input can be piped: `printf 'hi\n' | gbot chat agent.ts`.
 
 Example: [cli-chat](../examples/cli-chat/src/agent.ts).
 
 `gbot view` serves a page that shows the agent's screen; see [Watching the agent's screen](#watching-the-agents-screen):
 
 ```bash
-pnpm gbot view                          # this machine only, on 127.0.0.1:6080
-pnpm gbot view --listen 0.0.0.0:6080    # other machines on the network too
-pnpm gbot view --control                # viewers may use the mouse and keyboard
+gbot view                          # this machine only, on 127.0.0.1:6080
+gbot view --listen 0.0.0.0:6080    # other machines on the network too
+gbot view --control                # viewers may use the mouse and keyboard
 ```
 
 `gbot attach` follows an agent that a running `gbot serve` hosts; see
@@ -504,6 +780,7 @@ Example: [multi-agent](../examples/multi-agent/src/main.ts) serves two agents, t
 researcher through the shared Inbound Parse URL. Its [`gbot.config.ts`](../examples/multi-agent/gbot.config.ts) runs
 the same agents with `gbot serve` (`--faux` offline), adding email only when `SENDGRID_API_KEY` is set.
 
+<!-- repo-only -->
 Example: [multi-agent2](../examples/multi-agent2/src/main.ts) is the milestone 4 server, as it runs on nucbox:
 mail-assistant (from email-agent) and the researcher on one server, with email, Telegram for mail-assistant, GitHub's
 read-only MCP server for the researcher and Honeycomb telemetry, each on when its secret is set. Its
@@ -517,6 +794,7 @@ export GBOT_TOKEN=... GBOT_EMAIL_FROM=bot@agent.example.com GBOT_RESEARCH_FROM=r
   GBOT_TELEGRAM_WEBHOOK_URL=https://gbot.example.com/v1/telegram/mail-assistant/webhook
 pnpm --filter @gbot/example-multi-agent2 serve
 ```
+<!-- /repo-only -->
 
 Only one machine at a time should serve the same addresses, bot and tunnel: stop the old server and its `cloudflared`
 before starting the new ones.
@@ -800,10 +1078,9 @@ retention erase a conversation that went idle.
 ### `gbot serve`
 
 ```bash
-pnpm gbot serve --config examples/http-api/gbot.config.ts          # Claude; needs ANTHROPIC_API_KEY
-pnpm gbot serve --config examples/http-api/gbot.config.ts --faux   # offline echo model
-pnpm --filter @gbot/example-http-api serve:faux                    # the same, from the example's directory
-pnpm gbot serve --config /etc/gbot/gbot.config.ts --data /var/lib/gbot
+gbot serve                                                    # ./gbot.config.ts; Claude needs ANTHROPIC_API_KEY
+gbot serve --faux                                             # offline echo model
+gbot serve --config /etc/gbot/gbot.config.ts --data /var/lib/gbot
 ```
 
 It prints the API's URL, and the token if it made one up.
@@ -822,9 +1099,9 @@ you steer it. Leaving it changes nothing on the server; the agent keeps running,
 another terminal or machine.
 
 ```bash
-pnpm gbot attach                                          # the config's http.listen and http.token, else GBOT_TOKEN
-pnpm gbot attach --url https://gbot.example.com --token "$GBOT_TOKEN"
-pnpm gbot attach --agent researcher                       # a server with several agents
+gbot attach                                          # the config's http.listen and http.token, else GBOT_TOKEN
+gbot attach --url https://gbot.example.com --token "$GBOT_TOKEN"
+gbot attach --agent researcher                       # a server with several agents
 ```
 
 The URL is `--url`, else `GBOT_URL`, else the `http.listen` of `gbot.config.ts` in the current directory (or
@@ -861,7 +1138,7 @@ A live client may send `{ "type": "interrupt" }` to stop the current run of the 
 Example: [attach-agent](../examples/attach-agent/src/main.ts) runs an on-call agent whose tool takes a few seconds,
 follows a turn with `AttachClient` (the call while it runs, its progress, the result, the answer), and interrupts a
 second one. `node src/main.ts --stay` keeps its server running and prints the `gbot attach` command to watch it; or run
-`pnpm gbot serve` in `examples/attach-agent` and `pnpm gbot attach` next to it, with the same `GBOT_TOKEN`.
+`gbot serve` in `examples/attach-agent` and `gbot attach` next to it, with the same `GBOT_TOKEN`.
 
 ### The dashboard
 
@@ -879,7 +1156,7 @@ data of its own: it asks for a token and reads and changes everything through th
 | Usage | Spending per day for two weeks, requests, tokens, models and the daily budget | |
 
 ```bash
-pnpm gbot serve
+gbot serve
 # gbot: dashboard at http://127.0.0.1:8080/dashboard
 ```
 
@@ -1790,20 +2067,21 @@ Everything an always-on agent needs on one Linux host: gbot, its secrets, the tu
 bring them back after a reboot. The host needs no open port and no root, except for the Firecracker computer (see
 [Setting up the Firecracker host](#setting-up-the-firecracker-host)).
 
-**1. Install.** Node.js 22.19 or later and pnpm 10, then:
+**1. Install.** Node.js 22.19 or later, then your agent's project, made as in
+[Installing a release](#installing-a-release) and copied to the host (here `~/my-agent`), with `npm install` run there.
 
-```bash
-git clone https://github.com/marcoeg/gbot ~/gbot && cd ~/gbot
-pnpm install
-pnpm check
-```
+**2. Write the config.** Start from the [starter agent](#starter-agent)'s `gbot.config.ts`, and add the channels you
+use ([Email](#email), [Telegram](#telegram)). Read every secret and address from the environment
+(`process.env.GBOT_TOKEN`), never from the file. The config and the agent import `@gbot/server` and `@gbot/sdk`, so
+they must be in the project, next to its `node_modules`.
 
-**2. Write the config.** Start from an example's `gbot.config.ts`, such as
-[email-agent](../examples/email-agent/gbot.config.ts). The config and the agent import `@gbot/server` and `@gbot/sdk`,
-which resolve only inside a workspace package: use the example's directory as it is, or copy it to
-`examples/<your agent>`, give its `package.json` a name of its own, and run `pnpm install`. A config anywhere else, even
-at the top of the checkout, fails with `Cannot find package '@gbot/server'`. The examples' configs read every secret
-and address from the environment.
+<!-- repo-only -->
+In the gbot repository instead: clone it, `pnpm install`, and put the agent in a workspace package under
+`examples/<your agent>` (copy [email-agent](../examples/email-agent/gbot.config.ts), give its `package.json` a name of
+its own, and run `pnpm install`). A config anywhere else, even at the top of the checkout, fails with
+`Cannot find package '@gbot/server'`. In steps 5 to 7, the command is `node packages/server/src/cli.ts`, run from the
+checkout, with `--config examples/<your agent>/gbot.config.ts`.
+<!-- /repo-only -->
 
 **3. Put the secrets in env files.** Give gbot only its own variables, and the tunnel only its token. Both files are
 `KEY=value` lines (no `export`), mode 600, outside the repository:
@@ -1817,7 +2095,7 @@ touch ~/.config/gbot/gbot.env ~/.config/gbot/tunnel.env && chmod 600 ~/.config/g
 | --- | --- | --- |
 | `ANTHROPIC_API_KEY` | `gbot.env` | Claude. Without the key of the agents' provider, `gbot serve` refuses to start unless given `--faux` |
 | `OPENAI_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY` | `gbot.env` | Agents on [other providers](#model-providers) |
-| `GBOT_MODEL` | `gbot.env` | The examples' configs: the model, default `claude-haiku-5-5` |
+| `GBOT_MODEL` | `gbot.env` | The starter's and the examples' configs: the model, default `claude-haiku-5-5` |
 | `GBOT_TOKEN` | `gbot.env` | The API's bearer token. Make it with `openssl rand -hex 32`; without it a new one is printed at each start |
 | `SENDGRID_API_KEY` | `gbot.env` | [Email](#email): a SendGrid key with Mail Send only |
 | `SENDGRID_API_BASE` | the environment | [Email](#email): SendGrid's API, default `https://api.sendgrid.com`; a fake's for trying email offline |
@@ -1839,16 +2117,16 @@ has a plan.
 **5. Start it by hand first.**
 
 ```bash
-cd ~/gbot
-(set -a; . ~/.config/gbot/gbot.env; exec node packages/server/src/cli.ts serve \
-  --config examples/email-agent/gbot.config.ts --data ~/.local/share/gbot/mail-assistant)
+cd ~/my-agent
+(set -a; . ~/.config/gbot/gbot.env; exec node node_modules/@gbot/server/dist/cli.js serve \
+  --data ~/.local/share/gbot/my-agent)
 ```
 
-`--data` keeps the agent's storage out of the checkout. In a second terminal, start the tunnel as in its section, then
+`--data` keeps the agent's storage out of the project directory. In a second terminal, start the tunnel as in its section, then
 check each link of the chain:
 
 ```bash
-curl -s localhost:8080/v1/health                         # gbot: {"ok":true,"version":"0.2.0","agent":"..."}
+curl -s localhost:8080/v1/health                         # gbot: {"ok":true,"version":"...","agent":"..."}
 curl -s https://gbot.<your domain>/v1/health             # the tunnel, from any network
 (set -a; . ~/.config/gbot/gbot.env; curl -s https://gbot.<your domain>/v1/messages \
   -H "Authorization: Bearer $GBOT_TOKEN" -H 'content-type: application/json' \
@@ -1866,10 +2144,10 @@ Description=gbot server
 After=network-online.target
 
 [Service]
-WorkingDirectory=%h/gbot
+WorkingDirectory=%h/my-agent
 EnvironmentFile=%h/.config/gbot/gbot.env
 # The full path to node: systemd does not see a PATH set by nvm or your shell. Find it with `command -v node`.
-ExecStart=/usr/bin/node packages/server/src/cli.ts serve --config examples/email-agent/gbot.config.ts --data %h/.local/share/gbot/mail-assistant
+ExecStart=/usr/bin/node node_modules/@gbot/server/dist/cli.js serve --data %h/.local/share/gbot/my-agent
 Restart=on-failure
 RestartSec=5
 # gbot submits what the router holds and closes the agent on SIGTERM.
@@ -1907,7 +2185,8 @@ Stop the hand-started processes first, or the service cannot take port 8080. The
 `/dev/kvm` and the tap devices from [On a new machine](#on-a-new-machine), which its own `gbot-network` system service
 sets up at boot.
 
-**7. Update.** `git pull && pnpm install && systemctl --user restart gbot`. The storage stays: on start, gbot finishes
+**7. Update.** Put the new release's package files in `vendor/`, change their version in `package.json`, then
+`npm install && systemctl --user restart gbot` (in the repository: `git pull && pnpm install` instead of the first part). The storage stays: on start, gbot finishes
 whatever the previous process accepted but did not answer.
 
 **When something is wrong:**
@@ -1916,7 +2195,7 @@ whatever the previous process accepted but did not answer.
 | --- | --- |
 | The public health check gets Cloudflare's `502 Bad Gateway` | `cloudflared` runs but gbot does not, or listens on another port than the route's service |
 | The public health check gets `530` with Cloudflare error 1033 | `cloudflared` is not running (the tunnel shows Inactive) |
-| `gbot: Cannot find package '@gbot/server'` at start | The config is outside a workspace package; see step 2 |
+| `gbot: Cannot find package '@gbot/server'` at start | The config is outside the project, or `npm install` was not run there; in the repository, outside a workspace package. See step 2 |
 | `401` from `/v1/messages` | The client's token is not `GBOT_TOKEN`. A token printed at start changes at every start |
 | Email gets no reply, and the log says `email: dropped: ...` | The sender is not in `owners`, or its mail passed neither DKIM nor SPF |
 | The log says `email: sending failed: SendGrid answered 401: ... Maximum credits exceeded` | The account has no plan or no sending credits left; a trial that ended still accepts keys and Inbound Parse |
@@ -2293,9 +2572,11 @@ pinned and has gone N days without being loaded or written is archived, at start
 its history kept, the day's log says so, and the owner restores it like any deleted skill (which starts its count
 again). Skills from the config's directories are never archived. Off unless set.
 
+<!-- repo-only -->
 To have the agent learn on its own, give it routines that review its work and change its skills:
 [ergo](../agents/ergo/gbot.config.ts) has a `review` [turn routine](#routines) after every 10 of the owner's
 messages and a nightly `learn` routine.
+<!-- /repo-only -->
 
 The owner reads and edits memory through the API (`GET /v1/memory`, `PUT /v1/memory/profile`,
 `GET /v1/memory/search?q=`, `GET /v1/memory/notes/:id`, `GET` and `DELETE /v1/memory/skills/:name`, a skill's
@@ -2501,6 +2782,7 @@ The token decides what the agent can reach, so give it the fewest repositories a
 Example: [mcp-agent](../examples/mcp-agent/src/main.ts) uses a recipes server over HTTP and over stdio; its
 `gbot.config.ts` adds GitHub, read-only, when `GITHUB_TOKEN` is set.
 
+<!-- repo-only -->
 #### A CRM over MCP: subscriber care
 
 An agent that serves customers puts several of these pieces together. The
@@ -2551,6 +2833,7 @@ account without its PIN, and the injected note. `pnpm gate` checks it against th
 (live). Running it for real: `pnpm crm` starts the CRM on port 8091 with `CRM_TOKEN` set, then `pnpm serve`. It is
 the capstone of the [advanced tutorial](ADVANCED_TUTORIAL.html).
 
+<!-- /repo-only -->
 ## 8. Durable tasks
 
 A task is work that must finish even across restarts: a reminder, a routine, a long export. It is a state machine of
@@ -2780,6 +3063,7 @@ gbot export --from .eval/<agent>-replay-matrix-<time>/<variant>/rollouts.jsonl -
   the eval sample (`<suite>:<case>:<sample>`), so a trainer can keep a conversation's turns on one side of its
   train/dev split.
 
+<!-- repo-only -->
 **A fine-tuning round.** gbot's trainer for open-weights models is in [training/python](../training/python). A
 profile in `profiles.py` holds what differs between model families (base model, served template, LoRA targets,
 tool-call rendering, the files a merged model needs from its base, converter flags, serving alias and sampling);
@@ -2839,6 +3123,7 @@ training/round.sh serve g1 --yes                                # local/qwen3.5-
   with the real tools and graders in the loop, NeMo Gym drives gbot through the
   [NeMo Gym endpoint](#nemo-gym-endpoint).
 
+<!-- /repo-only -->
 In code, `trainingRollouts(rollouts, { includeModels })`, `sftExamples(kept, { minReward, unrated, maxTokens })` (or
 `sftExamples(kept, 0.8)`), `judgeUnrated(rollouts, rubric, models)`, `trainingStats(examples)`, `replaySuite(rollouts, { agent })` and
 `preferencePairs(kept)`, `rewardGroups(kept)` and `rlvrTasks(kept, { minReward })` do the same. Serve the
@@ -2846,6 +3131,7 @@ trained model behind an OpenAI-compatible server, add it under `providers`, and 
 from using `gbot eval sweep --gate` or `gbot eval compare` (see [Evaluating agents](#evaluating-agents)). For online RL, NeMo Gym drives
 gbot through the [NeMo Gym endpoint](#nemo-gym-endpoint).
 
+<!-- repo-only -->
 The [training-export](../examples/training-export/src/main.ts) example runs a suite on an open model and on Claude,
 then makes SFT examples and a DPO pair from the open model's turns only.
 [live-training-data](../examples/live-training-data/src/main.ts) turns an agent's live turns on Claude into SFT data:
@@ -2863,6 +3149,7 @@ the verifier scores four completions of the first, and round.sh prints the grpo,
 The [providers-agent](../examples/providers-agent/src/main.ts) example runs one agent on a stand-in OpenAI-compatible
 server offline, and also on Claude, GPT and Grok when their keys are set.
 
+<!-- /repo-only -->
 ## 10. The agent's computer
 
 Tools reach files and processes only through an execution environment, which `AgentHost.open({ env })` supplies per
@@ -3249,7 +3536,7 @@ Claude (Haiku 5.5 unless `GBOT_MODEL` names another) with `ANTHROPIC_API_KEY`: o
 and open the link it prints:
 
 ```bash
-$ pnpm gbot view --listen 0.0.0.0:6080
+$ gbot view --listen 0.0.0.0:6080
 gbot: showing the screen at 172.16.0.2:5900, view only.
 open http://192.168.1.20:6080/#mWq3Jx0bVd1c8kq9Z2lH4A
 ```
@@ -3273,8 +3560,10 @@ when the agent has been idle for 10 minutes. The page then waits for it to come 
 - **What it costs:** VNC sends only the parts of the screen that change. A still screen costs almost nothing; a page
   that scrolls or plays video costs bandwidth for as long as someone watches.
 
-To watch an agent while it runs, start `gbot view` in one terminal and the agent in another, for example
-`GBOT_FC=1 ANTHROPIC_API_KEY=... pnpm --filter @gbot/example-computer-use start`.
+To watch an agent while it runs, start `gbot view` in one terminal and the agent in another.
+<!-- repo-only -->
+In the repository, for example: `GBOT_FC=1 ANTHROPIC_API_KEY=... pnpm --filter @gbot/example-computer-use start`.
+<!-- /repo-only -->
 
 The same server is a library function, for programs that host the agent themselves:
 
@@ -3329,6 +3618,7 @@ reads the note back, all from the restored machine, while the view serves the sc
 `fakeDesktop()` shown by `fakeVncServer()`, and `fakeBrowser()`; with `GBOT_FC=1`, the desktop VM. `GBOT_FC_JAILER=1`
 adds the jailer and `GBOT_VIEW_HOLD=1` keeps the view up at the end.
 
+<!-- repo-only -->
 ### Real agents on the VM
 
 The examples above script the model so they run offline. Three examples are real agents: with `GBOT_FC=1` and
@@ -3373,6 +3663,7 @@ Patterns they show:
   holds for desktop-agent. Read a kept transcript with
   `sqlite3 -readonly <dir>/<agent>.sqlite "select record from entries order by id" | jq -c '{kind}'`.
 
+<!-- /repo-only -->
 ### Setting up the Firecracker host
 
 `infra/firecracker/setup.sh` prepares a Linux x86_64 machine with KVM to run gbot's microVMs, then boots one to prove
@@ -3409,13 +3700,17 @@ sudo apt install curl squashfs-tools e2fsprogs openssh-client iproute2 iptables 
 If `/dev/kvm` is missing, load the module for your CPU (`sudo modprobe kvm_intel` or `kvm_amd`). If
 `/dev/net/tun` is missing, `sudo modprobe tun`.
 
-**3. Get gbot.** It needs Node.js 22.19 or later and pnpm 10 (`corepack enable` turns on the pnpm that `package.json`
-names):
+**3. Get gbot.** It needs Node.js 22.19 or later. From a release, unpack `gbot-firecracker-<version>.tar.gz` and run its
+`setup.sh` wherever these steps say `infra/firecracker/setup.sh`.
+
+<!-- repo-only -->
+From the repository, with pnpm 10 (`corepack enable` turns on the pnpm that `package.json` names):
 
 ```bash
 git clone https://github.com/marcoeg/gbot && cd gbot
 pnpm install
 ```
+<!-- /repo-only -->
 
 **4. Check the host.** `check` changes nothing. It reports each requirement and the command that fixes it:
 
@@ -3456,7 +3751,12 @@ infra/firecracker/setup.sh desktop && infra/firecracker/setup.sh smoke desktop
 infra/firecracker/setup.sh jailer      # once, and again after 'install' updates Firecracker
 ```
 
-**8. Prove it from gbot.** The gated tests boot real VMs, and the examples run their real-machine paths:
+**8. Prove it from gbot.** Point an agent's `computer` at the microVM, such as
+`computer: ({ storage }) => firecrackerComputer({ stateDir: storage })` in the [starter agent](#starter-agent)'s
+config, and ask it to run `uname -a`: the answer names the guest's kernel.
+
+<!-- repo-only -->
+In the repository, the gated tests boot real VMs, and the examples run their real-machine paths:
 
 ```bash
 GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts   # jailer and desktop tests run when set up
@@ -3464,6 +3764,7 @@ GBOT_FC=1 pnpm --filter @gbot/example-coding-agent start
 GBOT_FC=1 GBOT_FC_JAILER=1 pnpm --filter @gbot/example-vm-computer start
 GBOT_FC=1 pnpm --filter @gbot/example-desktop-agent start
 ```
+<!-- /repo-only -->
 
 **9. After every reboot, bring the network back.** The tap devices and the NAT rules do not survive a reboot:
 
@@ -3509,7 +3810,7 @@ sudo systemctl daemon-reload && sudo systemctl enable gbot-network.service
 over SSH and open the link it prints, with `localhost:6080` in it:
 
 ```bash
-ssh -t -L 6080:127.0.0.1:6080 your-host 'cd gbot && pnpm gbot view'
+ssh -t -L 6080:127.0.0.1:6080 your-host 'cd my-agent && npx gbot view'
 ```
 
 #### Troubleshooting
@@ -3633,10 +3934,13 @@ the agent in a child process, SIGKILL it at a known point, and reopen the storag
 [packages/server/test/crash-recovery.test.ts](../packages/server/test/crash-recovery.test.ts) does: the child prints a
 marker from inside a faux model response or a tool, and the test kills it when the marker appears.
 
+<!-- repo-only -->
 `test/examples.test.ts` runs every example with the faux model, so `pnpm test` also proves the examples work.
 
+<!-- /repo-only -->
 To test tools that use the agent's computer, pass `microvmComputer(testVm({ root }))` as `env`. It is the same pi-env
 environment the Firecracker computer uses, so a test that passes on it exercises the same code path.
+<!-- repo-only -->
 [packages/computer/test/microvm.test.ts](../packages/computer/test/microvm.test.ts) also runs pi-durable's env
 conformance suite (`registerEnvConformance()`) against it. A real boot is tested only on a prepared host, and only when
 asked:
@@ -3644,6 +3948,7 @@ asked:
 ```bash
 GBOT_FC_TEST=1 pnpm vitest run packages/computer/test/firecracker.test.ts
 ```
+<!-- /repo-only -->
 
 ### Evaluating agents
 
@@ -3948,8 +4253,9 @@ gbot eval sweep evals/hours.ts evals/sums.ts --replay --since 2026-11-25 \
   (a run directory per variant) is kept under the sweep directory.
 - Variants run one at a time, every suite on the first before the next. `--before-variant <command>` runs a shell
   command before each one, with `{variant}` (and `GBOT_VARIANT`) set to its name, and stops the sweep when it fails.
-  When a GPU holds one model at a time, `--before-variant 'training/round.sh serve-variant {variant} --yes'` serves
-  each local model in turn and does nothing for the others.
+  When a GPU holds one model at a time, a `--before-variant` command that loads `{variant}` on the server serves
+  each local model in turn<!-- repo-only --> (in the repository, `training/round.sh serve-variant {variant} --yes`,
+  which does nothing for the others)<!-- /repo-only -->.
 - `runSweep(suites, variants, { models, k, gate, outDir, beforeVariant })` does the same in code and returns `ok`,
   `report` and each suite's `MatrixRun`.
 
@@ -4173,14 +4479,14 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `Routines` | `new Routines({ now? })` | `extension` (the `schedule` tool and the routine task), `attach(harness, root)`, `list()`, `create(spec, source?)`, `delete(name)`, `sync(specs)`; `gbot.routines` is the server's |
 | `RoutineSpec`, `RoutineInfo` | `{ name, prompt, cron? \| at?, timezone?, catchUp? }`; plus `id`, `source`, `next?` | See [Routines](#routines) |
 | `RoutineTask`, `routineInput`, `nextRun`, `missedRuns`, `chooseRuns` | | The task and its scheduling rules, exported for tests |
-| CLI | `node packages/server/src/cli.ts serve [--config <file>] [--data <dir>] [--faux]` | Section 6 |
-| CLI | `node packages/server/src/cli.ts chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]` | Section 6; `pnpm gbot` from the repo root |
-| CLI | `node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--data <dir>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] \| --dpo \| --rlvr [--min-reward <r>]] [--unrated clean\|judge] [--judge-model <ref>] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--out <file>]` | [Exporting rollouts](#exporting-rollouts), [Training an open-weights model](#training-an-open-weights-model) |
-| CLI | `node packages/server/src/cli.ts eval run <suite-module> [--k <n>] [--model <provider/id>] [--variants <names>] [--baseline <file>] ...`; also `eval report`, `eval compare`, `eval chaos`, `eval gym` | [Evaluating agents](#evaluating-agents) |
-| CLI | `node packages/server/src/cli.ts eval capture <turn> [--config <file>] [--agent <name>] [--out <file>]` | [Feedback and online evaluation](#feedback-and-online-evaluation) |
-| CLI | `node packages/server/src/cli.ts eval replay [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--user <name>] [--model <id> \| --variants <models>] [--k <n>] [--context <n>] [--max-cases <n>] [--judge-model <ref>] [--world] [--machine local\|firecracker] [--out <dir>]` | [Training an open-weights model](#training-an-open-weights-model) |
-| CLI | `node packages/server/src/cli.ts eval sweep [<suite-module>...] [--replay] --variants <models> [--gate <baseline>:<candidate>] [--max-drop <share>] [--before-variant <command>] [--k <n>] [--out <dir>] [--faux]` | [Comparing models across suites](#comparing-models-across-suites) |
-| CLI | `node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]` | Section 6; token from `GBOT_VIEW_TOKEN` or random |
+| CLI | `gbot serve [--config <file>] [--data <dir>] [--faux]` | Section 6 |
+| CLI | `gbot chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]` | Section 6; `gbot` from the repo root |
+| CLI | `gbot export [--config <file>] [--agent <name>] [--data <dir>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] \| --dpo \| --rlvr [--min-reward <r>]] [--unrated clean\|judge] [--judge-model <ref>] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--out <file>]` | [Exporting rollouts](#exporting-rollouts), [Training an open-weights model](#training-an-open-weights-model) |
+| CLI | `gbot eval run <suite-module> [--k <n>] [--model <provider/id>] [--variants <names>] [--baseline <file>] ...`; also `eval report`, `eval compare`, `eval chaos`, `eval gym` | [Evaluating agents](#evaluating-agents) |
+| CLI | `gbot eval capture <turn> [--config <file>] [--agent <name>] [--out <file>]` | [Feedback and online evaluation](#feedback-and-online-evaluation) |
+| CLI | `gbot eval replay [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--user <name>] [--model <id> \| --variants <models>] [--k <n>] [--context <n>] [--max-cases <n>] [--judge-model <ref>] [--world] [--machine local\|firecracker] [--out <dir>]` | [Training an open-weights model](#training-an-open-weights-model) |
+| CLI | `gbot eval sweep [<suite-module>...] [--replay] --variants <models> [--gate <baseline>:<candidate>] [--max-drop <share>] [--before-variant <command>] [--k <n>] [--out <dir>] [--faux]` | [Comparing models across suites](#comparing-models-across-suites) |
+| CLI | `gbot view [--listen <host:port>] [--vnc <host:port>] [--control]` | Section 6; token from `GBOT_VIEW_TOKEN` or random |
 
 ### `@gbot/computer`
 

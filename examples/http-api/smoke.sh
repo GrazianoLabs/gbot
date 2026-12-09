@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+#
 # A guided check of a running `gbot serve`: each step says what it tests and why, shows the request (copy it to run it
 # yourself), the server's response, and PASS or FAIL. Lesson 6 of docs/TUTORIAL.md explains the same steps.
 #

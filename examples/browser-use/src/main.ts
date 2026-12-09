@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Let an agent browse the web with Claude's browser use tools: it reads pages as accessibility trees with element
 // references, clicks and fills forms by reference, and manages tabs, through gbot's browserUse() extension.
 //

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The config for running this agent for real: `pnpm --filter @gbot/example-rollout-export serve`, then
 // `pnpm --filter @gbot/example-rollout-export export --since 2026-11-01 --out rollouts.jsonl`.
 import { defineConfig } from "@gbot/server";

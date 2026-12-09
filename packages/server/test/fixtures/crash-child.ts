@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Child process for crash tests: admits one input, then hangs at the requested point until the parent kills it.
 //   node crash-child.ts <sqlite path> model   hangs inside the model call
 //   node crash-child.ts <sqlite path> tool    hangs inside the tool call

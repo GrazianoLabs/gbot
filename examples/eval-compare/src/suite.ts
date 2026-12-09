@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // A suite with variants and a committed baseline: a travel assistant, graded on facts and on a JSON plan. The
 // `terse` variant changes the instructions, which breaks the JSON case; `gbot eval run --baseline baseline.json`
 // fails on such a drop, and `--variants default,terse,claude-sonnet-5-5` runs them side by side. `fauxModels()` is

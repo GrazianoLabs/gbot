@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Everything an agent's computer offers through milestone 3, on one machine: a shell and files (pi-durable's coding
 // tools), Claude's browser use and computer use on the same Chrome, a live view of the screen, and snapshot on idle.
 // Between the two requests the machine is saved, as it is after 10 idle minutes, and the second request restores it:

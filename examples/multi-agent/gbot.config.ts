@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // One server, two agents: `gbot serve` in this directory (`gbot serve --faux` for echo models, offline). Over HTTP each
 // agent answers under /v1/agents/<name>/. With SENDGRID_API_KEY set, both also take email, behind a Cloudflare Tunnel:
 // they share the SendGrid domain and its one Inbound Parse URL, and mail to GBOT_EMAIL_FROM reaches the assistant, mail

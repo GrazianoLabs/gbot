@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Changing an agent while it runs. A care desk starts on the instructions in its config. `PUT /v1/definition` gives
 // it new instructions, with a label of the caller's own, and then another model, without a restart: the next message
 // is answered on the new definition, and every answer names the revision it ran on. The change holds across a

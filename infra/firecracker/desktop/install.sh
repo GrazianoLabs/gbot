@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+#
 # Runs as root inside the build VM that `setup.sh desktop` boots on a copy of the tools image. setup.sh copies this
 # directory to /var/tmp/gbot-desktop, with Chrome for Testing's chrome-linux64.zip next to this script.
 # Usage: install.sh SCREEN PACKAGE...   (SCREEN is WIDTHxHEIGHT, such as 1280x800)

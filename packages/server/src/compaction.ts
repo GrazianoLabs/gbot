@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Context management: when the agent's context fills up, older turns are summarized (by Haiku unless the config names
 // another model) and the last turns stay word for word; long tool output goes to a file, and the model gets a preview
 // and an `output_read` tool. Full history stays in the agent's storage. See "Context and compaction" in

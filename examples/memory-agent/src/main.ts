@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Memory across restarts, offline. In the first run the owner tells the agent about themselves; it saves a profile,
 // logs the day and keeps a note. The server stops. In the second run, on the same storage, the profile is in the
 // prompt again and the agent finds the note with full-text search, then loads a skill from ./skills. The model is

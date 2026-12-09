@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 """Fine-tune an open-weights model on the rows prep.py wrote: QLoRA with Unsloth and TRL, checkpoint scoring, merge.
 
 Input is what prep.py wrote in each <run>/train/: train.jsonl and dev.jsonl of {"prompt", "completion", "n_tokens",

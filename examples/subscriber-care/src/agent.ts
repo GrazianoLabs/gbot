@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Vela TV's subscriber care agent. Its CRM tools come from the CRM's MCP server (mcp__crm__*), named in the config;
 // the credit policy is a skill in skills/credit-policy.md.
 import { defineAgent } from "@gbot/sdk";

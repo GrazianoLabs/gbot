@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Training data from live traffic. A shop's assistant runs on Claude and answers its owner four times: the owner rates
 // one answer, corrects another, and says nothing about the rest. The export then shows each step of turning that
 // traffic into SFT data for an open-weights model: Claude's turns are left out until you name them with

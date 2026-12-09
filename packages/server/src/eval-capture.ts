@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // `gbot eval capture <turn>`: turn a live turn, such as one the owner rated badly, into an eval case, so the bad answer
 // becomes a regression test. See "Feedback and online evaluation" in docs/PROGRAMMERS_MANUAL.md.
 import { turnInputs } from "./eval-replay.ts";

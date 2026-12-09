@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Kill a gbot server with SIGKILL in the middle of a turn, start a new one on the same storage, and watch it finish
 // the run. The server process is this same file, started with `--server`.
 //

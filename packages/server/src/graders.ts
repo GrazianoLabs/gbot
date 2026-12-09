@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Graders for eval suites: each scores one sample of a case from 0 to 1 with a reason. See "Evaluating agents" in
 // docs/PROGRAMMERS_MANUAL.md.
 import { spawn } from "node:child_process";

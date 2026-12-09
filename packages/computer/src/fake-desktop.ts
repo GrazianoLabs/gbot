@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 import { crc32, deflateSync } from "node:zlib";
 import type { Desktop, Point } from "./computer-use.ts";
 

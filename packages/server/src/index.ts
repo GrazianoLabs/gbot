@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 export { AgentHost, type AgentHostOptions, type AskResult, type PendingInput } from "./agent-host.ts";
 export {
 	type ApiAgent,

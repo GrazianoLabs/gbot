@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The config `gbot serve` reads from this directory. For real: behind a Cloudflare Tunnel, with a bot made as in the
 // manual's "Telegram" section. Offline: TELEGRAM_API_BASE pointing at `node fake-telegram.ts` (lesson 10 of
 // docs/TUTORIAL.md). Secrets come from the environment.

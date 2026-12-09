@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // A real research agent: Claude browses the web with Chrome on its own desktop VM, through browser use, and writes
 // what it found to a file on that machine with the coding tools. The task: find Firecracker's newest release on
 // GitHub and write a short report. Afterwards this program checks the report itself: it exists, and the version in it

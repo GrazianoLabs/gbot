@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Context management, offline. The agent fetches a 600-line log: the model sees only its start and end, finds the
 // error with output_read, and answers. Then the owner tells it about the servers, one long message at a time, until
 // the context passes the compaction threshold: older turns are summarized and the latest stay word for word, while

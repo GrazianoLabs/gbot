@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // A real coding agent: Claude gets a small project whose tests fail, on a Firecracker microVM of its own, and has to
 // find the bug, fix it, prove the fix with the tests and commit it. Nothing tells it where the bug is. Afterwards this
 // program checks the result itself, in the VM: the tests pass, the work tree is clean, and there is a new commit.

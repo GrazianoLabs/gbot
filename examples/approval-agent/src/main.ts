@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Approval gates end to end, offline. The owner asks for two posts over the HTTP API. Each publish_post call waits
 // for the owner: the first request goes to Telegram (this program plays the Bot API) and the owner taps Approve; the
 // second the owner denies through the API. The agent is the example's own, with a scripted model unless

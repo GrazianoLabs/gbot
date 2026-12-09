@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // OAuth sign-in for remote MCP servers (refreshingToken() in oauth.ts is the hand-made alternative). gbot is the OAuth client: it finds the server's authorization server, registers
 // itself there when the server allows it (dynamic client registration), and keeps each user's tokens, encrypted with
 // AES-256-GCM under GBOT_SECRET_KEY, in `<storage>/oauth/<agent>.enc`. A user who has not signed in gets a link; the

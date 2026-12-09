@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The NeMo Gym agent endpoint, offline. A stand-in Gym resources server rewards an answer that contains the task's
 // `expected_answer`; gbot serves the agent with `gym` set, and two Gym input lines are posted to
 // `/v1/agents/capitals/gym/run`, as NeMo Gym would. Each runs on a fresh copy of the agent in a simulated world, so the

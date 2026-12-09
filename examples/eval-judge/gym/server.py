@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 """A tiny NeMo Gym-style resources server: POST /verify scores an agent's reply.
 
 It gets the task's fields (here `order_id`) with `responses_create_params` and `response`, the turn as a rollout,

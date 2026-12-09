@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Telemetry, cost and the daily budget, offline. The program plays an OTLP collector (what Honeycomb receives) and
 // prints the spans gbot sends it, reads Prometheus metrics from GET /metrics and the agent's spending from
 // GET /v1/usage, and shows the budget stopping background work while the owner still gets answers.

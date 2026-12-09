@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // An MCP server behind OAuth 2.1, with its own authorization server, for the tests: discovery, dynamic client
 // registration, the authorization code flow with PKCE, and refresh. `whoami` says whose token called it. The test plays
 // the browser: it opens the sign-in link with `&as=<name>`, the account that signs in, and follows the redirect.

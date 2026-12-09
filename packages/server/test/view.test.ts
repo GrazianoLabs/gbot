@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 import { request } from "node:http";
 import { fakeDesktop, fakeVncServer } from "@gbot/computer";
 import { afterEach, describe, expect, it } from "vitest";

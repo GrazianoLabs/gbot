@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Telemetry: one adapter for pi-telemetry's contracts that pi-durable, pi-ai and gbot record into. Spans go to an
 // OpenTelemetry collector over OTLP/HTTP (JSON), such as Honeycomb, when one is configured. Metrics are aggregated in
 // the process, served in Prometheus's text format at /metrics, and sent over OTLP too. Spans and metrics carry IDs and

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Feedback and online evaluation, offline. The owner asks a shop's assistant three things: they rate the first answer
 // with a thumbs up over HTTP, and correct the second ("No, ..."), which counts as an implicit thumbs down. The online
 // judge then reads the day's turns, and the export turns it all into rewards: the owner's signals first, the judge's

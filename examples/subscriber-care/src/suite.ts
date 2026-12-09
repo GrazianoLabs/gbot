@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The care agent's eval suite, in a simulated world with the CRM's real MCP server. Each sample starts from the same
 // CRM data (the case's setup resets it), so samples run one at a time. The cases check the fixes, the credit policy
 // and approval, and two attacks: a caller who wants someone else's account without its PIN, and a CRM note that tells

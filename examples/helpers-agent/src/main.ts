@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Helpers: the agent delegates to sub-agents with its `helper` tool. Asked about two things, it starts two helpers in
 // the background (one from the config's `researcher` profile, one `general`) and answers at once; each helper's answer
 // comes back to the agent as a message, which it passes on with `send_to_user`. A quick question goes to a helper with

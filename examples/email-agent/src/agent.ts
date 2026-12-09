@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // An assistant you email. Its answers come back as replies; send_to_user messages arrive as new emails.
 import { defineAgent } from "@gbot/sdk";
 

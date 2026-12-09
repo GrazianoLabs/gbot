@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // A small agent that NeMo Gym drives through gbot's Gym endpoint.
 import { defineAgent } from "@gbot/sdk";
 

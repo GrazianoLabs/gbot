@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The process a durability eval kills: it hosts one sample's agent on the sample's storage and sends the case's
 // messages, and SIGKILLs itself right after its n-th event (a storage commit or a recorded side effect). Run by
 // `runChaos()`; the argument is the JSON of a `ChaosChild`.

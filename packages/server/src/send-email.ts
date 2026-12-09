@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The `send_email` tool: the agent emails people other than the owner. Addresses on the config's allowlist, within
 // the daily caps, are sent at once; anything else waits for the owner's approval. Every email is recorded, and replies
 // from its recipients come back to the agent as untrusted mail. See "Emailing other people" in

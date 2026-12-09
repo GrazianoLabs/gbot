@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // `gbot serve` in this directory runs the on-call agent; `gbot attach` in another terminal follows it.
 import { defineConfig } from "@gbot/server";
 import agent from "./src/agent.ts";

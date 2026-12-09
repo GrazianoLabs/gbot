@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Clean computers for eval suites: a machine is prepared once per run, and each sample gets a copy of it, so no
 // sample sees another's files. See "Clean computers" in docs/PROGRAMMERS_MANUAL.md.
 import { execFile } from "node:child_process";

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The live view: a web page that shows the agent's screen, through noVNC and a WebSocket bridge to the desktop's VNC
 // server. See "Watching the agent's screen" in docs/PROGRAMMERS_MANUAL.md.
 import { randomBytes, timingSafeEqual } from "node:crypto";

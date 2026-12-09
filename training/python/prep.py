@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 """Render gbot's SFT export into prompt/completion rows for training an open-weights model.
 
 Reads the chat records `gbot export --sft` writes ({messages, tools, metadata}: a system message, the conversation,

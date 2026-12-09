@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 """Verifiable rewards for RL on gbot's tasks: score a model's completion against what a verified turn did.
 
 `gbot export --rlvr` writes one task per step of a turn that passed its checks (reward 1 by default): {messages,

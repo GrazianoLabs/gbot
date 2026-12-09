@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // An MCP server on the agent's own machine. With `runOn: "computer"`, gbot starts the server's `command` inside the
 // machine over SSH at its first call, runs its `install` once (the machine's disk keeps what it installed), and gives
 // it only its `env` and the secrets it names: here NOTES_TOKEN, and not the Anthropic key gbot holds. When the machine

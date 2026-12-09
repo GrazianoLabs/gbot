@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The config for running this agent for real: `pnpm --filter @gbot/example-feedback-agent serve`. Rate its answers
 // with the Telegram buttons, a +1 or -1 email reply, or `POST /v1/feedback`; then
 // `pnpm --filter @gbot/example-feedback-agent sft` writes the well-rated turns as SFT JSONL, and

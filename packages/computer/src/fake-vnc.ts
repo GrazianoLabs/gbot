@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 import { createServer, type Socket } from "node:net";
 import type { FakeDesktop } from "./fake-desktop.ts";
 

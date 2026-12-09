@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // An eval suite for researcher, the live agent from multi-agent: careful answers that say how sure they are, short
 // enough to read on a phone, including a question nobody can answer, a false premise, a follow-up and an email. It
 // runs the agent as the live config does (on GBOT_MODEL, default Claude Haiku 5.5, where the module says Sonnet) in a

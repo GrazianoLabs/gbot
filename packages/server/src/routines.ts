@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Routines: prompts the agent runs on a cron schedule, once at a set time, or after every so many of the owner's
 // messages. A timed routine is a durable pi-durable task that sleeps until its next run, so it survives restarts and
 // needs no process while it waits; a turn routine counts answered messages in a stored document. See "Routines" in

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The live view page: asks the server whether its token is good and whether viewers may take control, then shows
 // the screen with noVNC, reconnecting whenever the connection drops (for example while the VM restarts).
 import RFB from "/novnc/core/rfb.js";

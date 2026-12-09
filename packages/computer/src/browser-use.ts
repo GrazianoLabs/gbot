@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 import type { Context } from "@earendil-works/chord/context";
 import {
 	defineExtension,

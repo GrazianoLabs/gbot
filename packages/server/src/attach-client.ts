@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The network side of `gbot attach`: a client of a running gbot server's API that follows one conversation live and
 // steers it. It has no terminal code, so programs and tests can use it too. See "Attaching to a running agent" in
 // docs/PROGRAMMERS_MANUAL.md.

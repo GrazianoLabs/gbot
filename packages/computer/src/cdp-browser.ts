@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Context } from "@earendil-works/chord/context";
 import type { Browser, BrowserCall, BrowserInputs, BrowserResult, BrowserTarget } from "./browser-use.ts";

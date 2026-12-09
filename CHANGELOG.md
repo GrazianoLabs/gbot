@@ -6,6 +6,20 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+## 0.3.0 (2026-12-09)
+
+- **Library release.** Each release now carries what a project needs to use gbot without cloning the repository:
+  `gbot-sdk`, `gbot-computer` and `gbot-server` as npm tarballs compiled to JavaScript with type declarations (the
+  `gbot` command included), `gbot-firecracker` with the microVM host's `setup.sh` and desktop image files,
+  `gbot-docs` with the Programmer's Manual and the architecture (no examples, Ergo or training code), and
+  `SHA256SUMS`. `node scripts/release.ts` builds them, and the release workflow attaches them. A project installs the
+  packages from a `vendor/` directory with npm (pnpm with two overrides); see "Installing a release" in the manual.
+- **Starter agent in the manual.** "Starter agent" lists a complete small agent (package.json, agent, config, a
+  program that runs it, an eval suite) that runs offline on a scripted model, then live on Claude. The manual's
+  server, CLI and Firecracker steps now read for a project that installed the release, with the repository's way
+  kept beside them.
+- **Copyright.** Every source file starts with "Copyright (c) 2026 Graziano Labs Corp. All rights reserved.", and the
+  packages carry `COPYRIGHT`.
 - **Install Ergo and run it in the background with the `ergo` command.** `agents/ergo/install.sh` installs the
   packages and runs `ergo setup`, which asks for the API key, model, network access, time zone and (Linux x86_64)
   the microVM, writes `~/.ergo/.env` (mode 600, with a new token), puts `ergo` in `~/.local/bin`, and starts Ergo.

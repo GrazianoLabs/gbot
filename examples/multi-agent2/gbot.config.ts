@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The milestone 4 server: the two live agents, mail-assistant (from examples/email-agent) and researcher (from
 // examples/multi-agent), on one server behind a Cloudflare Tunnel. `gbot serve` in this directory (`gbot serve --faux`
 // for echo models, offline). Each channel and extra turns on when its secret is set: email with SENDGRID_API_KEY (one

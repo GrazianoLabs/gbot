@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The gbot dashboard: one page over the server's HTTP and WebSocket API. It keeps the token in this tab (or, when
 // asked, in localStorage), and every number on it comes from a `/v1/agents/<name>/...` route. Text from the agent and
 // its users is only ever set with textContent; the agent's chat messages go through markdown.js, which builds its

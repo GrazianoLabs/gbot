@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The audit trail of one agent: who changed what about it, and when. Each event is an entry in a conversation of
 // its own, which nothing else writes to and erasure never touches, and carries the hash of the event before it, so a
 // removed or altered event breaks the chain. Events describe administrative changes (the agent's definition, its

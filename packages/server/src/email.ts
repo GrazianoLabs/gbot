@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The email channel, through Twilio SendGrid: Inbound Parse posts each email to a webhook, and the Mail Send API sends
 // the agent's answers. See "Email" in docs/PROGRAMMERS_MANUAL.md.
 import { timingSafeEqual } from "node:crypto";

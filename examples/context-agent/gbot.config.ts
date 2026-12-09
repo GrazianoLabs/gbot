@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The config for running this agent for real: `pnpm --filter @gbot/example-context-agent serve`.
 import { defineConfig } from "@gbot/server";
 import agent from "./src/agent.ts";
