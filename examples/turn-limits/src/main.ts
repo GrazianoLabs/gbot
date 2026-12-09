@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // A cap on what one turn may do. The agent has a `drawer` tool that always says to look in the next drawer, so a
 // model that trusts it would open drawers forever. `limits: { maxSteps: 3 }` lets a turn make three model requests:
 // a question answered within them goes through, and the one that keeps opening drawers ends `unanswered` with the

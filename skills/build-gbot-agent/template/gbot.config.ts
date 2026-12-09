@@ -1,4 +1,6 @@
-// The config for running this agent for real: `pnpm --filter @gbot/example-my-agent serve`.
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
+// The config for running this agent for real: `npm run serve` (`pnpm serve` in the gbot repository).
 import { defineConfig } from "@gbot/server";
 import agent from "./src/agent.ts";
 

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // A real computer use agent: Claude works a desktop the way a person does, by looking at screenshots and using the
 // mouse and keyboard, with no shell and no browser API. The task: open Chrome from the panel and fill in a sign-up
 // form on a small web site that this program serves inside the VM. Afterwards the program checks the site's own

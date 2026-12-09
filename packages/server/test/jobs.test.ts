@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { computerUse } from "@gbot/computer";

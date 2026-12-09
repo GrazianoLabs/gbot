@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { EnvTarget } from "@earendil-works/pi-durable";

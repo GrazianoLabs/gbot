@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The people an agent serves. Each user has a role (owner, member or guest) and the addresses that identify them on
 // each channel: email addresses, Telegram user IDs, an API token. Each user talks to the agent in a conversation of
 // their own, so users see neither each other's messages nor each other's context; what the agent knows (notes, skills,

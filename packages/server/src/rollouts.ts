@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Rollout export: the agent's stored history as NeMo Gym rollout JSONL, one line per turn, built on demand from the
 // pi-durable transcript. A turn starts at an input (a message, a batch of messages, or a routine) and holds what the
 // agent did until the next input. See "Exporting rollouts" in docs/PROGRAMMERS_MANUAL.md.

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // What `gbot attach` shows, as pi-tui components: the transcript so far, what the agent is doing now, and requests
 // waiting for the owner. It holds no terminal and no connection, so it renders the same in tests at any width.
 import {

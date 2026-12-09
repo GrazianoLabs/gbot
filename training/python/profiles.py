@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 """What the trainer needs to know about a model family, in one place: prep.py and train.py take --profile.
 
 A profile names the base model, the chat template the model is served with (the one prep.py renders through and

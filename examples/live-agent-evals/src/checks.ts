@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // What both suites share: graders for the format the live agents promise, and the scripted model that plays an agent
 // offline, one step per request.
 import type { Context } from "@earendil-works/pi-ai";

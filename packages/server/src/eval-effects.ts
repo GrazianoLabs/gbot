@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Side effects an eval can count: a tool calls `recordEffect(key)` when it does something that must happen once, such
 // as sending an invoice. In an eval sample the key is appended to the sample's ledger, which survives a killed
 // process, and `effectsOnce()` fails a key recorded twice. Outside an eval it does nothing. See "Durability evals" in

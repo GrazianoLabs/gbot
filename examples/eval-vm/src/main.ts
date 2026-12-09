@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Evaluate an agent on clean machines (src/suite.ts): two cases, two samples each, every sample on its own copy of a
 // machine prepared once, graded by commands run on that machine after the agent is done.
 // Live: GBOT_FC=1 and ANTHROPIC_API_KEY on a host prepared by `infra/firecracker/setup.sh` (tools image; GBOT_FC_JAILER=1

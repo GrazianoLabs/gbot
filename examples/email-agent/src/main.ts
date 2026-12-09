@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The email channel end to end, offline: this program plays both SendGrid (a fake Mail Send API that prints what it
 // is asked to send) and the owner (it posts emails to the server's Inbound Parse webhook, the way SendGrid does).
 // The agent is the example's own, with an echo model unless ANTHROPIC_API_KEY is set.

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Give an agent a machine of its own. Its tools (pi-durable's read, write, edit and bash) run there through pi-env's
 // daemon; the machine boots at the first tool call. When idle it is saved, memory included, and the next tool call
 // restores it with its processes as they were. Here the example saves it on purpose between two questions.

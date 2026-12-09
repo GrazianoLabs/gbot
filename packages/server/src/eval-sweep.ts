@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Model sweeps: several suites, each run on several variants (usually models), in one report, with an optional gate
 // that a candidate does not fall behind a baseline on any suite. This is how a fine-tuned model is compared with the
 // model it started from and with a hosted one. See "Comparing models across suites" in docs/PROGRAMMERS_MANUAL.md.

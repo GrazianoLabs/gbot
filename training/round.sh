@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+#
 # One fine-tuning round of an open-weights model (Qwen3.5 9B by default) on gbot's training data, on the GPU machine:
 # run it there (GBOT_TRAIN_HOST=local, from a gbot checkout), or from another machine over ssh, when it copies gbot's
 # trainer (training/python) there before each step that uses it. Every step is separate, and each one that loads the

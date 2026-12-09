@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 import { defineTask, defineTool } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";

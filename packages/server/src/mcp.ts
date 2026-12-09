@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // MCP servers as the agent's tools. gbot is the MCP client: each tool of a configured server becomes a durable tool
 // named `mcp__<server>__<tool>`. Servers are remote (Streamable HTTP) or, when the config gives a `command`, programs
 // over stdio: child processes on the host, or with `runOn: "computer"`, programs on the agent's machine over SSH. Their output reaches the model marked as untrusted. See "MCP servers" in

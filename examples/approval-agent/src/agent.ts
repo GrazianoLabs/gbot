@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // An agent with a tool the owner must approve: publish_post asks the owner first, every time.
 import { defineTool } from "@earendil-works/pi-durable";
 import { defineAgent, requireApproval } from "@gbot/sdk";

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The simulated world of an eval sample: the agent hosted as `gbot serve` hosts it (routines, approvals, send_email,
 // memory, ...), on a clock the runner moves, with SendGrid and Telegram replaced by fakes that record what was sent,
 // approvals answered by a policy, and an optional simulated user. See "A simulated world" in

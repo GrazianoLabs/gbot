@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+#
 # Waits up to 10 s for the X server on $DISPLAY (default :0) to accept clients.
 display=${DISPLAY:-:0}
 tries=0

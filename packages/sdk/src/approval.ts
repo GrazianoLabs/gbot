@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 
 /** How a tool that needs the owner's approval waits for it. */

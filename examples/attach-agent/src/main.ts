@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Attach to a running agent: a gbot server runs the on-call agent (src/agent.ts), and a client follows its
 // conversation live through the same API `gbot attach` uses. It sees the tool call while it runs (with its progress
 // output), the result, and the answer; then it starts a second check and interrupts it.

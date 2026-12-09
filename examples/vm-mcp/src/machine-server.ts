@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // A small MCP server over stdio, for the machine: `machine_info` says where it runs, as whom, and which of its
 // environment variables it was given. gbot starts it on the agent's machine with `runOn: "computer"`.
 import { hostname, userInfo } from "node:os";

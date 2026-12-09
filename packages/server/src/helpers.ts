@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Helpers: sub-agents the agent starts with its `helper` tool. Each is its own conversation, owned by the agent's main
 // conversation, with a profile from the config (or the built-in `general` on Claude Haiku 5.5). A helper works in the
 // background, and its answer comes back to the agent as a message once it arrives; `wait: true` gets it at once. Helpers

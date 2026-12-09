@@ -1,6 +1,6 @@
 {
 	"name": "gbot",
-	"version": "0.2.0",
+	"version": "0.3.0",
 	"private": true,
 	"type": "module",
 	"description": "A server for durable, always-on AI agents built on pi-durable",

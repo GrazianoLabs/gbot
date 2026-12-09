@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Ask a durable agent one question. Uses Anthropic when ANTHROPIC_API_KEY is set, otherwise a scripted faux model.
 // Run it twice: the second run finds the stored answer by request ID instead of asking the model again.
 import { mkdir } from "node:fs/promises";

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Users at run time. A help desk in front of the agent makes a user for each customer as they arrive:
 // `PUT /v1/users/<name>` gives the customer a conversation of their own, a role and a daily budget, kept in the
 // agent's storage. The desk holds the server's token and writes as each customer (`"user": "<name>"`), so customers

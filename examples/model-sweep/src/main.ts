@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Comparing a fine-tuned model with the model it started from, and with Claude, on several suites at once.
 // `runSweep()` runs two suites on three models, two samples each, writes one report, and gates the fine-tuned model:
 // it must not fall behind the base model by more than 5% on any suite. `gbot eval sweep <suite>... --variants

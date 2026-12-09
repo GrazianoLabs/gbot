@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Gate an agent on a baseline, and compare variants (src/suite.ts): run the suite and compare it with the committed
 // baseline.json, then run the `default` and `terse` variants side by side and gate `terse` too, which fails. Live
 // with ANTHROPIC_API_KEY on Claude Haiku 5.5 (GBOT_MODEL picks another); offline a scripted model.

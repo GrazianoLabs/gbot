@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Regression gates and variants for eval suites: compare a run with a saved baseline and fail on a drop, and run one
 // suite over several variants (model, instructions, tools) side by side. See "Baselines and variants" in
 // docs/PROGRAMMERS_MANUAL.md.

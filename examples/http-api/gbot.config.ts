@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The config `gbot serve` reads from this directory. Paths are relative to this file.
 import { defineConfig } from "@gbot/server";
 import agent from "./src/agent.ts";

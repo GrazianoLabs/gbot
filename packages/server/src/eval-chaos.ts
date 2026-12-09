@@ -1,16 +1,19 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Durability evals: run each sample in a child process and SIGKILL it at random points (right after a storage commit
 // or a recorded side effect), restart it on the same storage until it finishes, then grade as usual, with
 // `effectsOnce()` to check no side effect happened twice. See "Durability evals" in docs/PROGRAMMERS_MANUAL.md.
 import { spawn } from "node:child_process";
 import { mkdir } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { extname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Models } from "@earendil-works/pi-ai/models";
 import type { ModelRef } from "@earendil-works/pi-durable";
 import { type RunSuiteOptions, runSuite, type Suite, type SuiteRun } from "./eval.ts";
 import type { ChaosChild } from "./eval-chaos-child.ts";
 
-const CHILD = fileURLToPath(new URL("./eval-chaos-child.ts", import.meta.url));
+// The child is a .ts file in the repository and a .js file in the built package.
+const CHILD = fileURLToPath(new URL(`./eval-chaos-child${extname(import.meta.url)}`, import.meta.url));
 
 export interface ChaosOptions extends Omit<RunSuiteOptions, "models" | "drive" | "variant"> {
 	/** Kills per sample. Default 3. */

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 """A command grader: gbot writes the sample as JSON on stdin and reads {"score", "reason"} from the last stdout line.
 
 It checks the file the agent wrote in its working directory: receipt.txt names the bread and the right total.

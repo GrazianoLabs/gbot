@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The config for running this agent for real: `pnpm --filter @gbot/example-approval-agent serve`. Approval requests
 // go to the owner on Telegram (with Approve and Deny buttons); set it up as in the manual's "Telegram" section.
 import { defineConfig } from "@gbot/server";

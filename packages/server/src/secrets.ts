@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Secrets kept out of the agent's context. The config names each secret and the environment variable that holds it;
 // the agent uses it by placeholder (`$GBOT_SECRET_GITHUB`) in the tools allowed to, and never sees the value: shell
 // tools source a file on the agent's computer that exports the variables, other tools get the placeholder replaced in

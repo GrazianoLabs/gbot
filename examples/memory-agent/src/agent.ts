@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // A personal assistant that remembers: gbot's memory tools and sections are on for every agent unless the config says
 // `memory: false`.
 import { defineAgent } from "@gbot/sdk";

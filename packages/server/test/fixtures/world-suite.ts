@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // A suite with a world, which runChaos() refuses.
 import { defineAgent } from "@gbot/sdk";
 import { answered, defineSuite } from "../../src/index.ts";

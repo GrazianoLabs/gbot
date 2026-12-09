@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 import { type ConversationId, GenerationTask, type HookRegistration, hook } from "@earendil-works/pi-durable";
 
 // Conversations whose current batch of tool calls has a failed computer or browser action. Claude plans a batch as

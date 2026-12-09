@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The config `gbot serve` reads from this directory. For real: behind a Cloudflare Tunnel, with SendGrid set up as in
 // the manual's "Email" section (and optionally a Telegram bot). Offline: SENDGRID_API_BASE pointing at
 // `node fake-sendgrid.ts` (lesson 9 of docs/TUTORIAL.md). Secrets come from the environment.

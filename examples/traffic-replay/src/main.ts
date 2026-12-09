@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Replaying live traffic to teacher models. A shop's assistant answers its owner three times on Claude Haiku 5.5; the
 // owner says nothing about the answers. `replaySuite()` turns those live requests into eval cases, and the run answers
 // each of them again on two teachers, two samples each, with an LLM judge scoring every answer. The judged answers

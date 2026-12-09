@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Run my-agent end to end: start the server from gbot.config.ts on a temporary storage, ask over the HTTP API, print
 // the answers. Offline it uses the suite's scripted model; with ANTHROPIC_API_KEY it uses Claude Haiku 5.5
 // (GBOT_MODEL picks another).

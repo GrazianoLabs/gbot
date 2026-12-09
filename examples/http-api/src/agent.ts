@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The agent this example's server hosts.
 import { defineAgent } from "@gbot/sdk";
 

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Reinforcement learning with verifiable rewards (RLVR), planned offline. An eval suite runs four samples of an open
 // model (scripted here) on a task that needs a tool; its graders give each sample a reward. Grouped by request, the
 // rewards give GRPO's advantages (which samples beat their group). The verified sample becomes RLVR tasks, one per

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Launch a headless Chrome for the CDP tests: GBOT_TEST_CHROME, else a Playwright Chromium, else the system's Chrome.
 // Each runs as a separate headless instance with a fresh profile in /tmp, so a Chrome the user has open is not touched.
 import { type ChildProcess, spawn } from "node:child_process";

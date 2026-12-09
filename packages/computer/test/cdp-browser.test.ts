@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // cdpBrowser against a real headless Chrome. Skipped when no Chrome is found (set GBOT_TEST_CHROME to point at one).
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";

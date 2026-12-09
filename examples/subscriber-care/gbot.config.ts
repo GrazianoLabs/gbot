@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The config for running the care agent for real. Start the CRM first (`pnpm crm`, with CRM_TOKEN set), then
 // `pnpm serve`. Subscribers talk to the agent through the operator's app, each with an API token of their own; the
 // supervisor approves credits on Telegram or through the API.

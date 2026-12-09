@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 import { defineAgent } from "@gbot/sdk";
 import { describe, expect, it } from "vitest";
 import { captureCase, ROLLOUT_SCHEMA, type Rollout, replaySuite, turnInputs } from "../src/index.ts";

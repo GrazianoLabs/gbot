@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // One agent, three people. Marco is the owner, Ann a member, Gus a guest; each has an API token and talks to the agent
 // in a conversation of their own, so none sees another's messages. Ann may use the family calendar tool; Gus, a
 // guest, only talks, and a call to the calendar from his conversation is refused whatever the model asks. Ann's token

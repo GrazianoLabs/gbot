@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Two users, one machine. Marco is the owner and Ann a member; each asks the agent to show where it works. Marco's
 // tools run as the machine's own account; Ann's run as the Linux account gbot-ann, made at her first tool call, in
 // working directories under /home/gbot-ann, which only she can read. `computerPerUser: "vm"` would give each user a

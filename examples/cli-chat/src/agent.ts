@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // An agent module for the gbot CLI: `gbot chat <this file>` hosts the default export.
 import { defineAgent } from "@gbot/sdk";
 

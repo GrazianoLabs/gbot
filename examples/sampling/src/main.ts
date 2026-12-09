@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Sampling settings. A care desk is defined with `sampling: { temperature: 0, maxTokens: 400 }`: gbot sends the
 // settings with every model request, they are part of the definition's revision, and each turn's rollout says which
 // settings it ran with. `PUT /v1/definition` changes them while the agent runs, and the audit trail names who did.

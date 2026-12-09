@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Evaluate an agent: run the shop assistant's suite (src/suite.ts) twice per case, each sample on a fresh storage and
 // working directory, grade it, and print the report; then write the suite as NeMo Gym JSONL and read it back.
 // Offline the model is scripted and gets one basket wrong, so pass@2 and pass^2 differ. With ANTHROPIC_API_KEY it is

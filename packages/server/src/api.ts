@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The HTTP and WebSocket API of `gbot serve`. See "The gbot server" in docs/PROGRAMMERS_MANUAL.md.
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";

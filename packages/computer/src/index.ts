@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 export {
 	BROWSER_INPUTS,
 	BROWSER_NOT_EXECUTED,

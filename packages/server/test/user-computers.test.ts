@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { accountOf, type UserConversations, userComputers } from "../src/index.ts";

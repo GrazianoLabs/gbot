@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Model providers: which ones gbot registers, OpenAI-compatible servers from the config (vLLM, Ollama, llama.cpp,
 // LM Studio), and the check at start that every model the config names exists and has credentials. See "Model
 // providers" in docs/PROGRAMMERS_MANUAL.md.

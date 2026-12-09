@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // A minimal client for the Chrome DevTools Protocol over one WebSocket, with flattened sessions for targets.
 
 type Listener = (params: Record<string, unknown>, sessionId: string | undefined) => void;

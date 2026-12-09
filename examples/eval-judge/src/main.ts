@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Evaluate a support agent with an LLM judge and a NeMo Gym verifier (src/suite.ts): three customer emails, two
 // samples each. This starts gym/server.py, a resources server in Python, and grades each reply with its /verify too;
 // without python3 the judge grades alone. Live with ANTHROPIC_API_KEY: Claude Haiku 5.5 answers (GBOT_MODEL picks

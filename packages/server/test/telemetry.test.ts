@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 import type { SpanAttributes, SpanStatus } from "@earendil-works/pi-telemetry";
 import { createTelemetryAdapterConformance, type TelemetryAdapterFixture } from "@earendil-works/pi-telemetry/testing";
 import { describe, expect, it } from "vitest";

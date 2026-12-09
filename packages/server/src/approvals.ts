@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Approval gates: a tool marked with `requireApproval()` (or named in the config's `approvals.tools`) asks the owner
 // before each call, and runs only once they approve. The request is stored, so it survives restarts, and the owner
 // answers with Telegram buttons, an email reply, the HTTP API or `gbot chat`. See "Approvals" in

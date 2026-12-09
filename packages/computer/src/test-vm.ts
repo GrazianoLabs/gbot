@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { localDaemon } from "@earendil-works/pi-env";

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { EnvTarget } from "@earendil-works/pi-durable";

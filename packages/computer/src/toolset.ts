@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 import type { Models } from "@earendil-works/pi-ai/models";
 
 /** The tool type of Claude's computer use toolset, the only form of computer use Claude Opus 5.5 accepts. */

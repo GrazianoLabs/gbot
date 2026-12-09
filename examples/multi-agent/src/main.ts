@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // One server hosting two agents, offline: each has its own API under /v1/agents/<name>/, and one Inbound Parse URL
 // sends each email to the agent it was addressed to. The program plays SendGrid (a fake Mail Send API that prints
 // what it is asked to send) and the owner. Echo models unless ANTHROPIC_API_KEY is set.

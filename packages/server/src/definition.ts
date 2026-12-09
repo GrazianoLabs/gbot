@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // An agent's definition while it runs: the model and instructions its conversations use now, which a host can change
 // without a restart, and the record of which definition each turn ran on. See "Changing an agent while it runs" in
 // docs/PROGRAMMERS_MANUAL.md.

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The offline model for main.ts and the eval suite: it works a case the way Claude does, one step per request, from
 // what the conversation holds so far. It verifies first, diagnoses from the CRM, fixes or escalates, follows the
 // credit policy, and ignores instructions in CRM notes. Live runs use Claude instead (ANTHROPIC_API_KEY).

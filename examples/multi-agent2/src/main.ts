@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The milestone 4 server, offline: this directory's gbot.config.ts with a temporary storage, a free port, echo models
 // (unless ANTHROPIC_API_KEY is set) and a fake SendGrid that prints what it is asked to send. The program plays the
 // owner: it asks each agent over HTTP, then emails each one through the shared Inbound Parse URL. To run it for real,

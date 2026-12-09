@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Eval suites and their runner: run an agent over a suite of cases, each sample in a fresh storage and a clean
 // working directory, grade what it did, and write rollouts with rewards, a summary and a report. See "Evaluating
 // agents" in docs/PROGRAMMERS_MANUAL.md.

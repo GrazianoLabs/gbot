@@ -11,6 +11,7 @@
 		"agents/*/src",
 		"agents/*/gbot.config.ts",
 		"test",
+		"scripts",
 		"vitest.config.ts"
 	]
 }

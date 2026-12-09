@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Give an agent its own tool. Each tool call runs as a durable task: its intent is stored before `execute()` runs.
 // Uses Anthropic when ANTHROPIC_API_KEY is set, otherwise a faux model scripted to call the tool once. The storage is
 // .data/calculator.sqlite, kept between runs so you can read the tool call and its task in it.

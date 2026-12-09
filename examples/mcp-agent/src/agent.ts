@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // A kitchen assistant whose tools come from an MCP server, configured in gbot.config.ts or in main.ts.
 import { defineAgent } from "@gbot/sdk";
 

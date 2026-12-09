@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // The dashboard's chat shows what the agent saw: an agent with a `screenshot` tool looks at a status board (a picture
 // this program draws: four services, one of them red) and answers in markdown. The program reads the transcript as the
 // dashboard does, with `GET /v1/transcript?images=1`, where the last screenshot before the answer comes as an `image`

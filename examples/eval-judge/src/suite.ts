@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // An eval suite graded by others: an LLM judge scores a support agent's replies against a rubric (Claude Sonnet 5.5
 // by default), and a NeMo Gym resources server's /verify (gym/server.py, Python) checks that each reply quotes the
 // order number. The Gym grader is on when GBOT_GYM_URL is set, as src/main.ts does. `fauxModels()` plays the agent

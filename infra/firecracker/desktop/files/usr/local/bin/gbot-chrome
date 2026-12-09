@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+#
 # Opens Chrome for Testing on the desktop as the agent user: gbot-chrome [URL...]
 # Run as root, as the agent's bash tool is, it starts Chrome as a systemd service of its own and returns at once, so
 # Chrome outlives the command. If Chrome is already open, the URLs open in new tabs there.

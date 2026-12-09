@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // A shop's assistant whose answers the owner rates.
 import { defineAgent } from "@gbot/sdk";
 

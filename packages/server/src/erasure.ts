@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Erasure: remove one user's conversation from an agent's storage, on request or after it has been idle for a set
 // number of days. pi-durable keeps every entry and has no delete, so the rows are removed beneath it, in the SQL
 // database gbot opened for the agent, after the conversation is stopped and the user has been given a new, empty one.

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Keep an agent in Postgres instead of a SQLite file. With GBOT_DATABASE_URL set (a `postgres://` URL) the server keeps
 // the agent in the schema `gbot_example_pg_notes`; a second server is refused while the first holds it, and after a
 // restart the conversation is still there. Without GBOT_DATABASE_URL it runs the same steps on SQLite, so it works

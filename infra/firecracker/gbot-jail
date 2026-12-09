@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+#
 # gbot-jail: start one of gbot's Firecracker microVMs under Firecracker's jailer.
 #
 # The jailer has to start as root. `infra/firecracker/setup.sh jailer` installs this script root-owned as

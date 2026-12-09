@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // send_email end to end, offline. The owner emails the agent: "invite Ann and Bob to lunch". Ann's domain is on the
 // allowlist, so her email goes out at once; Bob's address is not, so the owner is asked first and approves by
 // replying "yes". Then Ann replies, and her reply reaches the agent marked as untrusted while the owner is told.

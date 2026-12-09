@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // A coding agent with a machine of its own: it writes code, runs the tests and commits with git, using pi-durable's
 // read, write, edit and bash tools on the agent's computer. Between the two requests the machine is saved, as it is
 // after 10 idle minutes, and the second request restores it with the repository as the agent left it.

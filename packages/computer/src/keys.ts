@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Key names to the fields of CDP's Input.dispatchKeyEvent, for a US keyboard layout.
 
 export interface KeyDefinition {

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Evaluate an agent in a simulated world (src/suite.ts): a weekly routine over eight days of fake time, an email the
 // owner approves after a simulated user gives the address, and one the owner's policy denies; two samples each.
 // Live with ANTHROPIC_API_KEY: Claude Haiku 5.5 as the assistant (GBOT_MODEL picks another) and as the simulated

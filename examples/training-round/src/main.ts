@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // One fine-tuning round, planned offline. An eval suite runs four samples of an open model (scripted here); the turns
 // that scored well become SFT data in the chat shape the trainer's prep step reads (a system message first, a
 // session_id per conversation); then training/round.sh, with --dry-run, prints what each step of the round would run

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Postgres storage against a real database, when GBOT_TEST_POSTGRES_URL names one (CI runs a Postgres service);
 // skipped otherwise. The conformance suite is pi-durable's own, the one its SQLite and memory storages pass.
 import { randomBytes } from "node:crypto";

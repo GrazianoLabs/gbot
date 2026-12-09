@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // An eval suite in a simulated world: a personal assistant hosted as `gbot serve` hosts it, with routines, approvals
 // and send_email, on a clock the cases move. A week passes in seconds, emails go to a fake SendGrid that records them,
 // approvals are answered by a policy, and one case has a simulated user. `fauxModels()` is the scripted model for

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Run a durability eval (src/suite.ts): each sample runs in a child process that is SIGKILLed at random points, right
 // after a storage commit or a side effect, and restarted on the same storage until it finishes; then it is graded.
 // The replay-safe `charge` tool survives; `send_invoice`, wrongly marked replay-safe, sends twice when a kill lands

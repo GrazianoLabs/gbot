@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Layered memory: what the agent keeps between conversations. A core profile and the last few days' logs are in every
 // prompt, a scratchpad holds notes that expire, long-term notes are searched with SQLite full-text search, and
 // Markdown skills are loaded by name: one file each, or a folder with a SKILL.md and the files it needs, as Claude

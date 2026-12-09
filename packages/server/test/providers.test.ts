@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { defineAgent } from "@gbot/sdk";

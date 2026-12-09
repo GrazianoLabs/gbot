@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 import type { Browser, BrowserCall, BrowserResult, BrowserTarget } from "./browser-use.ts";
 import { checkUrl } from "./cdp-browser.ts";
 import { encodePng } from "./fake-desktop.ts";

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // Rollout export, offline. The owner sends two messages, one by email; the agent logs what it does. Then the agent's
 // turns are exported as NeMo Gym rollout JSONL, once in full and once with email bodies dropped, and the first line
 // is summarized. The model is scripted unless ANTHROPIC_API_KEY is set.

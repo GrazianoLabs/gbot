@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 import type { HarnessOptions } from "@earendil-works/pi-durable";
 import type { UserConversations } from "./users.ts";
 

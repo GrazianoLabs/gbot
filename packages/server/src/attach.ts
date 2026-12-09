@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // `gbot attach`: a terminal client for a running gbot server. It shows the agent's conversation as it happens (the
 // answer as it streams, each tool call and its result, requests waiting for approval) and lets you steer it: a message
 // sent while the agent works joins the running turn, Esc interrupts it, and /approve and /deny answer its requests.

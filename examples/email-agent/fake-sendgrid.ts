@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // A stand-in for SendGrid's Mail Send API, for trying the email channel without an account: `node fake-sendgrid.ts`,
 // then start the server with SENDGRID_API_BASE=http://127.0.0.1:3025 (and any SENDGRID_API_KEY). It prints each email
 // the server asks it to send and answers 202, as SendGrid does. `--down <n>` answers the first n requests 503, an outage

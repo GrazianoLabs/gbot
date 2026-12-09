@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // A local stand-in for the Anthropic Messages API, so tests can run pi-ai's real Anthropic adapter: it records each
 // request body and streams back scripted responses as server-sent events.
 import { createServer, type Server } from "node:http";

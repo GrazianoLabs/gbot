@@ -1,11 +1,13 @@
 name: Release
 
 # When main carries a version with no tag yet, tag the commit v<version> and publish a GitHub release whose notes are
-# that version's section of CHANGELOG.md. Bumping the version in a pull request is the whole release step.
+# that version's section of CHANGELOG.md, with the library release attached: the three packages as npm tarballs, the
+# Firecracker host setup, the programming docs and SHA256SUMS (scripts/release.ts). Bumping the version in a pull
+# request is the whole release step.
 on:
   push:
     branches: [main]
-    paths: [package.json, .github/workflows/release.yml]
+    paths: [package.json, .github/workflows/release.yml, scripts/release.ts]
   workflow_dispatch:
 
 permissions:
@@ -16,6 +18,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build the library release
+        run: node scripts/release.ts release
       - name: Tag and release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -31,4 +41,4 @@ jobs:
             echo "CHANGELOG.md has no section for $version" >&2
             exit 1
           fi
-          gh release create "$tag" --target "$GITHUB_SHA" --title "gbot $version" --notes-file notes.md
+          gh release create "$tag" --target "$GITHUB_SHA" --title "gbot $version" --notes-file notes.md release/*

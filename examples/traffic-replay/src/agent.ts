@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+//
 // A shop's assistant on Claude Haiku 5.5, whose live requests are replayed to teacher models.
 import { defineAgent } from "@gbot/sdk";
 
