@@ -8,6 +8,8 @@
 //   gbot-sdk-<v>.tgz, gbot-computer-<v>.tgz, gbot-server-<v>.tgz   npm packages, compiled to JavaScript with types
 //   gbot-firecracker-<v>.tar.gz                                    infra/firecracker: the microVM host's setup
 //   gbot-docs-<v>.tar.gz                                           the programming docs (docs/LIBRARY.md is its README)
+//   gbot-skill-<v>.tar.gz                                          build-gbot-agent/, the Claude Code skill for a project
+//                                                                  that installed the release (docs/library-skill)
 //   SHA256SUMS
 // .github/workflows/release.yml runs it and attaches the files to the GitHub release.
 import { execFileSync } from "node:child_process";
@@ -58,6 +60,42 @@ export function libraryDoc(markdown: string, docs: readonly string[]): string {
 		const file = target.split("#")[0] as string;
 		return docs.includes(file) ? link : label;
 	});
+}
+
+/** The files of the manual's starter agent: each `path` line followed by a fenced block. */
+export function starterFiles(manual: string): Map<string, string> {
+	const start = manual.indexOf("### Starter agent");
+	const section = manual.slice(start, manual.indexOf("\n### ", start + 1));
+	const files = new Map<string, string>();
+	for (const match of section.matchAll(/^`([^`]+)`[,:][^\n]*\n(?:[^\n]+\n)*?\n```\w+\n([\s\S]*?)\n```/gm)) {
+		files.set(match[1] as string, `${match[2]}\n`);
+	}
+	return files;
+}
+
+/**
+ * Write the library's Claude Code skill to `<dir>/build-gbot-agent`: docs/library-skill's SKILL.md and features.md,
+ * the manual and architecture as the docs bundle has them, and the manual's starter agent as its template. Unpacked
+ * into a project's `.claude/skills/`, it needs nothing else.
+ */
+export async function writeLibrarySkill(dir: string): Promise<string> {
+	const skill = join(dir, "build-gbot-agent");
+	const source = join(repo, "docs", "library-skill");
+	await mkdir(join(skill, "references"), { recursive: true });
+	await cp(join(source, "SKILL.md"), join(skill, "SKILL.md"));
+	await cp(join(source, "features.md"), join(skill, "references", "features.md"));
+	const names = ["PROGRAMMERS_MANUAL.md", "ARCHITECTURE.md"];
+	for (const name of names) {
+		const text = await readFile(join(repo, "docs", name), "utf8");
+		await writeFile(join(skill, "references", name), libraryDoc(text, names));
+	}
+	const manual = await readFile(join(repo, "docs", "PROGRAMMERS_MANUAL.md"), "utf8");
+	for (const [path, text] of starterFiles(manual)) {
+		await mkdir(join(skill, "template", path, ".."), { recursive: true });
+		await writeFile(join(skill, "template", path), text);
+	}
+	await cp(join(repo, "COPYRIGHT"), join(skill, "COPYRIGHT"));
+	return skill;
 }
 
 function run(command: string, args: string[], cwd = repo): void {
@@ -125,6 +163,11 @@ async function main(): Promise<void> {
 		}
 		await cp(copyright, join(docs, "COPYRIGHT"));
 		await tarball(stage, `gbot-docs-${version}`, out);
+
+		// The Claude Code skill. Its folder has no version in its name: it unpacks straight into .claude/skills/.
+		const skills = join(stage, "skill");
+		await writeLibrarySkill(skills);
+		run("tar", ["-czf", join(out, `gbot-skill-${version}.tar.gz`), "build-gbot-agent"], skills);
 	} finally {
 		await rm(stage, { recursive: true, force: true });
 	}
