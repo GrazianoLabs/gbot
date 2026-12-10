@@ -25,7 +25,9 @@ User guide: `docs/PROGRAMMERS_MANUAL.md`.
 - `skills/build-gbot-agent/` is the Claude Code skill outside developers use to build agents on gbot, shipped as the
   `gbot` plugin (`.claude-plugin/`). When a change alters how an agent is defined, configured, run or tested, update
   its `SKILL.md`, `references/examples.md` and `template/` in the same pull request. `test/skill-template.test.ts`
-  runs the template as an example. Load the plugin from the checkout with `claude --plugin-dir .`, and check it with
+  runs the template as an example. The library release ships its own version of the skill, `docs/library-skill/`
+  (`SKILL.md`, `features.md`), packed with the manual and the starter agent as `gbot-skill-<version>.tar.gz`: keep it
+  in step too, with no references to the repository. Load the plugin from the checkout with `claude --plugin-dir .`, and check it with
   `claude plugin validate .`.
 
 ## Facts that are easy to get wrong

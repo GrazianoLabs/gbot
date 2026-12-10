@@ -63,6 +63,7 @@ A gbot release (version 0.3.0 here) is these files:
 | `gbot-sdk-0.3.0.tgz`, `gbot-computer-0.3.0.tgz`, `gbot-server-0.3.0.tgz` | The three packages, compiled to JavaScript with type declarations. `@gbot/server` has the `gbot` command |
 | `gbot-firecracker-0.3.0.tar.gz` | `setup.sh` and the desktop image's files, to prepare a Linux host with KVM for [the microVM computer](#the-microvm-computer). Unpack it on that host; where this manual says `infra/firecracker/setup.sh`, run `gbot-firecracker-0.3.0/setup.sh` |
 | `gbot-docs-0.3.0.tar.gz` | This manual and the architecture |
+| `gbot-skill-0.3.0.tar.gz` | `build-gbot-agent/`, a skill that teaches Claude Code (or another coding agent that reads `SKILL.md` skills) to build agents in your project; see [A skill for coding agents](#a-skill-for-coding-agents) |
 | `SHA256SUMS` | Their checksums |
 
 The packages are not on a registry: your project installs them from the files. Start a project, put the three
@@ -306,6 +307,26 @@ From here: replace `ORDERS` with your data source, or give the agent an [MCP ser
 change things behind [approvals](#approvals); add [routines](#routines), [memory](#memory) and channels
 ([email](#email), [Telegram](#telegram)); and add an eval case for each thing the agent must do or refuse.
 
+### A skill for coding agents
+
+`gbot-skill-0.3.0.tar.gz` holds `build-gbot-agent/`, a [Claude Code](https://claude.com/claude-code) skill for a
+project that installed the release. With it, a coding agent builds gbot agents the way this manual describes: it reads
+the install, asks for what it is missing (purpose, users, tools, approvals, routines, eval cases), starts from the
+starter agent, makes it run offline on a scripted model, writes its eval suite, then runs it live. The folder carries
+everything it reads: `SKILL.md`, this manual and the architecture under `references/` (with `features.md`, which
+names the section and config fields for each feature), and the starter agent as `template/`.
+
+Unpack it into the project's `.claude/skills/`, from the project's root:
+
+```bash
+mkdir -p .claude/skills
+tar -xzf ~/Downloads/gbot-skill-0.3.0.tar.gz -C .claude/skills
+```
+
+Commit `.claude/skills/build-gbot-agent` with the project, so everyone who works on it has the skill. Claude Code uses
+it when asked for a gbot agent, and `/build-gbot-agent` starts it by name. To upgrade, delete the folder and unpack the
+new release's file.
+
 ### Pinned dependencies
 
 pi-durable, pi-ai, chord, pi-env and pi-telemetry are pinned to exact versions (1.7.0) because their APIs change
@@ -454,6 +475,11 @@ your machine. `/plugin` lists what is installed; `/plugin update gbot` picks up 
    `GBOT_MODEL=claude-sonnet-5-5` picks Sonnet 5.5.
 6. Ask it for a pull request, and to run it as a service with `pnpm serve` or as in
    [Running gbot on a server](#running-gbot-on-a-server).
+
+**Outside the repository.** A project that installs the [library release](#installing-a-release) gets the same skill,
+rewritten for that project, as `gbot-skill-<version>.tar.gz`: see [A skill for coding agents](#a-skill-for-coding-agents).
+Its source is [docs/library-skill](../docs/library-skill/SKILL.md); `node scripts/release.ts` adds the manual, the
+architecture and the starter agent to it.
 
 **Working on the plugin.** From a gbot checkout, `claude --plugin-dir .` loads the plugin from your working tree for
 one session, without installing it, and `claude plugin validate .` checks the manifests. A change to how agents are

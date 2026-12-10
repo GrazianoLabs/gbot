@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { libraryDoc, PACKAGES } from "../scripts/release.ts";
+import { libraryDoc, PACKAGES, starterFiles, writeLibrarySkill } from "../scripts/release.ts";
 
 const run = promisify(execFile);
 const repo = join(import.meta.dirname, "..");
@@ -23,17 +23,6 @@ function isSource(path: string): boolean {
 		/\.(ts|js|mjs|py|sh|html)$/.test(path) ||
 		/^infra\/firecracker\/(gbot-jail|desktop\/files\/usr\/local\/(bin|lib)\/.+)$/.test(path)
 	);
-}
-
-/** The files of the manual's starter agent: each `path` line followed by a fenced block. */
-function starterFiles(manual: string): Map<string, string> {
-	const start = manual.indexOf("### Starter agent");
-	const section = manual.slice(start, manual.indexOf("\n### ", start + 1));
-	const files = new Map<string, string>();
-	for (const match of section.matchAll(/^`([^`]+)`[,:][^\n]*\n(?:[^\n]+\n)*?\n```\w+\n([\s\S]*?)\n```/gm)) {
-		files.set(match[1] as string, `${match[2]}\n`);
-	}
-	return files;
 }
 
 async function version(): Promise<string> {
@@ -93,6 +82,69 @@ describe("library release", () => {
 		}
 	});
 
+	it("the library skill holds its references and the starter agent, and points nowhere outside itself", async () => {
+		const work = await mkdtemp(join(tmpdir(), "gbot-skill-test-"));
+		try {
+			const skill = await writeLibrarySkill(work);
+			const files = (await readdir(skill, { recursive: true })).filter((f) => f.includes(".")).sort();
+			expect(files).toEqual([
+				"SKILL.md",
+				"references/ARCHITECTURE.md",
+				"references/PROGRAMMERS_MANUAL.md",
+				"references/features.md",
+				"template/gbot.config.ts",
+				"template/package.json",
+				"template/src/agent.ts",
+				"template/src/main.ts",
+				"template/src/suite.ts",
+			]);
+			const text = await readFile(join(skill, "SKILL.md"), "utf8");
+			expect(text).toMatch(/^---\nname: build-gbot-agent\ndescription: [^\n]{1,1024}\n---\n/);
+			expect(text).toContain(COPYRIGHT);
+			for (const name of ["SKILL.md", "references/features.md", "references/PROGRAMMERS_MANUAL.md"]) {
+				const doc = await readFile(join(skill, name), "utf8");
+				expect(doc, name).not.toMatch(
+					/\bErgo\b|agents\/ergo|examples\/|@gbot\/example-|pnpm check|training\/round\.sh/,
+				);
+				for (const [, target] of doc.matchAll(/\]\(([^)\s]+)\)/g)) {
+					const file = (target as string).split("#")[0] as string;
+					if (/^[a-z]+:/i.test(file) || file === "") continue;
+					expect(
+						files.some(
+							(f) => join(name, "..", file).replace(/\/$/, "") === f || f.startsWith(join(name, "..", file)),
+						),
+						`${name} -> ${target}`,
+					).toBe(true);
+				}
+			}
+			// The manual's section names the skill and features.md use must be in the manual it ships.
+			const manual = await readFile(join(skill, "references", "PROGRAMMERS_MANUAL.md"), "utf8");
+			const headings = new Set([...manual.matchAll(/^#{2,4} (.+)$/gm)].map((m) => m[1] as string));
+			const features = await readFile(join(skill, "references", "features.md"), "utf8");
+			const missing: string[] = [];
+			/** "A, B" names sections A and B, but a heading may hold a comma itself: take the longest that is one. */
+			const check = (cell: string) => {
+				const parts = cell
+					.replace(/\s+/g, " ")
+					.replace(/ \([^)]*\)/g, "")
+					.split(", ");
+				while (parts.length > 0) {
+					let n = parts.length;
+					while (n > 1 && !headings.has(parts.slice(0, n).join(", "))) n--;
+					const name = parts.splice(0, n).join(", ");
+					if (!headings.has(name)) missing.push(name);
+				}
+			};
+			for (const row of features.matchAll(/^\| [^|]+ \| ([^|`-][^|]*) \|/gm)) {
+				if (row[1] !== "Manual section") check(row[1] as string);
+			}
+			for (const quoted of text.matchAll(/"((?:\d+\. )?[A-Z][a-z][^"]*)"/g)) check(quoted[1] as string);
+			expect(missing).toEqual([]);
+		} finally {
+			await rm(work, { recursive: true, force: true });
+		}
+	});
+
 	it.runIf(process.env.GBOT_RELEASE_TEST === "1")(
 		"installs from the tarballs outside the repository and runs the starter agent",
 		async () => {
@@ -109,6 +161,7 @@ describe("library release", () => {
 					`gbot-firecracker-${v}.tar.gz`,
 					`gbot-sdk-${v}.tgz`,
 					`gbot-server-${v}.tgz`,
+					`gbot-skill-${v}.tar.gz`,
 				]);
 				const project = join(work, "my-agent");
 				await mkdir(join(project, "vendor"), { recursive: true });

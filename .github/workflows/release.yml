@@ -2,7 +2,7 @@ name: Release
 
 # When main carries a version with no tag yet, tag the commit v<version> and publish a GitHub release whose notes are
 # that version's section of CHANGELOG.md, with the library release attached: the three packages as npm tarballs, the
-# Firecracker host setup, the programming docs and SHA256SUMS (scripts/release.ts). Bumping the version in a pull
+# Firecracker host setup, the programming docs, the coding-agent skill and SHA256SUMS (scripts/release.ts). Bumping the version in a pull
 # request is the whole release step.
 on:
   push:

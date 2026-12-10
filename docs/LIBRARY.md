@@ -16,6 +16,7 @@ Copyright (c) 2026 Graziano Labs Corp. All rights reserved. See `COPYRIGHT`.
 | `gbot-computer-0.3.0.tgz` | `@gbot/computer`: the agent's computer, local or a Firecracker microVM |
 | `gbot-firecracker-0.3.0.tar.gz` | `setup.sh` for a Firecracker host and the desktop image's files |
 | `gbot-docs-0.3.0.tar.gz` | This README, the [Programmer's Manual](PROGRAMMERS_MANUAL.md), the [architecture](ARCHITECTURE.md) and the [changelog](../CHANGELOG.md) |
+| `gbot-skill-0.3.0.tar.gz` | `build-gbot-agent/`, a Claude Code skill for building agents in your project; see [A skill for coding agents](PROGRAMMERS_MANUAL.md#a-skill-for-coding-agents) |
 | `SHA256SUMS` | Checksums of the files above |
 
 The packages are compiled to JavaScript with type declarations, and need Node.js 22.19 or later. They are not on a
@@ -31,7 +32,10 @@ package registry: a project installs them from the files.
 3. Read [Concepts](PROGRAMMERS_MANUAL.md#3-concepts) and [Durability rules](PROGRAMMERS_MANUAL.md#12-durability-rules)
    before writing tools of your own.
 4. To run an agent around the clock, follow [Running gbot on a server](PROGRAMMERS_MANUAL.md#running-gbot-on-a-server).
-5. For the microVM computer, unpack `gbot-firecracker-0.3.0.tar.gz` on a Linux x86_64 host with KVM and follow
+5. To have Claude Code (or another coding agent that reads skills) build agents for you, unpack
+   `gbot-skill-0.3.0.tar.gz` into your project's `.claude/skills/`, as
+   [A skill for coding agents](PROGRAMMERS_MANUAL.md#a-skill-for-coding-agents) shows.
+6. For the microVM computer, unpack `gbot-firecracker-0.3.0.tar.gz` on a Linux x86_64 host with KVM and follow
    [Setting up the Firecracker host](PROGRAMMERS_MANUAL.md#setting-up-the-firecracker-host), running
    `gbot-firecracker-0.3.0/setup.sh` where the manual says `infra/firecracker/setup.sh`.
 

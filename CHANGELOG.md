@@ -6,6 +6,12 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+- **A skill for coding agents in the library release.** The release gains `gbot-skill-<version>.tar.gz`: the
+  `build-gbot-agent` skill rewritten for a project that installed gbot from the tarballs (install check, the starter
+  agent as its template, offline run, eval suite, live run, no references to the repository's examples). It carries
+  the Programmer's Manual, the architecture and a map from each feature to its manual section and config fields, so
+  unpacked into `.claude/skills/` it needs nothing else. See "A skill for coding agents" in the manual.
+
 ## 0.3.0 (2026-12-09)
 
 - **Library release.** Each release now carries what a project needs to use gbot without cloning the repository:
