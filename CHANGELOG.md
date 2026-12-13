@@ -6,6 +6,10 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+- **Which computer Ergo uses, with examples.** `ergo status` has a `computer` line: local, microVM sandbox, or microVM
+  with the desktop. The user guide's "Ergo's computer" (and the manual's) shows how to tell which one Ergo uses, and
+  has a worked example for each: cloning a repository and running its tests in the microVM, and filling in a web form
+  in Chrome on the desktop while you watch it in the live view.
 - **MCP servers in Ergo.** `ergo mcp` lists Ergo's MCP servers and what needs you; `ergo mcp add <name> <url>`
   (`--token` asks for a bearer token without echoing it, `--oauth` signs in in the browser), `ergo mcp add <name> --
   <command> ...` (a program over stdio, `--env NAME` asks for a value), `ergo mcp add <name> --json '<entry>'` (an
