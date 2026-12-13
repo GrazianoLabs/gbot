@@ -575,6 +575,16 @@ describe("examples", () => {
 		expect(out).toContain("saved the machine: true");
 	});
 
+	it("mcp-manage adds an MCP server while the agent runs, keeps its key encrypted, and restarts to load it", async () => {
+		const out = await example("mcp-manage");
+		expect(out).toContain("at start: 0 MCP servers");
+		expect(out).toContain('added weather: {"ok":true,"tools":["forecast"]}, restarting: true');
+		expect(out).toMatch(/kept: env \{"WEATHER_KEY":"\$\{MCP_WEATHER_WEATHER_KEY\}"\}/);
+		expect(out).toContain("after the restart: weather connected, mcp__weather__forecast");
+		expect(out).toContain("agent: Vienna tomorrow: 21°C, light wind");
+		expect(out).toContain("after removing it: 0 MCP servers");
+	});
+
 	it("mcp-oauth signs each user in to an OAuth MCP server and calls it as them", async () => {
 		const out = await example("mcp-oauth");
 		expect(out).toContain("marco's browser: Signed in to accounts for accounts, as marco.");

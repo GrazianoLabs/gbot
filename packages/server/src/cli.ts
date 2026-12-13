@@ -278,24 +278,50 @@ async function serve(values: Values): Promise<number> {
 	if (values.data !== undefined) config = { ...config, storage: resolve(values.data) };
 	const chosen = await models(config, values);
 	const tokenGiven = Boolean(chosen.config.http?.token ?? process.env.GBOT_TOKEN);
-	const gbot = await startGbot(chosen.config, {
-		models: chosen.models,
-		onLog: (line) => console.error(`gbot: ${line}`),
-		onReport: (report) =>
-			console.error(`gbot: ${report.kind}: ${(report.error as Error)?.message ?? String(report.error)}`),
-	});
+	// A change to an agent's MCP servers restarts the server here, in place: close it, then start it again.
+	let wake: (reason: "stop" | "restart") => void = () => {};
+	let serving = chosen.config;
+	const start = () =>
+		startGbot(serving, {
+			models: chosen.models,
+			onLog: (line) => console.error(`gbot: ${line}`),
+			onReport: (report) =>
+				console.error(`gbot: ${report.kind}: ${(report.error as Error)?.message ?? String(report.error)}`),
+			restart: () => wake("restart"),
+		});
+	let gbot = await start();
 	const { api } = gbot;
+	// The same token after a restart, so the dashboard and clients stay signed in.
+	serving = { ...serving, http: { ...serving.http, token: api.token } };
 	const names = gbot.agents.map((agent) => agent.name).join(", ");
 	console.log(`gbot: ${names} serving on ${api.url}, storage ${chosen.config.storage}`);
 	if (!tokenGiven) console.log(`gbot: token ${api.token} (set GBOT_TOKEN to keep one)`);
 	console.log(`gbot: dashboard at ${api.url}/dashboard${tokenGiven ? "" : `#token=${api.token}`}`);
 	if (gbot.view !== undefined) console.log(`gbot: live view at ${gbot.view.url}`);
 	console.error("gbot: Ctrl-C to stop.");
-	await new Promise<void>((done) => {
-		process.once("SIGINT", done);
-		process.once("SIGTERM", done);
-	});
-	await gbot.close();
+	let stopping = false;
+	const stop = () => {
+		stopping = true;
+		wake("stop");
+	};
+	process.once("SIGINT", stop);
+	process.once("SIGTERM", stop);
+	for (;;) {
+		const reason = stopping
+			? "stop"
+			: await new Promise<"stop" | "restart">((done) => {
+					wake = done;
+				});
+		wake = () => {};
+		await gbot.close();
+		if (reason === "stop" || stopping) break;
+		console.error("gbot: restarting to load the agent's MCP servers");
+		gbot = await start();
+		if (stopping) {
+			await gbot.close();
+			break;
+		}
+	}
 	return 0;
 }
 

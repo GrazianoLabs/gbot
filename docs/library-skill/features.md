@@ -59,7 +59,8 @@ For each thing an agent may need: the section of [PROGRAMMERS_MANUAL.md](PROGRAM
 | Need | Manual section | Config fields or exports |
 | --- | --- | --- |
 | MCP servers over HTTP or stdio | MCP servers | `mcp` |
-| MCP with OAuth sign-in per user | OAuth sign-in | `mcp.<name>.oauth`, `http.publicUrl` |
+| MCP with OAuth sign-in per user | OAuth sign-in | `mcp.<name>.oauth`, `http.publicUrl` (optional: without it sign-ins come back to `localhost`) |
+| MCP servers the owner adds while the agent runs (API, dashboard) | Adding servers while the agent runs | `manageMcp: true` |
 | An MCP server inside the agent's computer | On the agent's machine | `mcp` |
 | OpenAI, Grok, OpenRouter or your own server | 9. Models, Model providers | `model` |
 | A different model for compaction, review or helpers | A model per job | `compaction.model`, `review.model`, `helpers` |

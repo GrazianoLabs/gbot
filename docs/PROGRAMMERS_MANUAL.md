@@ -714,13 +714,14 @@ export default defineConfig({
 | `email` | off | `{ from, owners, fromName?, apiKey?, inboundSecret?, notify?, requireAuth?, send? }`; see [Email](#email). `send` turns on the `send_email` tool: see [Emailing other people](#emailing-other-people). With `users`, leave out `owners` |
 | `telegram` | off | `{ owners, botToken?, webhookSecret?, webhookUrl?, notify?, groups?, botUsername? }`; see [Telegram](#telegram). With `users`, leave out `owners`; `groups` takes mentions in group chats, see [Users and roles](#users-and-roles) |
 | `computerPerUser` | `account` | With `users`: `account`, `vm` or `shared`, whose computer each user works on; see [Users and roles](#users-and-roles) |
-| `http.publicUrl` | none | Where the API is reached from outside, such as `https://gbot.example.com`; MCP servers with `oauth` send the browser back to `<publicUrl>/v1/oauth/callback` |
+| `http.publicUrl` | none | Where the API is reached from outside, such as `https://gbot.example.com`; MCP servers with `oauth` send the browser back to `<publicUrl>/v1/oauth/callback`, and without it to `http://localhost:<port>/v1/oauth/callback` |
 | `users` | one owner | The people the agent serves, by name: `{ role?, email?, telegram?, token?, tools?, budget? }`, each in a conversation of their own; see [Users and roles](#users-and-roles) |
 | `approvals.approvers` | none | With `users`: users besides the owners who may decide a tool's requests, `{ <tool>: [names] }` |
 | `roles` | none | `{ owner?, member?, guest? }`, each `{ tools: { allow?, deny? } }`: changes to what a role may use; needs `users` |
 | `approvals.tools` | none | Tools that need the owner's approval besides those marked with `requireApproval()`, by name, such as `["bash"]`; see [Approvals](#approvals) |
 | `memory` | on | `{ skills?, logDays?, scratchpadDays?, timezone?, archiveSkillsAfterDays? }`, or `false` for none; see [Memory](#memory) |
 | `mcp` | none | MCP servers by name: `{ url, headers? }` or `{ command, args?, env?, cwd? }`, plus `tools?`, `approval?`, `timeoutMs?`; see [MCP servers](#mcp-servers) |
+| `manageMcp` | off | `true`: owners add and remove MCP servers while the agent runs, through the API and the dashboard; see [Adding servers while the agent runs](#adding-servers-while-the-agent-runs) |
 | `compaction` | on | `{ at?, keepTurns?, model?, keepRecentTokens?, reserveTokens?, offloadBytes? }`, or `false` to turn off automatic compaction and offloading; see [Context and compaction](#context-and-compaction) |
 | `review` | on | `{ tools?, model?, timeoutMs?, allow?, deny? }`, or `false` to turn auto-review off; see [Auto-review](#auto-review) |
 | `secrets` | none | Secrets by name: `{ env, tools? }`, the variable that holds each and the tools that may use it (default `["bash"]`); see [Secrets](#secrets) |
@@ -1186,6 +1187,7 @@ data of its own: it asks for a token and reads and changes everything through th
 | Approvals | Requests waiting, with their arguments and the agent's reason, then the last decided ones; a badge counts the waiting ones | Approve or deny |
 | Routines | Each routine's schedule (or for a turn routine, the messages to go), next run, prompt, and whether the config or the agent made it | Add a routine (cron or one time), delete one the agent or the dashboard made |
 | Skills | The agent's skills, from the config's directories or written by the agent, with how often and when each was last loaded; a skill's instructions and its earlier versions; skills the agent deleted or that were archived | Pin or unpin a skill the agent wrote, delete one, restore an earlier version or a deleted or archived skill |
+| MCP | The agent's MCP servers: from the config or added here, whether each answers, its tools, who signed in | Sign in to an OAuth server; with `manageMcp`, add a server (a URL with a token or OAuth, a command, or a pasted JSON entry) and remove one |
 | Memory | The core profile, the scratchpad, the last week's logs, the notes; full-text search over notes and logs | Edit the profile, read a note |
 | Usage | Spending per day for two weeks, requests, tokens, models and the daily budget | |
 
@@ -1522,6 +1524,9 @@ WebSocket at `/v1/agents/researcher/events`.
 | `POST /v1/memory/skills/:name/restore` | Body `{ version }`: make that version current. `200 { restored, version }`, `404` for an unknown version, `409` for a skill from the config's directories |
 | `PUT /v1/memory/skills/:name/pin` | Body `{ pinned }` (`true` or `false`): a pinned skill is never archived and the agent cannot delete it. `200 { name, pinned }`, `404` for no such skill |
 | `DELETE /v1/memory/skills/:name` | Delete a skill the agent wrote; its versions are kept. `200 { deleted }`, `404` for an unknown skill, `409` for a skill from the config's directories |
+| `GET /v1/mcp` | `{ manage, restart, startedAt, servers: [{ name, source, kind, url?, command?, args?, headers?, env?, oauth, signedIn?, approval, only?, state, tools, error? }] }`: the agent's MCP servers and how each is doing; see [Adding servers while the agent runs](#adding-servers-while-the-agent-runs) |
+| `PUT /v1/mcp/servers/:name` | With `manageMcp`: add or replace a server; `{ server, test?, restarting }` |
+| `DELETE /v1/mcp/servers/:name` | With `manageMcp`: remove a server and its secrets; `{ removed, restarting }` |
 | `POST /v1/compact` | Body `{ instructions? }` (optional). `202 { taskId }`: summarize the older context now; see [Context and compaction](#context-and-compaction) |
 | `GET /v1/rollouts` | NeMo Gym rollout JSONL (`application/x-ndjson`), one line per turn; `?since=`, `?until=` (dates or ISO times), `?email_bodies=drop`, `?user=<name>`, `?exclude_user=<names>`. The header `x-gbot-skipped` counts turns without a model request; see [Exporting rollouts](#exporting-rollouts) |
 | `GET /v1/approvals` | `{ approvals: [request] }`: pending requests, oldest first, then the last 200 decided ones; see [Approvals](#approvals) |
@@ -2793,18 +2798,69 @@ How it behaves:
   the agent's tools (and its prompt cache) stay the same; its calls fail until it is back. A server that never
   answered has no tools until the next start. A dropped connection is opened again on the next call.
 - **Tool changes** on a server take effect at the next start, so the tool list never changes mid-conversation.
+  `gbot serve` restarts in place when the agent's servers change (see below), which is such a start.
 - **Auth** is a token in a header, or OAuth sign-in with `oauth` (below). `refreshingToken({ clientId, clientSecret?,
   refreshToken, tokenUrl? })` keeps an OAuth access token fresh from a refresh token you got by hand, for one account
   shared by everyone.
+
+#### Adding servers while the agent runs
+
+With `manageMcp: true`, the owner adds MCP servers while the agent runs, without editing the config: through the API,
+the dashboard's MCP tab, or a command line built on them.
+
+```typescript
+export default defineConfig({ agent, manageMcp: true });
+```
+
+```bash
+curl -X PUT http://127.0.0.1:8080/v1/mcp/servers/github -H "authorization: Bearer $GBOT_TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"url": "https://api.githubcopilot.com/mcp/", "headers": {"Authorization": "Bearer github_pat_..."}}'
+```
+
+- **Format.** The body is a server's entry as Claude Code's `.mcp.json` and Claude Desktop's config take it: `url`
+  and `headers` (`type: "http"` optional), or `command`, `args`, `env` (`type: "stdio"` optional), plus gbot's `oauth`,
+  `tools`, `approval`, `timeoutMs` and `cwd`. A server's documented entry can be pasted as is; `"sse"`, the old
+  transport, is refused. `${NAME}` and `${NAME:-default}` in `url`, `args`, header and `env` values are read from the
+  server's environment when it starts.
+- **Secrets.** Every header and `env` value that is not a `${NAME}` reference is a secret: it is kept in
+  `<storage>/mcp-servers/<agent>.secrets.enc`, AES-256-GCM under `GBOT_SECRET_KEY`, and the list in
+  `<storage>/mcp-servers/<agent>.json` (mode 600) holds a `${MCP_<SERVER>_<NAME>}` reference to it. `GET /v1/mcp`
+  shows a secret as `(secret)`; sending `(secret)` back keeps the value the server had. Keeping a value needs the key.
+- **Checked first.** `PUT` connects to the server and lists its tools before it answers, `test: { ok, tools }` or
+  `test: { ok: false, error }` (a refused token, nothing at the URL), and keeps the server either way, so it can be
+  fixed by sending it again. `"test": false` in the body skips the check; an OAuth server is checked once it is
+  loaded, by signing in.
+- **Restart in place.** Tools are offered from a start, so after a change `gbot serve` closes the server and starts
+  it again with the same config and token (`restarting: true`), in a second or two; a running turn continues after the
+  restart, as after a crash. `startGbot()` does this when given `restart`; without it the change waits for the next
+  start (`restarting: false`).
+- **The config wins.** A server named in `mcp` cannot be changed through the API (`409`). A kept server that cannot
+  start, such as one whose `${NAME}` has no value or whose OAuth needs a missing key, is logged and shown with
+  `state: "error"`; the agent starts without it.
+- **Owners only.** A server added this way runs as gbot's user on the host, with any command it names, so the routes
+  take an owner's token, and `manageMcp` is off unless set.
+
+`GET /v1/mcp` answers for any agent with MCP servers, with or without `manageMcp`: each server's `source` (`config` or
+`added`), `kind` (`remote`, `local`, `computer`), `state` (`connected`; `cached`, not answering and offering its last
+tools; `sign-in`; `unreachable`; `error`; `pending`, added since the start) and the tools offered. `startedAt` changes
+with each start, so a client that made a change waits for a later one.
+
+Example: [mcp-manage](../examples/mcp-manage/src/main.ts) adds a stdio server with an API key through the API, restarts,
+asks the agent, and removes the server.
 
 #### OAuth sign-in
 
 Hosted MCP servers such as Linear's and Notion's want each person to sign in with OAuth 2.1. With `oauth: true`, gbot
 is the OAuth client:
 
-1. Reach the API from outside, through the tunnel, and set `http.publicUrl` to that address, such as
-   `https://gbot.example.com`. The browser comes back to `<publicUrl>/v1/oauth/callback` after a sign-in; that route
-   takes no bearer token, only a sign-in link's one-time state.
+1. Decide where the browser comes back after a sign-in, to `/v1/oauth/callback`; that route takes no bearer token,
+   only a sign-in link's one-time state. Users who sign in from anywhere need the API reached from outside, through
+   the tunnel, with `http.publicUrl` set to that address, such as `https://gbot.example.com`. Without `publicUrl`, the
+   browser comes back to this machine, `http://localhost:<port>` (the port of `http.listen`; a specific network
+   address stays as it is): enough for one person on a laptop, signing in in a browser on the same machine, or
+   through `ssh -L <port>:127.0.0.1:<port>` to a server. A client registered for one callback URL registers again
+   when it changes.
 2. Set `GBOT_SECRET_KEY` in gbot's environment to a key of at least 32 characters (`openssl rand -hex 32`). Each
    agent's tokens are kept in `<storage>/oauth/<agent>.enc`, encrypted with AES-256-GCM under it; keep the key, since
    without it every user signs in again.
@@ -2813,7 +2869,8 @@ is the OAuth client:
    the redirect URL above and give `oauth: { clientId, clientSecret? }`.
 4. Start gbot. The owner has not signed in, so gbot logs `mcp: <server> needs the owner to sign in at <link>`. Open
    it, sign in, and restart gbot: the owner's sign-in lists the server's tools, and the agent is offered them from the
-   next start, so its tools never change mid-conversation. `POST /v1/oauth/<server>/sign-in` returns a new link.
+   next start, so its tools never change mid-conversation. `gbot serve` restarts by itself after the owner's first
+   sign-in to a server. `POST /v1/oauth/<server>/sign-in` returns a new link.
 
 Then each user's calls use their own tokens, refreshed as they expire; calls of no user, such as a routine's, use the
 owner's. A user who has not signed in gets no result but a link, which the agent hands them in its answer, on the
@@ -4504,7 +4561,8 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `Memory` | `new Memory({ skills?, logDays?, scratchpadDays?, timezone?, archiveSkillsAfterDays?, ownSkills?, approvals?, now? })` | An agent's memory: `extension`, `attach(host)`, `close()`, `core()`, `setProfile(text)`, `notes()`, `search(query, limit?)`, `listSkills()`, `skillUse()`, `pinSkill(name, pinned)`, `archiveUnused()` (each `Skill` has `name`, `description`, `body`, `source`, `files` and, for a folder, `dir`); `skills` is a directory or a list of them; `now` is the clock that dates the prompt (an eval world passes its own); `gbot.memory` is the server's. See [Memory](#memory) |
 | `configuredMemory` | `(config, agentConfig, approvals?) => Memory \| undefined` | The memory a config gives an agent |
 | `Compaction` | `new Compaction({ outputs, at?, keepTurns?, model?, keepRecentTokens?, reserveTokens?, offloadBytes?, onLog? })` | An agent's context management: `extension` (the hooks and `output_read`), `settings(model, models)` (pi-durable's `compaction` settings), `attach(host)`, `compact(instructions?)`; `gbot.compaction` is the server's. See [Context and compaction](#context-and-compaction) |
-| `Mcp` | `await Mcp.open({ servers, cache, connectTimeoutMs?, onLog?, computer?, secret?, oauth?, userOf?, owner? })` | An agent's MCP servers: `extension` (their tools and the `mcp` section), `gated` (tools that need approval), `tools` (names by server), `oauthServers`, `signInLink(server, user)`, `signedIn()`, `oauthCallback(agent)`, `close()`; `gbot.mcp` is the server's. See [MCP servers](#mcp-servers) |
+| `Mcp` | `await Mcp.open({ servers, cache, connectTimeoutMs?, onLog?, computer?, secret?, oauth?, userOf?, owner?, onToolsChanged?, added?, problems? })` | An agent's MCP servers: `extension` (their tools and the `mcp` section), `gated` (tools that need approval), `tools` (names by server), `status` (each server's state, tools and error), `servers`, `oauthServers`, `signInLink(server, user)`, `signedIn()`, `oauthCallback(agent)`, `close()`; `gbot.mcp` is the server's. `Mcp.test(name, settings)` connects to a server once and lists its tools. See [MCP servers](#mcp-servers) |
+| `ManagedMcp` | `new ManagedMcp({ file, key?, env? })` | The servers kept in the storage with `manageMcp`: `list()` (secrets shown as `(secret)`), `load()` (resolved, and the ones that cannot be, with why), `put(name, entry)`, `remove(name)`; `gbot.agents[i].managedMcp` is the server's. See [Adding servers while the agent runs](#adding-servers-while-the-agent-runs) |
 | `OAuthStore` | `new OAuthStore({ callbackUrl, file, key?, clientName? })` | An agent's OAuth clients and tokens, encrypted with AES-256-GCM under `key` (default `GBOT_SECRET_KEY`) |
 | `UserOAuthProvider`, `signInLink`, `oauthWebhook`, `OAUTH_CALLBACK_PATH`, `SignInNeeded` | | One user's OAuth client for one server (the MCP SDK's `OAuthClientProvider`), a sign-in link, the callback route, its path, and the error a call of a user who has not signed in throws |
 | `configuredMcp` | `(config, agentConfig, onLog?) => Promise<Mcp \| undefined>` | The MCP servers a config gives an agent, connected |
