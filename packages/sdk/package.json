@@ -1,6 +1,6 @@
 {
 	"name": "@gbot/sdk",
-	"version": "0.5.0",
+	"version": "0.5.1",
 	"private": true,
 	"type": "module",
 	"description": "Define gbot agents: model, instructions, tools, and routines, compiled to pi-durable agent choices",
