@@ -6,6 +6,14 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+- **`ergo update` and `ergo start` on macOS restart Ergo reliably.** `launchctl bootout` returns while the old Ergo is
+  still stopping, so loading the agent again right after failed with "launchctl bootstrap failed: Bootstrap failed: 5:
+  Input/output error" (seen updating 0.4.0 to 0.5.0). Ergo now waits until launchd has let the old job go, and retries
+  a bootstrap that launchd still refuses for a few seconds; `ergo stop` waits the same way.
+- **`ergo setup` takes `GBOT_LISTEN` from the shell.** A variable set in the shell wins over the settings file, as it
+  does when Ergo runs, so `GBOT_LISTEN=127.0.0.1:8097 ergo setup` keeps that address instead of asking for another
+  port when 8080 is in use.
+
 ## 0.5.0 (2026-12-13)
 
 - **Which computer Ergo uses, with examples.** `ergo status` has a `computer` line: local, microVM sandbox, or microVM
