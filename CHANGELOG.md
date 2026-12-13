@@ -6,6 +6,14 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+- **Ergo's download site.** `agents/ergo/site` is a Cloudflare Worker that serves Ergo behind one password (HTTP Basic
+  authentication): a page with the install command, `curl -fsSL -u 'ergo:<password>' https://<site>/install.sh | sh`,
+  which downloads the release for the machine, checks its SHA-256 and runs its installer; the user guide; and the
+  releases with their `SHA256SUMS`, from an R2 bucket. `publish.sh` uploads a release. The installer sets
+  `ERGO_UPDATE_URL` to the site, with the password, so `ergo update` alone finds later releases: `ergo update` now sends
+  a user name and password in that URL as HTTP Basic authentication, and `ergo setup` keeps `ERGO_UPDATE_URL` from the
+  shell.
+
 ## 0.4.0 (2026-12-13)
 
 - **Ergo as a release.** Each release now carries `ergo-<version>-darwin-arm64.tar.gz` and
