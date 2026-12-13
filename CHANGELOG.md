@@ -6,6 +6,12 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+- **`ergo export`.** An installed Ergo now exports its conversations without a gbot checkout: `ergo export` writes its
+  turns as NeMo Gym rollout JSONL, or with `--sft`, `--dpo` or `--rlvr` as training data, with `gbot export`'s options
+  (`--since`, `--until`, `--out`, `--no-email-bodies`, `--min-reward`, `--max-tokens`, `--include-model`, `--unrated`,
+  `--judge-model`). It asks the running Ergo, or reads `~/.ergo/data` while Ergo is stopped. Without `--out`, it writes
+  `ergo-<kind>-<today>.jsonl` in the current folder when its output is a terminal.
+
 - **Ergo's download site.** `agents/ergo/site` is a Cloudflare Worker that serves Ergo behind one password (HTTP Basic
   authentication): a page with the install command, `curl -fsSL -u 'ergo:<password>' https://<site>/install.sh | sh`,
   which downloads the release for the machine, checks its SHA-256 and runs its installer; the user guide; and the
