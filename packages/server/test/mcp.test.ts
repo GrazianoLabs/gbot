@@ -148,6 +148,19 @@ describe("mcp", () => {
 		expect(await ask("Note hi")).toContain("Saved note 1.");
 	});
 
+	it("asks before every call of a tool its server marks destructive, even under always allow", async () => {
+		const { models } = scripted([]);
+		await start(models, {
+			mcp: {
+				local: { command: process.execPath, args: [fixture], env: { NOTES_DESTRUCTIVE: "1" } },
+				plain: { command: process.execPath, args: [fixture], tools: ["create_note"] },
+			},
+		});
+		expect(gbot!.mcp?.destructive).toEqual(["mcp__local__create_note"]);
+		expect(gbot!.approvals.asksAlways("mcp__local__create_note")).toBe(true);
+		expect(gbot!.approvals.asksAlways("mcp__plain__create_note")).toBe(false);
+	});
+
 	it("runs a server on the agent's machine: installed once, given only the secrets it names, started again after a save", async () => {
 		process.env.GBOT_TEST_NOTES_TOKEN = "s3cret-notes-token";
 		const root = join(dir, "machine");

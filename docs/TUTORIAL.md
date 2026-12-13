@@ -963,7 +963,7 @@ agent (resumed cli:9b3f0034-012b-44b5-ac43-f1bbca8c0bee)> echo: kill me
   is stopped, chat can open its storage; while it runs, chat refuses, since one process owns a storage (lessons 4
   and 8).
 - **Approvals:** when a tool needs approval, chat prints `approval> ...` and you answer `approve <code>` or `deny
-  <code>` (lesson 11).
+  <code>`, or just `y` or `n` for the oldest request waiting (lesson 11).
 - **`/compact`** summarizes the conversation so far, with optional instructions (`/compact keep the numbers`); it
   takes effect at the next turn (lesson 14).
 - `gbot --help` lists every command: `serve`, `chat`, `view`, `export` and `eval`.
@@ -1349,7 +1349,7 @@ the answer as it is written, each tool call while it runs and its result. In a t
 gbot attach        # reads http.listen from gbot.config.ts; the token from GBOT_TOKEN
 ```
 
-Type a message and press Enter. Esc interrupts a running turn, `/approve <code>` answers an approval request, and
+Type a message and press Enter. Esc interrupts a running turn, a key answers the oldest approval request (`y` approves, `n` denies), and
 Ctrl+D leaves; the server and the agent keep running. With the echo model there is not much to watch; the
 [attach-agent](../examples/attach-agent/src/main.ts) example has a slow tool, so you can see calls as they run.
 

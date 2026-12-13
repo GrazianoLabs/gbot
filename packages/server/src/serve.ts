@@ -375,6 +375,7 @@ async function openAgent(
 		agent,
 		...entry.approvals,
 		tools: [...(entry.approvals?.tools ?? []), ...(mcp?.gated ?? [])],
+		alwaysAsk: [...(entry.approvals?.alwaysAsk ?? []), ...(mcp?.destructive ?? [])],
 		delivery,
 		onLog,
 		now: options.now,

@@ -274,6 +274,8 @@ export class EmailChannel {
 			const user = this.options.users?.users.byEmail(sender);
 			const request = user === undefined ? undefined : await approvals.get(answer.code);
 			if (user === undefined || request === undefined || !approvals.mayDecide(request, user)) return undefined;
+			// Only an owner always allows a tool.
+			if (answer.decision === "always" || answer.decision === "task") return undefined;
 		}
 		const result = await approvals.decide(answer.code, answer.decision, "email");
 		if (!result.ok && result.request === undefined) return undefined;

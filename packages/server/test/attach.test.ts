@@ -207,8 +207,42 @@ describe("gbot attach", () => {
 		expect(text).toContain("There are 42 files");
 		expect(text).toContain("▶ bash running");
 		expect(text).toContain("approval K7Q2 publish");
-		expect(text).toContain("/approve K7Q2  or  /deny K7Q2");
+		expect(text).toContain("y approve · n deny · a always allow publish");
 		expect(text).toContain("running tools · 1 tool round · 1 waiting for you");
+	});
+
+	it("shows the first of several requests with its keys, and each decision once", () => {
+		const view = new AttachView("gbot attach");
+		const request = (code: string, extra: object = {}) => ({
+			code,
+			agent: "worker",
+			tool: "publish",
+			args: { text: code },
+			reason: "You asked for a post.",
+			createdAt: new Date().toISOString(),
+			expiresAt: new Date().toISOString(),
+			status: "pending" as const,
+			...extra,
+		});
+		view.apply({ type: "approval", request: request("AAAA") });
+		view.apply({ type: "approval", request: request("BBBB", { alwaysAsk: true }) });
+		let text = stripTerminalSequences(view.render(120).join("\n"));
+		expect(view.waiting.map((waiting) => waiting.code)).toEqual(["AAAA", "BBBB"]);
+		expect(text).toContain("y approve · n deny · a always allow publish · Y approve all 2");
+		expect(text).toContain("approval BBBB (next) publish");
+		expect(text).toContain("2 waiting for you");
+		// Decided here and announced by the server: shown once.
+		const approved = request("AAAA", { status: "approved", decidedBy: "api", always: true });
+		view.apply({ type: "approval", request: approved });
+		view.apply({ type: "approval", request: approved });
+		text = stripTerminalSequences(view.render(120).join("\n"));
+		expect(text.split("approval AAAA: approved, publish always allowed")).toHaveLength(2);
+		// A tool that asks always is not offered "always allow".
+		expect(text).toContain("y approve · n deny");
+		expect(text).not.toContain("a always allow");
+		// A call that ran without asking is not shown.
+		view.apply({ type: "approval", request: request("CCCC", { status: "approved", decidedBy: "always" }) });
+		expect(stripTerminalSequences(view.render(120).join("\n"))).not.toContain("CCCC");
 	});
 
 	it("turns entries and the live document into frames", () => {

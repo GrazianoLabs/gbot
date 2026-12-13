@@ -182,7 +182,11 @@ export interface McpTool {
 	readonly name: string;
 	readonly description?: string;
 	readonly inputSchema: Record<string, unknown>;
-	readonly annotations?: { readonly readOnlyHint?: boolean; readonly title?: string };
+	readonly annotations?: {
+		readonly readOnlyHint?: boolean;
+		readonly destructiveHint?: boolean;
+		readonly title?: string;
+	};
 }
 
 type Content =
@@ -200,6 +204,12 @@ export class Mcp {
 	readonly extension: Extension;
 	/** The tool names that need the owner's approval, by each server's `approval` setting. */
 	readonly gated: readonly string[];
+	/**
+	 * The gated tools their server marks destructive (`destructiveHint: true`): they ask before every call, even after
+	 * the owner chose "always allow". Pass them to the approvals' `alwaysAsk`.
+	 */
+	readonly destructive: readonly string[];
+
 	/** Each server's tools as gbot names them. */
 	readonly tools: Readonly<Record<string, readonly string[]>>;
 	/** How each server is doing, by name, including those that were not started. */
@@ -210,6 +220,7 @@ export class Mcp {
 	private constructor(
 		extension: Extension,
 		gated: string[],
+		destructive: string[],
 		tools: Record<string, string[]>,
 		connections: Map<string, ServerClients>,
 		options: McpOptions,
@@ -217,6 +228,7 @@ export class Mcp {
 	) {
 		this.extension = extension;
 		this.gated = gated;
+		this.destructive = destructive;
 		this.tools = tools;
 		this.connections = connections;
 		this.options = options;
@@ -334,6 +346,7 @@ export class Mcp {
 		const connections = new Map<string, ServerClients>();
 		const registrations: ToolRegistration[] = [];
 		const gated: string[] = [];
+		const destructive: string[] = [];
 		const names: Record<string, string[]> = {};
 		const used = new Set<string>();
 		const status: Record<string, McpServerStatus> = {};
@@ -438,7 +451,11 @@ export class Mcp {
 					names[server].push(name);
 					const readOnly = tool.annotations?.readOnlyHint === true;
 					const approval = settings.approval ?? "writes";
-					if (approval === "all" || (approval === "writes" && !readOnly)) gated.push(name);
+					if (approval === "all" || (approval === "writes" && !readOnly)) {
+						gated.push(name);
+						// Only an explicit mark: most servers leave it out, and "always allow" would then never apply.
+						if (tool.annotations?.destructiveHint === true) destructive.push(name);
+					}
 					registrations.push(
 						defineTool({
 							name,
@@ -487,7 +504,7 @@ export class Mcp {
 							),
 						],
 		});
-		return new Mcp(extension, gated, names, connections, options, status);
+		return new Mcp(extension, gated, destructive, names, connections, options, status);
 	}
 
 	async close(): Promise<void> {

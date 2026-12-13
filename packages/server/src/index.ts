@@ -14,6 +14,7 @@ export {
 	type Webhook,
 } from "./api.ts";
 export {
+	type AlwaysRule,
 	type ApprovalDecision,
 	type ApprovalRequest,
 	type ApprovalStatus,

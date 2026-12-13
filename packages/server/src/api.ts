@@ -10,7 +10,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { EntryId, EntryRecord } from "@earendil-works/pi-durable";
 import { type WebSocket, WebSocketServer } from "ws";
 import type { AgentHost } from "./agent-host.ts";
-import type { ApprovalRequest, Approvals } from "./approvals.ts";
+import type { ApprovalDecision, ApprovalRequest, Approvals } from "./approvals.ts";
 import { type AuditActor, cleanActor } from "./audit.ts";
 import type { Compaction } from "./compaction.ts";
 import { validateDefinitionChange } from "./definition.ts";
@@ -299,6 +299,14 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		if (request.method === "GET" && path === "/v1/mcp") {
 			return json(response, 200, {
 				...(await mcpStatus(mcp, managedMcp, options.restart !== undefined)),
+				// The MCP tools the owner always allows: their calls run without asking.
+				...(agent.approvals === undefined
+					? {}
+					: {
+							alwaysAllowed: (await agent.approvals.alwaysAllowed()).filter((rule) =>
+								rule.tool.startsWith("mcp__"),
+							),
+						}),
 				startedAt,
 			});
 		}
@@ -324,6 +332,8 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		};
 		if (request.method === "DELETE") {
 			if (!(await managedMcp.remove(name))) return json(response, 404, { error: `no MCP server ${name}` });
+			// A server added again later under the same name asks again.
+			await agent.approvals?.revoke(`mcp__${name}__*`);
 			return json(response, 200, { removed: name, ...apply() });
 		}
 		let body: unknown;
@@ -471,11 +481,28 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 				: json(response, 404, { error: `no routine ${name}` });
 		}
 
+		const owner = user === undefined || user.role === "owner";
 		if (approvals !== undefined && request.method === "GET" && path === "/v1/approvals") {
 			const all = await approvals.list();
 			return json(response, 200, {
 				approvals: user === undefined ? all : all.filter((found) => approvals.mayDecide(found, user)),
+				...(owner ? { alwaysAllowed: await approvals.alwaysAllowed() } : {}),
 			});
+		}
+		// The tools the owner always allows, and revoking one (or a prefix ending in `*`) so its calls ask again.
+		if (approvals !== undefined && (path === "/v1/approvals/always" || path.startsWith("/v1/approvals/always/"))) {
+			if (!owner) return json(response, 403, { error: "only an owner manages always-allowed tools" });
+			if (request.method === "GET" && path === "/v1/approvals/always") {
+				return json(response, 200, { alwaysAllowed: await approvals.alwaysAllowed() });
+			}
+			const tool = decodeURIComponent(path.slice("/v1/approvals/always/".length));
+			if (request.method === "DELETE" && tool !== "" && !path.endsWith("/always")) {
+				const revoked = await approvals.revoke(tool);
+				return revoked.length === 0
+					? json(response, 404, { error: `${tool} is not always allowed` })
+					: json(response, 200, { revoked });
+			}
+			return json(response, 404, { error: "use GET /v1/approvals/always or DELETE /v1/approvals/always/<tool>" });
 		}
 		const approval = /^\/v1\/approvals\/([^/]+)$/.exec(path);
 		if (approvals !== undefined && approval !== null) {
@@ -499,11 +526,17 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 				} catch (error) {
 					return json(response, 400, { error: `the body must be JSON: ${(error as Error).message}` });
 				}
-				if (body.decision !== "approve" && body.decision !== "deny") {
-					return json(response, 400, { error: '`decision` must be "approve" or "deny"' });
+				if (!["approve", "deny", "task", "always"].includes(body.decision as string)) {
+					return json(response, 400, { error: '`decision` must be "approve", "deny", "task" or "always"' });
 				}
-				const result = await approvals.decide(code, body.decision, "api");
-				if (result.ok) return json(response, 200, result.request);
+				if ((body.decision === "always" || body.decision === "task") && !owner) {
+					return json(response, 403, { error: "only an owner can allow a tool beyond one call" });
+				}
+				const result = await approvals.decide(code, body.decision as ApprovalDecision, "api");
+				if (result.ok) {
+					const also = result.also?.map((other) => other.code) ?? [];
+					return json(response, 200, also.length === 0 ? result.request : { ...result.request, also });
+				}
 				return json(response, result.request === undefined ? 404 : 409, {
 					error: result.reason,
 					...(result.request === undefined ? {} : { request: result.request }),
@@ -889,9 +922,14 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		const stopApprovals = approvals?.subscribe((request) => {
 			if (user === undefined || approvals.mayDecide(request, user)) send({ type: "approval", request });
 		});
+		// Decisions too, wherever they were made, so a client clears the requests answered elsewhere.
+		const stopDecided = approvals?.onDecided((request) => {
+			if (user === undefined || approvals.mayDecide(request, user)) send({ type: "approval", request });
+		});
 		ws.on("close", () => {
 			stop();
 			stopApprovals?.();
+			stopDecided?.();
 			void stopLive.then((stopWatch) => stopWatch?.()).catch(() => undefined);
 		});
 		ws.on("message", (data) => {

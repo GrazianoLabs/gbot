@@ -23,7 +23,12 @@ export function notesServer(notes: string[] = []): McpServer {
 	);
 	server.registerTool(
 		"create_note",
-		{ description: "Save a note.", inputSchema: { text: z.string() } },
+		{
+			description: "Save a note.",
+			inputSchema: { text: z.string() },
+			// NOTES_DESTRUCTIVE=1 marks it destructive, for the approvals that ask always.
+			...(process.env.NOTES_DESTRUCTIVE === "1" ? { annotations: { destructiveHint: true } } : {}),
+		},
 		async ({ text }) => {
 			notes.push(text);
 			return { content: [{ type: "text", text: `Saved note ${notes.length}.` }] };

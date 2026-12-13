@@ -2,7 +2,9 @@
 //
 // `gbot attach`: a terminal client for a running gbot server. It shows the agent's conversation as it happens (the
 // answer as it streams, each tool call and its result, requests waiting for approval) and lets you steer it: a message
-// sent while the agent works joins the running turn, Esc interrupts it, and /approve and /deny answer its requests.
+// sent while the agent works joins the running turn, Esc interrupts it, and one key answers a request waiting for
+// approval: y approves, n denies, t allows its tool for this task, a always allows it, Y approves every request
+// waiting.
 // Closing it changes nothing on the server: the agent keeps running. See "Attaching to a running agent" in
 // docs/PROGRAMMERS_MANUAL.md.
 import {
@@ -29,7 +31,12 @@ const EDITOR_THEME: EditorTheme = { borderColor: colors.gray, selectList: SELECT
 
 export const ATTACH_HELP = `Enter sends a message; while the agent works it joins the running turn.
 Alt+Enter starts a new line. Esc interrupts the agent's current run.
-/approve <code>, /deny <code>   answer a request waiting for approval
+With requests waiting for approval and nothing typed, one key answers the first (oldest) request:
+  y  approve        n  deny
+  t  allow its tool for this task (later calls run without asking until your next message)
+  a  always allow its tool (later calls run without asking until you revoke it)
+  Y  approve every request waiting
+/approve <code>, /deny <code>, /task <code>, /always <code>   answer a request by its code
 /approvals                      list the requests waiting
 /quit (or Ctrl+D on an empty line)   leave; the agent keeps running`;
 
@@ -102,12 +109,11 @@ export async function runAttach(options: AttachAppOptions): Promise<number> {
 			case "/help":
 				return view.note(colors.gray(ATTACH_HELP));
 			case "/approve":
-			case "/deny": {
+			case "/deny":
+			case "/task":
+			case "/always": {
 				if (arg === undefined) return view.note(colors.red(`${name} needs a request code`));
-				const request = await client.decide(arg.toUpperCase(), name === "/approve" ? "approve" : "deny");
-				view.apply({ type: "approval", request });
-				tui.requestRender();
-				return;
+				return await decide(arg.toUpperCase(), name.slice(1) as "approve" | "deny" | "task" | "always");
 			}
 			case "/approvals": {
 				const waiting = await client.approvals();
@@ -121,7 +127,45 @@ export async function runAttach(options: AttachAppOptions): Promise<number> {
 		}
 	}
 
+	/** Answer one request, and show the others an `always` approved with it. */
+	async function decide(code: string, decision: "approve" | "deny" | "task" | "always"): Promise<void> {
+		const request = await client.decide(code, decision);
+		view.apply({ type: "approval", request });
+		if (request.also !== undefined && request.also.length > 0) {
+			const mark = request.always === true ? { always: true as const } : { task: true as const };
+			for (const other of view.waiting.filter((waiting) => request.also?.includes(waiting.code))) {
+				view.apply({ type: "approval", request: { ...other, status: "approved", decidedBy: "api", ...mark } });
+			}
+		}
+		tui.requestRender();
+	}
+
+	/** y, n, t, a or Y on an empty editor answers the first request waiting; Y approves them all. */
+	async function key(data: string): Promise<void> {
+		const waiting = view.waiting;
+		const first = waiting[0];
+		if (first === undefined) return;
+		if (data === "Y") {
+			for (const request of waiting) await decide(request.code, "approve");
+			return;
+		}
+		if ((data === "a" || data === "t") && first.alwaysAsk === true) {
+			view.note(colors.yellow(`${first.tool} asks before every call: press y or n`));
+			tui.requestRender();
+			return;
+		}
+		const decisions = { y: "approve", n: "deny", t: "task", a: "always" } as const;
+		await decide(first.code, decisions[data as keyof typeof decisions]);
+	}
+
 	tui.addInputListener((data) => {
+		if (["y", "n", "t", "a", "Y"].includes(data) && editor.getText() === "" && view.waiting.length > 0) {
+			void key(data).catch((error: unknown) => {
+				view.note(colors.red((error as Error).message));
+				tui.requestRender();
+			});
+			return { consume: true };
+		}
 		if (matchesKey(data, Key.escape) && view.busy) {
 			client.interrupt();
 			view.note(colors.yellow("interrupted"));

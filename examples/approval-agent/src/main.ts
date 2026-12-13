@@ -2,8 +2,9 @@
 //
 // Approval gates end to end, offline. The owner asks for two posts over the HTTP API. Each publish_post call waits
 // for the owner: the first request goes to Telegram (this program plays the Bot API) and the owner taps Approve; the
-// second the owner denies through the API. The agent is the example's own, with a scripted model unless
-// ANTHROPIC_API_KEY is set.
+// second the owner denies through the API. Then the owner asks for a two-part series, so two requests wait at once:
+// "always allow" on the first approves both, later posts run without asking, and revoking it makes the tool ask again.
+// The agent is the example's own, with a scripted model unless ANTHROPIC_API_KEY is set.
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -66,7 +67,26 @@ function scripted() {
 		const last = context.messages.at(-1) as { content?: { text?: string }[] };
 		return fauxAssistantMessage(last.content?.map((block) => block.text ?? "").join("") ?? "");
 	};
-	faux.setResponses([post("Hello, readers"), report, post("Second thoughts"), report]);
+	const series = fauxAssistantMessage(
+		["Series, part 1", "Series, part 2"].map((title, index) =>
+			fauxToolCall(
+				"publish_post",
+				{ title, body: `${title}: a short post.`, approval_reason: "You asked for a two-part series." },
+				{ id: `series-${index}` },
+			),
+		),
+		{ stopReason: "toolUse" },
+	);
+	faux.setResponses([
+		post("Hello, readers"),
+		report,
+		post("Second thoughts"),
+		report,
+		series,
+		() => fauxAssistantMessage("Both parts are published."),
+		post("A third part"),
+		report,
+	]);
 	const models = createModels();
 	models.setProvider(faux.provider);
 	return models;
@@ -90,9 +110,9 @@ const gbot = await startGbot(
 	},
 );
 
-const api = (path: string, body?: unknown) =>
+const api = (path: string, body?: unknown, method = body === undefined ? "GET" : "POST") =>
 	fetch(`${gbot.api.url}${path}`, {
-		method: body === undefined ? "GET" : "POST",
+		method,
 		headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
 		body: body === undefined ? undefined : JSON.stringify(body),
 	}).then((response) => response.json());
@@ -144,6 +164,31 @@ try {
 	const refused = (await api(`/v1/messages/${encodeURIComponent(second.id)}?wait=true`)) as { text: string };
 	console.log(`agent: ${refused.text}`);
 	console.log(`posts published: ${published.length}`);
+
+	// 3. Two requests at once; "always allow" on the first approves both, and later calls run without asking.
+	const third = (await api("/v1/messages", { text: "Write a two-part series and publish both parts." })) as {
+		id: string;
+	};
+	const part = await nextRequest();
+	await new Promise((resolve) => setTimeout(resolve, live ? 0 : 200));
+	const always = (await api(`/v1/approvals/${part.code}`, { decision: "always" })) as ApprovalRequest & {
+		also?: string[];
+	};
+	console.log(
+		`request ${part.code}: ${always.status}, always: ${always.always}; also approved: ${always.also?.length ?? 0}`,
+	);
+	await api(`/v1/messages/${encodeURIComponent(third.id)}?wait=true`);
+	const fourth = (await api("/v1/messages", { text: "Publish a third part too." })) as { id: string };
+	await api(`/v1/messages/${encodeURIComponent(fourth.id)}?wait=true`);
+	const { approvals, alwaysAllowed } = (await api("/v1/approvals")) as {
+		approvals: ApprovalRequest[];
+		alwaysAllowed: { tool: string }[];
+	};
+	console.log(`always allowed: ${alwaysAllowed.map((rule) => rule.tool).join(", ")}`);
+	console.log(`ran without asking: ${approvals.filter((request) => request.decidedBy === "always").length}`);
+	console.log(`posts published: ${published.length}`);
+	const revoked = (await api("/v1/approvals/always/publish_post", undefined, "DELETE")) as { revoked: string[] };
+	console.log(`revoked: ${revoked.revoked.join(", ")}; publish_post asks again`);
 } finally {
 	await gbot.close();
 	telegram.close();

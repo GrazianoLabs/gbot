@@ -178,10 +178,50 @@ function chatView() {
 		setTimeout(() => {
 			list.scrollTop = list.scrollHeight;
 		});
+		// Requests waiting for approval sit at the end of the conversation, with their buttons.
+		state.chatCards = new Map();
+		try {
+			const { approvals } = await api("/approvals");
+			for (const a of approvals.filter((r) => r.status === "pending").reverse()) chatApproval(list, a);
+		} catch {}
 		return [list];
 	});
 	state.chatStatus = status;
-	return [section, el("section", { class: "card" }, form, status)];
+	state.approveAll = el("div", { class: "row approve-all hidden" });
+	return [section, el("section", { class: "card" }, state.approveAll, form, status)];
+}
+
+/** Show a request in the chat: a new one is added, a decided one replaces its card. */
+function chatApproval(list, request) {
+	const cards = state.chatCards ?? new Map();
+	state.chatCards = cards;
+	const old = cards.get(request.code);
+	if (old === undefined && request.status !== "pending") {
+		renderApproveAll();
+		return;
+	}
+	const node = approvalCard(request, { chat: true });
+	if (old) old.replaceWith(node);
+	else list.append(node);
+	cards.set(request.code, node);
+	renderApproveAll();
+	if (old === undefined) list.scrollTop = list.scrollHeight;
+}
+
+/** With two or more requests waiting in the chat, one button approves them all. */
+function renderApproveAll() {
+	const bar = state.approveAll;
+	if (!bar) return;
+	const waiting = [...(state.chatCards ?? new Map()).entries()].filter(([, node]) => node.dataset.status === "pending").map(([code]) => code);
+	bar.classList.toggle("hidden", waiting.length < 2);
+	bar.replaceChildren(
+		el("span", { class: "grow muted" }, `${waiting.length} requests waiting for your approval`),
+		el("button", { class: "act primary", onclick: () => approveAll(waiting) }, `Approve all ${waiting.length}`),
+	);
+}
+
+async function approveAll(codes) {
+	for (const code of codes) await decideRequest(code, "approve");
 }
 
 /** An event from the WebSocket, shown in the chat when it is open. */
@@ -201,42 +241,119 @@ function onChatEvent(event) {
 
 // ---- Approvals
 
+/** Answer a request. The server announces the decision on the socket, which updates every view of it. */
+async function decideRequest(code, decision) {
+	try {
+		return await api(`/approvals/${encodeURIComponent(code)}`, { method: "POST", body: JSON.stringify({ decision }) });
+	} catch (error) {
+		alertLine(error.message);
+	}
+}
+
+/** One request: its tool, reason and arguments, and while it waits, Approve, Deny and Always allow. */
+function approvalCard(a, { chat = false, after } = {}) {
+	const decide = (decision) => async (event) => {
+		for (const button of event.target.parentElement.querySelectorAll("button")) button.disabled = true;
+		await decideRequest(a.code, decision);
+		await after?.();
+	};
+	const auto = { always: "ran without asking (always allowed)", task: "ran without asking (allowed for this task)" };
+	const outcome = auto[a.decidedBy] ?? `${a.always ? "always allowed, " : a.task ? "allowed for this task, " : ""}${a.decidedBy ?? ""} ${when(a.decidedAt)}`;
+	return el(
+		"div",
+		{ class: `item${chat ? " approval" : ""}`, "data-code": a.code, "data-status": a.status },
+		el(
+			"div",
+			{ class: "row" },
+			el(
+				"div",
+				{ class: "grow" },
+				chat ? el("small", { class: "muted" }, "approval needed ") : undefined,
+				el("b", {}, a.tool),
+				" ",
+				el("span", { class: `pill ${a.status}` }, a.status),
+				" ",
+				el("span", { class: "muted" }, a.code),
+			),
+			a.status === "pending"
+				? el(
+						"span",
+						{ class: "buttons" },
+						el("button", { class: "act primary", onclick: decide("approve") }, "Approve"),
+						el("button", { class: "act danger", onclick: decide("deny") }, "Deny"),
+						a.alwaysAsk || !a.turn
+							? undefined
+							: el("button", { class: "act", onclick: decide("task"), title: `Approve, and run later calls of ${a.tool} without asking until your next message.` }, "For this task"),
+						a.alwaysAsk
+							? undefined
+							: el(
+									"button",
+									{ class: "act", onclick: decide("always"), title: `Approve, and run later calls of ${a.tool} without asking. Undo it on the Approvals page.` },
+									"Always allow",
+								),
+					)
+				: el("span", { class: "muted" }, outcome),
+		),
+		a.reason ? el("p", {}, a.reason) : undefined,
+		el("details", {}, el("summary", { class: "muted" }, `Arguments${a.user ? `, from ${a.user}` : ""}, asked ${when(a.createdAt)}`), el("pre", {}, JSON.stringify(a.args, null, 2))),
+	);
+}
+
 function approvalsView() {
 	return [
 		card("Approval requests", async (refresh) => {
-			const { approvals } = await api("/approvals");
+			state.refreshApprovals = refresh;
+			const { approvals, alwaysAllowed } = await api("/approvals");
 			state.pending = approvals.filter((a) => a.status === "pending").length;
+			state.alwaysAllowed = alwaysAllowed;
 			renderTabs();
+			state.refreshAlways?.();
 			if (approvals.length === 0) return el("p", { class: "muted" }, "No requests yet.");
-			const decide = (code, decision) => async () => {
-				try {
-					await api(`/approvals/${encodeURIComponent(code)}`, { method: "POST", body: JSON.stringify({ decision }) });
-				} catch (error) {
-					alertLine(error.message);
-				}
-				await refresh();
-			};
-			return approvals.map((a) =>
-				el(
-					"div",
-					{ class: "item" },
-					el(
-						"div",
-						{ class: "row" },
-						el("div", { class: "grow" }, el("b", {}, a.tool), " ", el("span", { class: `pill ${a.status}` }, a.status), " ", el("span", { class: "muted" }, a.code)),
-						a.status === "pending"
-							? [
-									el("button", { class: "act primary", onclick: decide(a.code, "approve") }, "Approve"),
-									el("button", { class: "act danger", onclick: decide(a.code, "deny") }, "Deny"),
-								]
-							: el("span", { class: "muted" }, `${a.decidedBy ?? ""} ${when(a.decidedAt)}`),
-					),
-					a.reason ? el("p", {}, a.reason) : undefined,
-					el("details", {}, el("summary", { class: "muted" }, `Arguments${a.user ? `, from ${a.user}` : ""}, asked ${when(a.createdAt)}`), el("pre", {}, JSON.stringify(a.args, null, 2))),
-				),
-			);
+			const waiting = approvals.filter((a) => a.status === "pending").map((a) => a.code);
+			return [
+				waiting.length > 1
+					? el(
+							"div",
+							{ class: "row approve-all" },
+							el("span", { class: "grow muted" }, `${waiting.length} requests waiting`),
+							el("button", { class: "act primary", onclick: async () => { await approveAll(waiting); await refresh(); } }, `Approve all ${waiting.length}`),
+						)
+					: undefined,
+				approvals.map((a) => approvalCard(a, { after: refresh })),
+			];
+		}),
+		card("Always allowed", async (refresh) => {
+			state.refreshAlways = refresh;
+			const rules = state.alwaysAllowed ?? (await api("/approvals")).alwaysAllowed;
+			state.alwaysAllowed = undefined;
+			if (rules === undefined) return el("p", { class: "muted" }, "Only an owner sees these.");
+			if (rules.length === 0) {
+				return el("p", { class: "muted" }, 'No tools yet. "Always allow" on a request lets the later calls of its tool run without asking.');
+			}
+			return [
+				el("p", { class: "muted" }, "Calls of these tools run without asking. Revoke one to be asked again."),
+				rules.map((rule) => alwaysRow(rule, refresh)),
+			];
 		}),
 	];
+}
+
+/** A tool the owner always allows, with a Revoke button. */
+function alwaysRow(rule, refresh) {
+	const revoke = async () => {
+		try {
+			await api(`/approvals/always/${encodeURIComponent(rule.tool)}`, { method: "DELETE" });
+		} catch (error) {
+			alertLine(error.message);
+		}
+		await refresh();
+	};
+	return el(
+		"div",
+		{ class: "row item" },
+		el("div", { class: "grow" }, el("b", {}, rule.tool), el("br"), el("span", { class: "muted" }, `since ${when(rule.since)}, from ${rule.by}${rule.code ? ` (request ${rule.code})` : ""}`)),
+		el("button", { class: "act danger", onclick: revoke }, "Revoke"),
+	);
 }
 
 // ---- Routines
@@ -669,7 +786,7 @@ function mcpView() {
 	};
 	const list = card("MCP servers", async (refresh) => {
 		refreshList = refresh;
-		const { servers, manage, ...rest } = await api("/mcp");
+		const { servers, manage, alwaysAllowed = [], ...rest } = await api("/mcp");
 		startedAt = rest.startedAt;
 		adding.classList.toggle("hidden", !manage);
 		if (servers.length === 0) return el("p", { class: "muted" }, "No MCP servers yet. Add one below: each gives the agent more tools.");
@@ -707,6 +824,9 @@ function mcpView() {
 				s.tools.length > 0
 					? el("details", {}, el("summary", { class: "muted" }, `${s.tools.length} tool${s.tools.length === 1 ? "" : "s"}`), el("p", {}, s.tools.join(", ")))
 					: undefined,
+				alwaysAllowed
+					.filter((rule) => rule.tool.startsWith(`mcp__${s.name}__`))
+					.map((rule) => alwaysRow(rule, refresh)),
 			);
 		});
 	});
@@ -858,9 +978,13 @@ function connect() {
 			return;
 		}
 		if (event.type === "approval") {
-			if (event.request.status === "pending") state.pending++;
-			renderTabs();
-			if (state.tab === "approvals") show("approvals");
+			const list = $("chat");
+			if (list !== null) chatApproval(list, event.request);
+			if (event.request.status === "pending") {
+				state.pending++;
+				renderTabs();
+			} else void countPending();
+			if (state.tab === "approvals") state.refreshApprovals?.();
 		} else if (event.type === "error" && state.chatStatus) {
 			state.chatStatus.textContent = event.error;
 		} else onChatEvent(event);

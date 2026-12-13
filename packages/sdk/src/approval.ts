@@ -6,6 +6,11 @@ import type { ToolRegistration } from "@earendil-works/pi-durable";
 export interface ApprovalSettings {
 	/** How long the owner has to answer, in ms; then the call is denied. Default: the server's, 24 hours. */
 	readonly timeoutMs?: number;
+	/**
+	 * Ask before every call, even after the owner chose "always allow" for this tool: for calls that destroy or spend
+	 * something. Default `false`.
+	 */
+	readonly alwaysAsk?: boolean;
 }
 
 interface Gate {
