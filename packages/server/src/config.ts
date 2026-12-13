@@ -17,6 +17,7 @@ import { type JobModels, validateJobModels } from "./jobs.ts";
 import { type TurnLimits, validateLimits } from "./limits.ts";
 import { Mcp, type McpComputer, type McpOptions, type McpServerSettings } from "./mcp.ts";
 import { OAUTH_CALLBACK_PATH, OAuthStore } from "./mcp-oauth.ts";
+import { ManagedMcp, managedMcpFile } from "./mcp-servers.ts";
 import { Memory, type MemoryOptions, type MemorySettings } from "./memory.ts";
 import { type ProviderSettings, validateProviders } from "./providers.ts";
 import type { ReviewSettings } from "./review.ts";
@@ -105,6 +106,14 @@ export interface AgentConfig {
 	 */
 	readonly mcp?: Readonly<Record<string, McpServerSettings>>;
 	/**
+	 * Let owners add and remove MCP servers while the agent runs, through the API (`PUT /v1/mcp/servers/<name>`), the
+	 * dashboard's MCP tab or a command built on them. They are kept in `<storage>/mcp-servers/<agent name>.json`, in
+	 * Claude Code's `mcpServers` format, with header and environment values encrypted under `GBOT_SECRET_KEY`; servers
+	 * in `mcp` keep their names. A change restarts `gbot serve` in place, so the agent has the new tools at once. Off
+	 * unless `true`: a server added this way can run any command on the host.
+	 */
+	readonly manageMcp?: boolean;
+	/**
 	 * Helpers, sub-agents the agent starts with its `helper` tool: named profiles (plus the built-in `general` on Claude
 	 * Haiku 5.5), how many work at once, and each message's token budget. On unless `false`.
 	 */
@@ -173,7 +182,7 @@ export interface GbotConfig extends Partial<AgentConfig> {
 	/**
 	 * The agents this server hosts, each with its own storage, router, routines and channels. Give either `agents` or
 	 * the fields of one agent (`agent`, `model`, `models`, `computer`, `router`, `routines`, `email`, `telegram`, `users`, `roles`, `approvals`, `memory`,
-	 * `compaction`, `mcp`, `budget`, `limits`, `retention`) at the top level, not both.
+	 * `compaction`, `mcp`, `manageMcp`, `budget`, `limits`, `retention`) at the top level, not both.
 	 */
 	readonly agents?: readonly AgentConfig[];
 	/**
@@ -202,7 +211,8 @@ export interface GbotConfig extends Partial<AgentConfig> {
 		readonly token?: string;
 		/**
 		 * The URL the API is reached at from outside, such as `https://gbot.example.com` through a tunnel. MCP servers with
-		 * `oauth` send the browser back to `<publicUrl>/v1/oauth/callback`.
+		 * `oauth` send the browser back to `<publicUrl>/v1/oauth/callback`. Without it they send it back to this
+		 * machine, as `http://localhost:<port>/v1/oauth/callback`, which works for sign-ins in a browser on this machine.
 		 */
 		readonly publicUrl?: string;
 	};
@@ -276,6 +286,7 @@ export function agentConfigs(config: GbotConfig): readonly AgentConfig[] {
 		memory,
 		compaction,
 		mcp,
+		manageMcp,
 		review,
 		budget,
 		secrets,
@@ -302,6 +313,7 @@ export function agentConfigs(config: GbotConfig): readonly AgentConfig[] {
 			memory,
 			compaction,
 			mcp,
+			manageMcp,
 			review,
 			budget,
 			secrets,
@@ -360,52 +372,102 @@ export function configuredCompaction(
 	});
 }
 
-/** The agent's MCP servers as configured, connected, or `undefined` without `mcp`. Tool lists are cached in `<storage>/mcp/<agent name>`. */
+/**
+ * The agent's MCP servers as configured, connected, or `undefined` without `mcp` or `manageMcp`. With `manageMcp`,
+ * the servers kept in the storage join those of the config. Tool lists are cached in `<storage>/mcp/<agent name>`.
+ */
 export async function configuredMcp(
 	config: ResolvedConfig,
 	agentConfig: AgentConfig,
 	onLog?: (line: string) => void,
 	/**
 	 * The agent's computer, for servers with `runOn: "computer"`; its secrets, for their `secrets`; and for servers with
-	 * `oauth`, the user a conversation belongs to and the owner's name.
+	 * `oauth`, the user a conversation belongs to and the owner's name. `onToolsChanged` is called when the tools
+	 * should change at the next start.
 	 */
 	machine: {
 		readonly computer?: unknown;
 		readonly secrets?: Secrets;
 		readonly userOf?: McpOptions["userOf"];
 		readonly owner?: string;
+		readonly onToolsChanged?: McpOptions["onToolsChanged"];
 	} = {},
 ): Promise<Mcp | undefined> {
-	if (agentConfig.mcp === undefined || Object.keys(agentConfig.mcp).length === 0) return undefined;
+	const managed = configuredManagedMcp(config, agentConfig);
+	if ((agentConfig.mcp === undefined || Object.keys(agentConfig.mcp).length === 0) && managed === undefined) {
+		return undefined;
+	}
 	const base = config.file === undefined ? process.cwd() : dirname(config.file);
-	const servers = Object.fromEntries(
-		Object.entries(agentConfig.mcp).map(([name, server]) => [
+	const own = Object.fromEntries(
+		Object.entries(agentConfig.mcp ?? {}).map(([name, server]) => [
 			name,
 			server.cwd === undefined || isAbsolute(server.cwd) ? server : { ...server, cwd: join(base, server.cwd) },
 		]),
 	);
+	const problems: Record<string, string> = {};
+	const added: Record<string, McpServerSettings> = {};
+	if (managed !== undefined) {
+		const loaded = await managed.load();
+		Object.assign(problems, loaded.problems);
+		for (const [name, settings] of Object.entries(loaded.servers)) {
+			if (own[name] !== undefined) problems[name] = `the config file has a server named ${name} too; it wins`;
+			else added[name] = settings;
+		}
+		for (const [name, problem] of Object.entries(problems)) onLog?.(`mcp: ${name} not started: ${problem}`);
+	}
+	const servers = { ...added, ...own };
 	const computer = machine.computer as Partial<McpComputer> | undefined;
 	const wantsOAuth = Object.values(servers).some((server) => server.oauth !== undefined);
-	if (wantsOAuth && config.http?.publicUrl === undefined) {
-		throw new TypeError(
-			"MCP servers with `oauth` need `http.publicUrl`, where the browser comes back after a sign-in",
-		);
-	}
-	const oauth = wantsOAuth
-		? new OAuthStore({
-				callbackUrl: `${(config.http?.publicUrl ?? "").replace(/\/+$/, "")}${OAUTH_CALLBACK_PATH}`,
+	let oauth: OAuthStore | undefined;
+	if (wantsOAuth) {
+		try {
+			oauth = new OAuthStore({
+				callbackUrl: `${oauthBase(config)}${OAUTH_CALLBACK_PATH}`,
 				file: join(config.storage, "oauth", `${agentConfig.agent.name}.enc`),
 				onLog,
-			})
-		: undefined;
+			});
+		} catch (error) {
+			// A server added at run time must not keep the agent from starting: it waits for the key instead.
+			if (Object.values(own).some((server) => server.oauth !== undefined)) throw error;
+			for (const [name, server] of Object.entries(servers)) {
+				if (server.oauth === undefined) continue;
+				problems[name] = (error as Error).message;
+				delete servers[name];
+				onLog?.(`mcp: ${name} not started: ${(error as Error).message}`);
+			}
+		}
+	}
 	return Mcp.open({
 		...(oauth === undefined ? {} : { oauth, userOf: machine.userOf, owner: machine.owner }),
 		servers,
+		problems,
+		added: Object.keys(added),
 		cache: join(config.storage, "mcp", agentConfig.agent.name),
 		onLog,
+		...(machine.onToolsChanged === undefined ? {} : { onToolsChanged: machine.onToolsChanged }),
 		...(typeof computer?.command === "function" ? { computer: computer as McpComputer } : {}),
 		...(machine.secrets === undefined ? {} : { secret: (name: string) => machine.secrets?.value(name) }),
 	});
+}
+
+/** The servers an agent keeps in its storage, with `manageMcp`. */
+export function configuredManagedMcp(config: ResolvedConfig, agentConfig: AgentConfig): ManagedMcp | undefined {
+	if (agentConfig.manageMcp !== true) return undefined;
+	return new ManagedMcp({ file: managedMcpFile(config.storage, agentConfig.agent.name) });
+}
+
+/**
+ * Where OAuth sign-ins come back to: `http.publicUrl`, else this machine at the API's port (`localhost` for a wildcard
+ * or loopback address), so a sign-in in a browser on the same machine works without a tunnel.
+ */
+export function oauthBase(config: ResolvedConfig): string {
+	if (config.http?.publicUrl) return config.http.publicUrl.replace(/\/+$/, "");
+	const listen = config.http?.listen ?? "127.0.0.1:8080";
+	const match = /^\[?([^\]]*?)\]?:(\d+)$/.exec(listen);
+	const host = match?.[1] ?? "127.0.0.1";
+	const port = match?.[2] ?? "8080";
+	const loopback = ["", "0.0.0.0", "::", "127.0.0.1", "::1", "localhost"].includes(host);
+	return `http://${loopback ? "localhost" : host.includes(":") ? `[${host}]` : host}:${port}`;
 }
 
 /** The agent as configured: its model replaced by `model` when set. */
@@ -452,6 +514,7 @@ function validate(config: GbotConfig, where: string): void {
 				"memory",
 				"compaction",
 				"mcp",
+				"manageMcp",
 				"secrets",
 				"review",
 				"budget",

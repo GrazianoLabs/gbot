@@ -52,6 +52,33 @@ interface Stored {
 	pending: Record<string, Pending>;
 }
 
+/** The AES-256 key for a `GBOT_SECRET_KEY` value. */
+export function secretKey(value: string): Buffer {
+	return createHash("sha256").update(value).digest();
+}
+
+/** `text` encrypted with AES-256-GCM under `key`, as gbot keeps its encrypted files. */
+export function seal(key: Buffer, text: string): Buffer {
+	const iv = randomBytes(12);
+	const cipher = createCipheriv("aes-256-gcm", key, iv);
+	const body = Buffer.concat([cipher.update(text, "utf8"), cipher.final()]);
+	return Buffer.concat([Buffer.from("gbot1"), iv, cipher.getAuthTag(), body]);
+}
+
+/** The text `seal()` encrypted; `file` names the data in errors. */
+export function unseal(key: Buffer, data: Buffer, file: string): string {
+	if (data.subarray(0, 5).toString() !== "gbot1") throw new Error(`${file} is not a gbot encrypted file`);
+	const iv = data.subarray(5, 17);
+	const tag = data.subarray(17, 33);
+	const decipher = createDecipheriv("aes-256-gcm", key, iv);
+	decipher.setAuthTag(tag);
+	try {
+		return Buffer.concat([decipher.update(data.subarray(33)), decipher.final()]).toString("utf8");
+	} catch {
+		throw new Error(`${file} does not open with this GBOT_SECRET_KEY`);
+	}
+}
+
 /** A sign-in link stays good this long. */
 const PENDING_MS = 30 * 60 * 1000;
 
@@ -75,7 +102,7 @@ export class OAuthStore {
 			);
 		}
 		if (!/^https?:\/\//.test(options.callbackUrl)) throw new TypeError("the OAuth callback URL must be http(s)");
-		this.key = createHash("sha256").update(key).digest();
+		this.key = secretKey(key);
 		this.file = options.file;
 		this.callbackUrl = options.callbackUrl;
 		this.clientName = options.clientName ?? "gbot";
@@ -112,23 +139,11 @@ export class OAuthStore {
 	}
 
 	private encrypt(text: string): Buffer {
-		const iv = randomBytes(12);
-		const cipher = createCipheriv("aes-256-gcm", this.key, iv);
-		const body = Buffer.concat([cipher.update(text, "utf8"), cipher.final()]);
-		return Buffer.concat([Buffer.from("gbot1"), iv, cipher.getAuthTag(), body]);
+		return seal(this.key, text);
 	}
 
 	private decrypt(data: Buffer): string {
-		if (data.subarray(0, 5).toString() !== "gbot1") throw new Error(`${this.file} is not a gbot OAuth store`);
-		const iv = data.subarray(5, 17);
-		const tag = data.subarray(17, 33);
-		const decipher = createDecipheriv("aes-256-gcm", this.key, iv);
-		decipher.setAuthTag(tag);
-		try {
-			return Buffer.concat([decipher.update(data.subarray(33)), decipher.final()]).toString("utf8");
-		} catch {
-			throw new Error(`${this.file} does not open with this GBOT_SECRET_KEY`);
-		}
+		return unseal(this.key, data, this.file);
 	}
 
 	async client(server: string): Promise<OAuthClientInformationMixed | undefined> {
@@ -238,7 +253,11 @@ export class UserOAuthProvider implements OAuthClientProvider {
 				...(this.settings.clientSecret === undefined ? {} : { client_secret: this.settings.clientSecret }),
 			};
 		}
-		return this.store.client(this.server);
+		const client = await this.store.client(this.server);
+		// A client registered for another callback URL (the port or the public URL changed since) registers again.
+		const uris = (client as { redirect_uris?: unknown } | undefined)?.redirect_uris;
+		if (Array.isArray(uris) && !uris.includes(this.store.callbackUrl)) return undefined;
+		return client;
 	}
 
 	async saveClientInformation(client: OAuthClientInformationMixed): Promise<void> {

@@ -12,6 +12,7 @@ const TABS = [
 	["approvals", "Approvals"],
 	["routines", "Routines"],
 	["skills", "Skills"],
+	["mcp", "MCP"],
 	["memory", "Memory"],
 	["usage", "Usage"],
 ];
@@ -597,9 +598,213 @@ function usageView() {
 	];
 }
 
+// ---- MCP servers
+
+const MCP_STATES = {
+	connected: ["approved", "connected"],
+	cached: ["pending", "not answering; last tools offered"],
+	"sign-in": ["pending", "sign in needed"],
+	unreachable: ["denied", "not reachable"],
+	error: ["denied", "not started"],
+	pending: ["pending", "loads at the next start"],
+};
+
+/** Wait for the server to come back from a restart: a start later than `before`. */
+async function restartedSince(before, status) {
+	for (let i = 0; i < 90; i++) {
+		await new Promise((done) => setTimeout(done, 1000));
+		status.textContent = `Restarting to load the change${".".repeat((i % 3) + 1)}`;
+		try {
+			const now = await api("/mcp");
+			if (now.startedAt !== before) return now;
+		} catch {}
+	}
+	throw new Error("The server did not come back within 90 seconds; see its log.");
+}
+
+/** Lines of `Name: value` (headers) or `NAME=value` (environment) as an object. */
+function pairs(text, separator) {
+	const out = {};
+	for (const line of text.split("\n").map((l) => l.trim()).filter(Boolean)) {
+		const at = line.indexOf(separator);
+		if (at <= 0) throw new Error(`"${line}" is not ${separator === ":" ? "Name: value" : "NAME=value"}`);
+		out[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+	}
+	return out;
+}
+
+function mcpView() {
+	const status = el("p", { class: "muted" });
+	let startedAt = "";
+	let refreshList;
+	const after = async (answer, done) => {
+		if (!answer.restarting) {
+			status.textContent = `${done} It loads at the server's next start.`;
+			return refreshList?.();
+		}
+		await restartedSince(startedAt, status);
+		status.textContent = done;
+		await refreshList?.();
+	};
+	const signIn = (name) => async () => {
+		try {
+			const result = await api(`/oauth/${encodeURIComponent(name)}/sign-in`, { method: "POST" });
+			if (result.signedIn) {
+				status.textContent = `You are signed in to ${name}.`;
+				return;
+			}
+			window.open(result.link, "_blank", "noopener");
+			status.textContent = `Sign in to ${name} in the new tab. The sign-in comes back to this server: open this dashboard from the machine it runs on, unless it has a public URL. The agent restarts to load its tools once you have.`;
+		} catch (error) {
+			alertLine(error.message);
+		}
+	};
+	const remove = (name) => async () => {
+		if (!confirm(`Remove the MCP server ${name} and its tokens?`)) return;
+		try {
+			await after(await api(`/mcp/servers/${encodeURIComponent(name)}`, { method: "DELETE" }), `Removed ${name}.`);
+		} catch (error) {
+			alertLine(error.message);
+		}
+	};
+	const list = card("MCP servers", async (refresh) => {
+		refreshList = refresh;
+		const { servers, manage, ...rest } = await api("/mcp");
+		startedAt = rest.startedAt;
+		adding.classList.toggle("hidden", !manage);
+		if (servers.length === 0) return el("p", { class: "muted" }, "No MCP servers yet. Add one below: each gives the agent more tools.");
+		return servers.map((s) => {
+			const [pill, label] = MCP_STATES[s.state] ?? ["", s.state];
+			const where = s.url ?? [s.command, ...(s.args ?? [])].join(" ");
+			const notes = [
+				s.source === "config" ? "from the config file" : undefined,
+				s.oauth ? (s.signedIn?.length ? `OAuth, signed in: ${s.signedIn.join(", ")}` : "OAuth") : undefined,
+				`approval: ${s.approval}`,
+				s.only ? `only ${s.only.join(", ")}` : undefined,
+			].filter(Boolean);
+			return el(
+				"div",
+				{ class: "item" },
+				el(
+					"div",
+					{ class: "row" },
+					el(
+						"div",
+						{ class: "grow" },
+						el("b", {}, s.name),
+						" ",
+						el("span", { class: `pill ${pill}` }, label),
+						" ",
+						el("span", { class: "pill" }, s.kind),
+						el("br"),
+						el("span", { class: "muted" }, where),
+					),
+					s.oauth ? el("button", { class: `act${s.state === "sign-in" ? " primary" : ""}`, onclick: signIn(s.name) }, "Sign in") : undefined,
+					s.source === "added" && manage ? el("button", { class: "act danger", onclick: remove(s.name) }, "Remove") : undefined,
+				),
+				s.error ? el("p", { class: "error" }, s.error) : undefined,
+				el("p", { class: "muted" }, notes.join(" · ")),
+				s.tools.length > 0
+					? el("details", {}, el("summary", { class: "muted" }, `${s.tools.length} tool${s.tools.length === 1 ? "" : "s"}`), el("p", {}, s.tools.join(", ")))
+					: undefined,
+			);
+		});
+	});
+	const kind = el("select", { name: "kind" }, el("option", { value: "remote" }, "Remote (URL)"), el("option", { value: "local" }, "Local program (command)"), el("option", { value: "json" }, "Paste a configuration (JSON)"));
+	const fields = {
+		remote: [
+			el("label", { class: "wide" }, "URL", el("input", { type: "text", name: "url", placeholder: "https://api.githubcopilot.com/mcp/" })),
+			el("label", {}, "Bearer token (kept encrypted)", el("input", { type: "password", name: "token", autocomplete: "off", placeholder: "for Authorization: Bearer ..." })),
+			el("label", {}, "Sign in with OAuth", el("select", { name: "oauth" }, el("option", { value: "" }, "No"), el("option", { value: "yes" }, "Yes, in the browser"))),
+			el("label", { class: "wide" }, "Other headers, one Name: value a line (kept encrypted)", el("textarea", { name: "headers", placeholder: "X-MCP-Toolsets: repos,issues" })),
+		],
+		local: [
+			el("label", {}, "Command", el("input", { type: "text", name: "command", placeholder: "npx" })),
+			el("label", { class: "wide" }, "Arguments, one a line", el("textarea", { name: "args", placeholder: "-y\n@modelcontextprotocol/server-filesystem\n/Users/you/Documents" })),
+			el("label", { class: "wide" }, "Environment, one NAME=value a line (kept encrypted)", el("textarea", { name: "env", placeholder: "API_KEY=..." })),
+		],
+		json: [
+			el("label", { class: "wide" }, "The server's entry, as its documentation gives it for Claude", el("textarea", { name: "json", placeholder: '{ "command": "npx", "args": ["-y", "some-mcp-server"], "env": { "API_KEY": "..." } }' })),
+		],
+	};
+	const box = el("div", { class: "contents" });
+	const pick = () => box.replaceChildren(...fields[kind.value]);
+	kind.addEventListener("change", pick);
+	pick();
+	const form = el(
+		"form",
+		{
+			class: "grid",
+			onsubmit: async (event) => {
+				event.preventDefault();
+				const data = Object.fromEntries(new FormData(event.target).entries());
+				let entry;
+				try {
+					if (kind.value === "json") {
+						entry = JSON.parse(data.json);
+						if (entry.mcpServers) entry = Object.values(entry.mcpServers)[0];
+					} else if (kind.value === "remote") {
+						const headers = pairs(data.headers ?? "", ":");
+						if (data.token) headers.Authorization = `Bearer ${data.token}`;
+						entry = { url: data.url, ...(Object.keys(headers).length ? { headers } : {}), ...(data.oauth ? { oauth: true } : {}) };
+					} else {
+						const env = pairs(data.env ?? "", "=");
+						const args = (data.args ?? "").split("\n").map((a) => a.trim()).filter(Boolean);
+						entry = { command: data.command, args, ...(Object.keys(env).length ? { env } : {}) };
+					}
+					if (data.tools) entry.tools = data.tools.split(",").map((t) => t.trim()).filter(Boolean);
+					if (data.approval !== "writes") entry.approval = data.approval;
+				} catch (error) {
+					status.textContent = error.message;
+					status.className = "error";
+					return;
+				}
+				status.className = "muted";
+				status.textContent = `Checking ${data.name}...`;
+				try {
+					const answer = await api(`/mcp/servers/${encodeURIComponent(data.name)}`, { method: "PUT", body: JSON.stringify(entry) });
+					const test = answer.test;
+					const checked = test?.ok
+						? `Connected: ${test.tools.length} tools.`
+						: test?.signIn
+							? "Saved; sign in to it once it is loaded."
+							: test
+								? `Saved, but it did not answer: ${test.error}`
+								: "Saved.";
+					event.target.reset();
+					pick();
+					await after(answer, `${data.name}: ${checked}`);
+				} catch (error) {
+					status.textContent = error.message;
+					status.className = "error";
+				}
+			},
+		},
+		el("label", {}, "Name", el("input", { type: "text", name: "name", required: true, pattern: "[A-Za-z0-9_\\-]+", placeholder: "github" })),
+		el("label", {}, "Kind", kind),
+		box,
+		el("label", {}, "Only these tools (optional)", el("input", { type: "text", name: "tools", placeholder: "search_issues, get_issue" })),
+		el(
+			"label",
+			{},
+			"Ask me before",
+			el("select", { name: "approval" }, el("option", { value: "writes" }, "Calls that change something"), el("option", { value: "all" }, "Every call"), el("option", { value: "none" }, "Never")),
+		),
+		el("div", {}, el("input", { type: "submit", value: "Add server" })),
+	);
+	const adding = el(
+		"section",
+		{ class: "card hidden" },
+		el("h2", {}, "Add a server"),
+		el("p", { class: "muted" }, "Tokens and environment values are kept encrypted. Adding or removing a server restarts the agent in place, so its tools are there at once."),
+		form,
+	);
+	return [list, el("div", {}, status), adding];
+}
+
 // ---- Shell
 
-const VIEWS = { chat: chatView, approvals: approvalsView, routines: routinesView, skills: skillsView, memory: memoryView, usage: usageView };
+const VIEWS = { chat: chatView, approvals: approvalsView, routines: routinesView, skills: skillsView, mcp: mcpView, memory: memoryView, usage: usageView };
 
 function alertLine(text) {
 	const line = el("p", { class: "error" }, text);
