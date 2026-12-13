@@ -1,4 +1,4 @@
-# gbot 0.4.0
+# gbot 0.5.0
 
 gbot is a library and server for durable, always-on AI agents: each step is committed to storage before anything is
 shown, so a killed process resumes where it stopped. An agent gets a model, tools, memory, routines, approvals,
@@ -11,12 +11,12 @@ Copyright (c) 2026 Graziano Labs Corp. All rights reserved. See `COPYRIGHT`.
 
 | File | What it is |
 | --- | --- |
-| `gbot-sdk-0.4.0.tgz` | `@gbot/sdk`: define an agent (model, instructions, tools, durable tasks) |
-| `gbot-server-0.4.0.tgz` | `@gbot/server`: host agents, the `gbot` command (`serve`, `chat`, `attach`, `view`, `export`, `eval`), the dashboard |
-| `gbot-computer-0.4.0.tgz` | `@gbot/computer`: the agent's computer, local or a Firecracker microVM |
-| `gbot-firecracker-0.4.0.tar.gz` | `setup.sh` for a Firecracker host and the desktop image's files |
-| `gbot-docs-0.4.0.tar.gz` | This README, the [Programmer's Manual](PROGRAMMERS_MANUAL.md), the [architecture](ARCHITECTURE.md) and the [changelog](../CHANGELOG.md) |
-| `gbot-skill-0.4.0.tar.gz` | `build-gbot-agent/`, a Claude Code skill for building agents in your project; see [A skill for coding agents](PROGRAMMERS_MANUAL.md#a-skill-for-coding-agents) |
+| `gbot-sdk-0.5.0.tgz` | `@gbot/sdk`: define an agent (model, instructions, tools, durable tasks) |
+| `gbot-server-0.5.0.tgz` | `@gbot/server`: host agents, the `gbot` command (`serve`, `chat`, `attach`, `view`, `export`, `eval`), the dashboard |
+| `gbot-computer-0.5.0.tgz` | `@gbot/computer`: the agent's computer, local or a Firecracker microVM |
+| `gbot-firecracker-0.5.0.tar.gz` | `setup.sh` for a Firecracker host and the desktop image's files |
+| `gbot-docs-0.5.0.tar.gz` | This README, the [Programmer's Manual](PROGRAMMERS_MANUAL.md), the [architecture](ARCHITECTURE.md) and the [changelog](../CHANGELOG.md) |
+| `gbot-skill-0.5.0.tar.gz` | `build-gbot-agent/`, a Claude Code skill for building agents in your project; see [A skill for coding agents](PROGRAMMERS_MANUAL.md#a-skill-for-coding-agents) |
 | `SHA256SUMS` | Checksums of the files above |
 
 The packages are compiled to JavaScript with type declarations, and need Node.js 22.19 or later. They are not on a
@@ -33,11 +33,11 @@ package registry: a project installs them from the files.
    before writing tools of your own.
 4. To run an agent around the clock, follow [Running gbot on a server](PROGRAMMERS_MANUAL.md#running-gbot-on-a-server).
 5. To have Claude Code (or another coding agent that reads skills) build agents for you, unpack
-   `gbot-skill-0.4.0.tar.gz` into your project's `.claude/skills/`, as
+   `gbot-skill-0.5.0.tar.gz` into your project's `.claude/skills/`, as
    [A skill for coding agents](PROGRAMMERS_MANUAL.md#a-skill-for-coding-agents) shows.
-6. For the microVM computer, unpack `gbot-firecracker-0.4.0.tar.gz` on a Linux x86_64 host with KVM and follow
+6. For the microVM computer, unpack `gbot-firecracker-0.5.0.tar.gz` on a Linux x86_64 host with KVM and follow
    [Setting up the Firecracker host](PROGRAMMERS_MANUAL.md#setting-up-the-firecracker-host), running
-   `gbot-firecracker-0.4.0/setup.sh` where the manual says `infra/firecracker/setup.sh`.
+   `gbot-firecracker-0.5.0/setup.sh` where the manual says `infra/firecracker/setup.sh`.
 
 Check the files before installing them:
 
