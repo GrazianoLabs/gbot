@@ -306,8 +306,6 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 							alwaysAllowed: (await agent.approvals.alwaysAllowed()).filter((rule) =>
 								rule.tool.startsWith("mcp__"),
 							),
-							// The MCP tools whose shell commands the auto-review checks before asking.
-							reviewed: Object.keys(agent.approvals.commandTools).filter((tool) => tool.startsWith("mcp__")),
 						}),
 				startedAt,
 			});

@@ -66,13 +66,6 @@ export interface McpServerSettings {
 	 * `"all"`; or `"none"`.
 	 */
 	readonly approval?: "writes" | "all" | "none";
-	/**
-	 * Auto-review the commands of its tools that run shell commands (a `command`, `cmd` or `script` argument, also one
-	 * level down, such as `body.command`): a read-only command runs without asking, others wait for approval as usual.
-	 * `true` (default) finds them by their arguments; `false` turns it off; `{ "<tool>": "<path>" }` names the tools
-	 * and where their command is. Needs the agent's auto-review (on unless the config says `review: false`).
-	 */
-	readonly review?: boolean | Readonly<Record<string, string>>;
 	/** How long one call may take, in ms. Default 120000. */
 	readonly timeoutMs?: number;
 }
@@ -216,11 +209,7 @@ export class Mcp {
 	 * the owner chose "always allow". Pass them to the approvals' `alwaysAsk`.
 	 */
 	readonly destructive: readonly string[];
-	/**
-	 * The gated tools that run shell commands, with where the command is in their arguments (such as `body.command`),
-	 * by each server's `review` setting. Pass them to the approvals' `commands`.
-	 */
-	readonly commands: Readonly<Record<string, string>>;
+
 	/** Each server's tools as gbot names them. */
 	readonly tools: Readonly<Record<string, readonly string[]>>;
 	/** How each server is doing, by name, including those that were not started. */
@@ -232,7 +221,6 @@ export class Mcp {
 		extension: Extension,
 		gated: string[],
 		destructive: string[],
-		commands: Record<string, string>,
 		tools: Record<string, string[]>,
 		connections: Map<string, ServerClients>,
 		options: McpOptions,
@@ -241,7 +229,6 @@ export class Mcp {
 		this.extension = extension;
 		this.gated = gated;
 		this.destructive = destructive;
-		this.commands = commands;
 		this.tools = tools;
 		this.connections = connections;
 		this.options = options;
@@ -360,7 +347,6 @@ export class Mcp {
 		const registrations: ToolRegistration[] = [];
 		const gated: string[] = [];
 		const destructive: string[] = [];
-		const commands: Record<string, string> = {};
 		const names: Record<string, string[]> = {};
 		const used = new Set<string>();
 		const status: Record<string, McpServerStatus> = {};
@@ -469,14 +455,6 @@ export class Mcp {
 						gated.push(name);
 						// Only an explicit mark: most servers leave it out, and "always allow" would then never apply.
 						if (tool.annotations?.destructiveHint === true) destructive.push(name);
-						const review = settings.review ?? true;
-						const path =
-							review === false
-								? undefined
-								: review === true
-									? commandArgument(tool.inputSchema)
-									: review[tool.name];
-						if (path !== undefined) commands[name] = path;
 					}
 					registrations.push(
 						defineTool({
@@ -526,7 +504,7 @@ export class Mcp {
 							),
 						],
 		});
-		return new Mcp(extension, gated, destructive, commands, names, connections, options, status);
+		return new Mcp(extension, gated, destructive, names, connections, options, status);
 	}
 
 	async close(): Promise<void> {
@@ -791,37 +769,6 @@ export function validateServer(server: string, settings: McpServerSettings): voi
 	if (settings.approval !== undefined && !["writes", "all", "none"].includes(settings.approval)) {
 		throw new TypeError(`mcp.${server}: \`approval\` must be "writes", "all" or "none"`);
 	}
-	const review = settings.review;
-	if (
-		review !== undefined &&
-		typeof review !== "boolean" &&
-		(typeof review !== "object" || review === null || Object.values(review).some((path) => typeof path !== "string"))
-	) {
-		throw new TypeError(`mcp.${server}: \`review\` must be true, false or { "<tool>": "<argument path>" }`);
-	}
-}
-
-const COMMAND_NAMES = ["command", "cmd", "script"];
-
-/**
- * Where a tool takes a shell command, by its input schema: a property named `command`, `cmd` or `script` that is text
- * or a list of text, at the top or one object down (`body.command`). `undefined` when it has none.
- */
-export function commandArgument(schema: Record<string, unknown> | undefined): string | undefined {
-	const props = (value: unknown) =>
-		(value as { properties?: Record<string, Record<string, unknown>> } | undefined)?.properties ?? {};
-	const isCommand = (value: Record<string, unknown>) =>
-		value.type === "string" ||
-		(value.type === "array" && ((value.items as { type?: unknown } | undefined)?.type ?? "string") === "string");
-	for (const [key, value] of Object.entries(props(schema))) {
-		if (COMMAND_NAMES.includes(key) && isCommand(value)) return key;
-	}
-	for (const [key, value] of Object.entries(props(schema))) {
-		for (const [inner, innerValue] of Object.entries(props(value))) {
-			if (COMMAND_NAMES.includes(inner) && isCommand(innerValue)) return `${key}.${inner}`;
-		}
-	}
-	return undefined;
 }
 
 /** `mcp__<server>__<tool>`, cut to 64 characters, with only the characters model APIs accept in a tool name. */

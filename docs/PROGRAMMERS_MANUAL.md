@@ -718,11 +718,10 @@ export default defineConfig({
 | `users` | one owner | The people the agent serves, by name: `{ role?, email?, telegram?, token?, tools?, budget? }`, each in a conversation of their own; see [Users and roles](#users-and-roles) |
 | `approvals.alwaysAsk` | none | Tools that ask before every call even after the owner chose "always allow" or "for this task", by name (`mcp__x__*` matches by prefix); MCP tools their server marks destructive ask always anyway. See [Answering more than one call](#answering-more-than-one-call) |
 | `approvals.approvers` | none | With `users`: users besides the owners who may decide a tool's requests, `{ <tool>: [names] }` |
-| `approvals.commands` | none | Gated tools that run shell commands, with where the command is in their arguments, such as `{ my_exec: "command" }`: the [auto-review](#commands-of-gated-tools) checks each command first. MCP tools are found by their arguments |
 | `roles` | none | `{ owner?, member?, guest? }`, each `{ tools: { allow?, deny? } }`: changes to what a role may use; needs `users` |
 | `approvals.tools` | none | Tools that need the owner's approval besides those marked with `requireApproval()`, by name, such as `["bash"]`; see [Approvals](#approvals) |
 | `memory` | on | `{ skills?, logDays?, scratchpadDays?, timezone?, archiveSkillsAfterDays? }`, or `false` for none; see [Memory](#memory) |
-| `mcp` | none | MCP servers by name: `{ url, headers? }` or `{ command, args?, env?, cwd? }`, plus `tools?`, `approval?`, `review?`, `timeoutMs?`; see [MCP servers](#mcp-servers) |
+| `mcp` | none | MCP servers by name: `{ url, headers? }` or `{ command, args?, env?, cwd? }`, plus `tools?`, `approval?`, `timeoutMs?`; see [MCP servers](#mcp-servers) |
 | `manageMcp` | off | `true`: owners add and remove MCP servers while the agent runs, through the API and the dashboard; see [Adding servers while the agent runs](#adding-servers-while-the-agent-runs) |
 | `compaction` | on | `{ at?, keepTurns?, model?, keepRecentTokens?, reserveTokens?, offloadBytes? }`, or `false` to turn off automatic compaction and offloading; see [Context and compaction](#context-and-compaction) |
 | `review` | on | `{ tools?, model?, timeoutMs?, allow?, deny? }`, or `false` to turn auto-review off; see [Auto-review](#auto-review) |
@@ -1528,7 +1527,7 @@ WebSocket at `/v1/agents/researcher/events`.
 | `POST /v1/memory/skills/:name/restore` | Body `{ version }`: make that version current. `200 { restored, version }`, `404` for an unknown version, `409` for a skill from the config's directories |
 | `PUT /v1/memory/skills/:name/pin` | Body `{ pinned }` (`true` or `false`): a pinned skill is never archived and the agent cannot delete it. `200 { name, pinned }`, `404` for no such skill |
 | `DELETE /v1/memory/skills/:name` | Delete a skill the agent wrote; its versions are kept. `200 { deleted }`, `404` for an unknown skill, `409` for a skill from the config's directories |
-| `GET /v1/mcp` | `{ manage, restart, startedAt, servers: [{ name, source, kind, url?, command?, args?, headers?, env?, oauth, signedIn?, approval, only?, state, tools, error? }], alwaysAllowed?, reviewed? }` (`alwaysAllowed`: the MCP tools the owner always allows; `reviewed`: those whose commands are auto-reviewed): the agent's MCP servers and how each is doing; see [Adding servers while the agent runs](#adding-servers-while-the-agent-runs) |
+| `GET /v1/mcp` | `{ manage, restart, startedAt, servers: [{ name, source, kind, url?, command?, args?, headers?, env?, oauth, signedIn?, approval, only?, state, tools, error? }], alwaysAllowed? }` (`alwaysAllowed`: the MCP tools the owner always allows): the agent's MCP servers and how each is doing; see [Adding servers while the agent runs](#adding-servers-while-the-agent-runs) |
 | `PUT /v1/mcp/servers/:name` | With `manageMcp`: add or replace a server; `{ server, test?, restarting }` |
 | `DELETE /v1/mcp/servers/:name` | With `manageMcp`: remove a server and its secrets; `{ removed, restarting }` |
 | `POST /v1/compact` | Body `{ instructions? }` (optional). `202 { taskId }`: summarize the older context now; see [Context and compaction](#context-and-compaction) |
@@ -1537,7 +1536,7 @@ WebSocket at `/v1/agents/researcher/events`.
 | `GET /v1/approvals/:code` | One request, or `404` |
 | `POST /v1/approvals/:code` | Body `{ decision: "approve" \| "deny" \| "task" \| "always" }` (`task` and `always`: owners only, else `403`). `200` with the request, plus `also`, the codes of other waiting requests a `task` or `always` approved; `404` for an unknown code, `409` for a request already decided or expired, or `task`/`always` on a tool that asks always |
 | `GET /v1/approvals/always` | `{ alwaysAllowed }`: the tools the owner always allows. Owners only |
-| `DELETE /v1/approvals/always/:tool` | Stop always allowing a tool, or every tool matching a prefix ending in `*` (`mcp__hosting__*`): `{ revoked: [tools] }`, or `404`. Owners only |
+| `DELETE /v1/approvals/always/:tool` | Stop always allowing a tool, or every tool matching a prefix ending in `*` (`mcp__github__*`): `{ revoked: [tools] }`, or `404`. Owners only |
 | `POST /v1/gym/run` | Body: a NeMo Gym input line. `200` with its rollout and `reward`, `400` for a bad line; when `gym` is set. See [NeMo Gym endpoint](#nemo-gym-endpoint) |
 | `POST /v1/gym/verify` | Passed on to `gym.verifyUrl`'s `/verify`, and its answer back |
 | `POST /v1/feedback` | Body `{ message \| entry, score, note? }`: `score` from 0 to 1, or `good`, `bad`, `+1`, `-1`. `200 { ref, signal }`; see [Feedback and online evaluation](#feedback-and-online-evaluation) |
@@ -2404,7 +2403,7 @@ Approvals tab shows what ran. Only owners may give either answer; an approver fr
 call at a time.
 
 Always-allowed tools are kept in the agent's storage. `GET /v1/approvals` lists them for an owner, and the dashboard's
-Approvals tab has a Revoke button for each; `DELETE /v1/approvals/always/<tool>` revokes one (or `mcp__hosting__*`, all
+Approvals tab has a Revoke button for each; `DELETE /v1/approvals/always/<tool>` revokes one (or `mcp__github__*`, all
 of a server's). Removing an MCP server with `manageMcp` revokes its tools too.
 
 Some tools should ask every time: a tool marked `requireApproval(tool, { alwaysAsk: true })`, a tool named in
@@ -2464,36 +2463,6 @@ const postToForum = requireReview(defineTool({ name: "post_to_forum", descriptio
 The reviewer sees such a call's arguments as JSON; static rules apply to `bash` only. A tool that already needs the
 owner's approval (marked with `requireApproval()` or named in `approvals.tools`) is not reviewed, since the owner sees
 every call anyway.
-
-#### Commands of gated tools
-
-A tool that runs shell commands on another machine, such as an MCP server's `exec` tool for a cloud GPU server, is
-gated: every call asks the owner. Most such calls only look (`ls`, `du`, `ps`, `tail` of a log), and asking for each
-gets tiresome. So the auto-review checks the command of such a call before the owner is asked:
-
-- A command the static rules allow, or that the reviewer finds only reads or inspects, runs without asking. It is
-  recorded as approved with `decidedBy: "review"` and the reviewer's reason.
-- A command the static rules deny, or the reviewer finds plainly harmful, is refused, as for `bash`.
-- Anything else (writing, deleting, starting or killing processes, installing, sending data out, or anything the
-  reviewer is unsure of) asks the owner as usual, with the reviewer's reason in the request.
-
-For these calls the reviewer uses a stricter policy than for `bash`: it allows only commands that change nothing, since
-the owner would otherwise be asked. An answer that already covers the call ("for this task" or "always allow") skips
-the review.
-
-Which tools: an MCP server's gated tools that take a `command`, `cmd` or `script` argument (text, or a list of text
-such as `["sh", "-c", "..."]`), at the top of their arguments or one object down (`body.command`), are found by
-their input schema. The server's `review` setting changes that: `false` turns it off, `{ "<tool>": "<path>" }` names
-the tools and where their command is. For your own tools, name them in `approvals.commands`:
-
-```typescript
-export default defineConfig({
-	agent,
-	approvals: { tools: ["pod_exec"], commands: { pod_exec: "command" } },
-});
-```
-
-It needs the auto-review (on unless `review: false`); without it, these tools ask for every call as before.
 
 ```typescript
 export default defineConfig({
@@ -2855,7 +2824,6 @@ export default defineConfig({
 | `oauth` | none | `true`, or `{ clientId?, clientSecret?, scope? }`: each user signs in to the server in their browser, and their calls use their own tokens; see [OAuth sign-in](#oauth-sign-in). Needs `url` |
 | `tools` | all | Offer only these tools, by the server's names |
 | `approval` | `"writes"` | `"writes"`: calls to tools the server does not mark read-only (`readOnlyHint`) wait for the owner's approval, as in [Approvals](#approvals); `"all"`; `"none"`. A tool the server marks destructive (`destructiveHint: true`) asks every time, even after "always allow" |
-| `review` | `true` | Auto-review the commands of its gated tools that run shell commands, found by their arguments: read-only commands run without asking. `false` turns it off; `{ "<tool>": "<path>" }` names the tools and where their command is. See [Commands of gated tools](#commands-of-gated-tools) |
 | `timeoutMs` | 120000 | How long one call may take |
 
 How it behaves:
@@ -2891,7 +2859,7 @@ curl -X PUT http://127.0.0.1:8080/v1/mcp/servers/github -H "authorization: Beare
 
 - **Format.** The body is a server's entry as Claude Code's `.mcp.json` and Claude Desktop's config take it: `url`
   and `headers` (`type: "http"` optional), or `command`, `args`, `env` (`type: "stdio"` optional), plus gbot's `oauth`,
-  `tools`, `approval`, `review`, `timeoutMs` and `cwd`. A server's documented entry can be pasted as is; `"sse"`, the old
+  `tools`, `approval`, `timeoutMs` and `cwd`. A server's documented entry can be pasted as is; `"sse"`, the old
   transport, is refused. `${NAME}` and `${NAME:-default}` in `url`, `args`, header and `env` values are read from the
   server's environment when it starts.
 - **Secrets.** Every header and `env` value that is not a `${NAME}` reference is a secret: it is kept in

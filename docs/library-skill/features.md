@@ -23,9 +23,9 @@ For each thing an agent may need: the section of [PROGRAMMERS_MANUAL.md](PROGRAM
 
 | Need | Manual section | Config fields or exports |
 | --- | --- | --- |
-| A tool the owner must approve | Approvals, Answering more than one call | `requireApproval()` (`alwaysAsk`), `approvals.tools`, `approvals.approvers`, `approvals.alwaysAsk`, `approvals.commands`; answers `approve`, `deny`, `task`, `always` |
+| A tool the owner must approve | Approvals, Answering more than one call | `requireApproval()` (`alwaysAsk`), `approvals.tools`, `approvals.approvers`, `approvals.alwaysAsk`; answers `approve`, `deny`, `task`, `always` |
 | Email to people other than the owner | Emailing other people | `email.send` |
-| Shell commands checked by rules and a reviewer model | Auto-review, Commands of gated tools | `review`, `requireReview()`, `approvals.commands`, `mcp.<server>.review` |
+| Shell commands checked by rules and a reviewer model | Auto-review | `review`, `requireReview()` |
 | An API token the model never sees | Secrets | `secrets` |
 | Sub-agents in the background | Helpers | `helpers` |
 | Memory that survives restarts (profile, daily log, notes) | Memory | `memory` |

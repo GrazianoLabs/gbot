@@ -361,7 +361,6 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 		...entry.approvals,
 		tools: [...(entry.approvals?.tools ?? []), ...(mcp?.gated ?? [])],
 		alwaysAsk: [...(entry.approvals?.alwaysAsk ?? []), ...(mcp?.destructive ?? [])],
-		commands: { ...mcp?.commands, ...entry.approvals?.commands },
 	});
 	const reviewer =
 		entry.review === false

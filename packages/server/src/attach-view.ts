@@ -121,7 +121,7 @@ export class AttachView {
 				} else {
 					this.#pending.delete(request.code);
 					// A call that ran without asking is not news; a decision shows once.
-					const auto = ["always", "task", "review"].includes(request.decidedBy ?? "");
+					const auto = ["always", "task"].includes(request.decidedBy ?? "");
 					if (!auto && !this.#decided.has(request.code)) {
 						this.#decided.add(request.code);
 						const how =

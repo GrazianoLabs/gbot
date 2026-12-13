@@ -5,8 +5,7 @@
 // answers with Telegram buttons, an email reply, the HTTP API, the dashboard or a key in `gbot attach`. Besides one
 // call, an answer can cover more: "for this task" lets the same tool run without asking until the owner's next
 // message, and "always allow" until the owner revokes it. A tool marked `alwaysAsk` (such as an MCP tool the server
-// marks destructive) asks every time. A tool that runs shell commands elsewhere (such as an MCP server's exec tool) has
-// each command auto-reviewed first: a read-only one runs without asking. See "Approvals" in docs/PROGRAMMERS_MANUAL.md.
+// marks destructive) asks every time. See "Approvals" in docs/PROGRAMMERS_MANUAL.md.
 import { randomInt } from "node:crypto";
 import { awaitWithContext, BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import {
@@ -24,7 +23,6 @@ import {
 import { type AgentDefinition, type ApprovalSettings, agentExtensions, approvalOf } from "@gbot/sdk";
 import type { AgentHost } from "./agent-host.ts";
 import type { Delivery, DeliveryTarget } from "./delivery.ts";
-import type { Review } from "./review.ts";
 
 /** Where a request stands. */
 export type ApprovalStatus = "pending" | "approved" | "denied" | "expired" | "cancelled";
@@ -46,8 +44,7 @@ export type ApprovalRequest = {
 	readonly decidedAt?: string;
 	/**
 	 * Who decided: `telegram`, `email`, `api`, `chat`, `timeout`; for a call that ran without asking, `always` (the
-	 * owner always allows its tool), `task` (they allowed it for this task) or `review` (the auto-review found its
-	 * command read-only).
+	 * owner always allows its tool) or `task` (they allowed it for this task).
 	 */
 	readonly decidedBy?: string;
 	/** Once approved: `running` while the call runs, `done` once it returned. */
@@ -119,39 +116,7 @@ export interface ApprovalsOptions {
 	 * prefix. Tools made with `requireApproval(tool, { alwaysAsk: true })` ask always too.
 	 */
 	readonly alwaysAsk?: readonly string[];
-	/**
-	 * Tools that run shell commands somewhere else, such as an MCP server's `exec` tool, by name, with where the command
-	 * is in their arguments (a dotted path such as `body.command`). With a reviewer attached, each call's command is
-	 * reviewed first: read-only ones run without asking, plainly harmful ones are refused, the rest ask.
-	 */
-	readonly commands?: Readonly<Record<string, string>>;
 }
-
-/** Reviews one shell command a gated tool would run: the Reviewer's, set with `setCommandReview()`. */
-export type CommandReview = (
-	tool: string,
-	command: string,
-	reason: string,
-	api: ToolExecutionApi,
-	context: Context,
-) => Promise<Review>;
-
-/** The shell command at `path` in a call's arguments: a string, or an argument list (`sh -c <script>` is the script). */
-export function commandAt(args: JsonObject, path: string): string | undefined {
-	let value: unknown = args;
-	for (const key of path.split(".")) {
-		if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
-		value = (value as Record<string, unknown>)[key];
-	}
-	if (typeof value === "string") return value.trim() === "" ? undefined : value;
-	if (!Array.isArray(value) || value.length === 0 || !value.every((part) => typeof part === "string"))
-		return undefined;
-	const parts = value as string[];
-	if (parts.length === 3 && /(?:^|\/)(?:ba|z|da)?sh$/.test(parts[0] as string) && parts[1] === "-c") return parts[2];
-	return parts.map((part) => (/^[\w@%+=:,./-]+$/.test(part) ? part : `'${part.replace(/'/g, "'\\''")}'`)).join(" ");
-}
-
-const REVIEW_MEMO = "gbot.approvals.review";
 
 /** Whether a tool name matches a pattern: the name itself, or a prefix ending in `*`. */
 function matches(pattern: string, tool: string): boolean {
@@ -213,7 +178,6 @@ export class Approvals {
 	private readonly listeners = new Set<(request: ApprovalRequest) => void>();
 	private readonly decisions = new Set<(request: ApprovalRequest) => void>();
 	private readonly alwaysAskTools: readonly string[];
-	private commandReview?: CommandReview;
 	private host?: AgentHost;
 	private closing = false;
 
@@ -277,16 +241,6 @@ export class Approvals {
 		return request.user !== user.name && (request.approvers ?? []).includes(user.name);
 	}
 
-	/** Review the commands of the `commands` tools before asking; the Reviewer sets this when it is made. */
-	setCommandReview(review: CommandReview): void {
-		this.commandReview = review;
-	}
-
-	/** The tools whose commands are reviewed before asking, with where the command is in their arguments. */
-	get commandTools(): Readonly<Record<string, string>> {
-		return this.commandReview === undefined ? {} : (this.options.commands ?? {});
-	}
-
 	/** Whether a tool asks before every call, so the owner cannot always allow it. */
 	asksAlways(tool: string): boolean {
 		return this.alwaysAskTools.some((pattern) => matches(pattern, tool));
@@ -300,7 +254,7 @@ export class Approvals {
 
 	/**
 	 * Stop always allowing a tool, or every tool whose name starts with a prefix ending in `*`, such as
-	 * `mcp__hosting__*`: their calls ask again. Resolves with the tools revoked.
+	 * `mcp__github__*`: their calls ask again. Resolves with the tools revoked.
 	 */
 	async revoke(pattern: string, context: Context = BACKGROUND_CONTEXT): Promise<string[]> {
 		const revoked = await this.requireHost().root.commit(async (tx) => {
@@ -488,36 +442,9 @@ export class Approvals {
 			execute: async (args, api, context) => {
 				const { [REASON]: given, ...rest } = args as Record<string, unknown>;
 				const callArgs = rest as JsonObject;
-				let reason = typeof given === "string" ? given.trim() : "";
-				let reviewed = false;
-				const turn = await this.turnOf(api.conversationId);
-				// A tool that runs shell commands: its command is reviewed first, unless an answer already covers it.
-				const path = this.commandTools[tool.name];
-				const command = path === undefined ? undefined : commandAt(callArgs, path);
-				if (command !== undefined && this.commandReview !== undefined && !(await this.covered(tool.name, turn))) {
-					let review = await api.memo<Review>(REVIEW_MEMO, context);
-					if (review === undefined) {
-						review = await api.memo<Review>(
-							REVIEW_MEMO,
-							await this.commandReview(tool.name, command, reason, api, context),
-							context,
-						);
-						this.options.onLog?.(
-							`approvals: review of ${tool.name}: ${review.verdict} (${review.by}: ${review.reason})`,
-						);
-					}
-					if (review.verdict === "deny") {
-						return errorResult(
-							`The reviewer blocked this ${tool.name} command: ${review.reason}. Do not retry it in another form; ` +
-								"if the task needs it, explain to the owner why and let them decide.",
-						);
-					}
-					reviewed = review.verdict === "allow";
-					reason = `${reason.replace(/[.\s]+$/, "") || "(no reason given)"}. Reviewer: ${review.reason}`;
-				}
 				const request = await this.ask(
 					api,
-					{ tool: tool.name, args: callArgs, reason, timeoutMs, turn, ...(reviewed ? { reviewed } : {}) },
+					{ tool: tool.name, args: callArgs, reason: typeof given === "string" ? given : "", timeoutMs },
 					context,
 				);
 				if (request.status !== "approved") return refused(request);
@@ -550,8 +477,6 @@ export class Approvals {
 			readonly timeoutMs?: number;
 			/** The owner's message the call works on, as `turnOf()` gives it; read here when left out. */
 			readonly turn?: string;
-			/** The auto-review allowed the call: it is recorded as approved, and nobody is asked. */
-			readonly reviewed?: boolean;
 		},
 		context: Context,
 	): Promise<ApprovalRequest> {
@@ -569,7 +494,6 @@ export class Approvals {
 					timeoutMs,
 					user: this.options.userOf?.(api.conversationId),
 					turn,
-					reviewed: call.reviewed === true,
 				}),
 			context,
 		);
@@ -595,7 +519,6 @@ export class Approvals {
 			timeoutMs: number;
 			user: string | undefined;
 			turn: string | undefined;
-			reviewed: boolean;
 		},
 	): Promise<{ request: ApprovalRequest; created: boolean; auto?: string }> {
 		const { taskId, tool, args, reason, now, timeoutMs, user, turn } = call;
@@ -609,17 +532,15 @@ export class Approvals {
 		// A "for this task" answer ends with the task: a newer message from the owner.
 		const task = store.task?.[tool];
 		if (task !== undefined && task.turn !== turn) delete store.task?.[tool];
-		const auto = call.reviewed
-			? "review"
-			: alwaysAsk
-				? undefined
-				: store.always?.[tool] !== undefined
-					? "always"
-					: task !== undefined && task.turn === turn
-						? "task"
-						: undefined;
+		const auto = alwaysAsk
+			? undefined
+			: store.always?.[tool] !== undefined
+				? "always"
+				: task !== undefined && task.turn === turn
+					? "task"
+					: undefined;
 		if (auto !== undefined) {
-			// An answer covers the call, or the review allowed it: it is recorded as approved, and nobody is asked.
+			// An answer covers the call: it is recorded as approved, and nobody is asked.
 			const iso = new Date(now).toISOString();
 			const approved: ApprovalRequest = {
 				code,
@@ -699,13 +620,6 @@ export class Approvals {
 			}
 		}
 		return undefined;
-	}
-
-	/** Whether an answer already covers a call of `tool`: always allowed, or allowed for this task. */
-	private async covered(tool: string, turn: string | undefined): Promise<boolean> {
-		if (this.asksAlways(tool)) return false;
-		const store = await this.requireHost().harness.snapshot(ApprovalsDoc, BACKGROUND_CONTEXT);
-		return store?.always?.[tool] !== undefined || (turn !== undefined && store?.task?.[tool]?.turn === turn);
 	}
 
 	/** Wait until the owner decides, the request expires, or the call is cut off. */

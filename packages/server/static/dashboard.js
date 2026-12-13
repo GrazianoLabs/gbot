@@ -257,7 +257,7 @@ function approvalCard(a, { chat = false, after } = {}) {
 		await decideRequest(a.code, decision);
 		await after?.();
 	};
-	const auto = { always: "ran without asking (always allowed)", task: "ran without asking (allowed for this task)", review: "ran without asking (the auto-review found it read-only)" };
+	const auto = { always: "ran without asking (always allowed)", task: "ran without asking (allowed for this task)" };
 	const outcome = auto[a.decidedBy] ?? `${a.always ? "always allowed, " : a.task ? "allowed for this task, " : ""}${a.decidedBy ?? ""} ${when(a.decidedAt)}`;
 	return el(
 		"div",
@@ -786,7 +786,7 @@ function mcpView() {
 	};
 	const list = card("MCP servers", async (refresh) => {
 		refreshList = refresh;
-		const { servers, manage, alwaysAllowed = [], reviewed = [], ...rest } = await api("/mcp");
+		const { servers, manage, alwaysAllowed = [], ...rest } = await api("/mcp");
 		startedAt = rest.startedAt;
 		adding.classList.toggle("hidden", !manage);
 		if (servers.length === 0) return el("p", { class: "muted" }, "No MCP servers yet. Add one below: each gives the agent more tools.");
@@ -823,9 +823,6 @@ function mcpView() {
 				el("p", { class: "muted" }, notes.join(" · ")),
 				s.tools.length > 0
 					? el("details", {}, el("summary", { class: "muted" }, `${s.tools.length} tool${s.tools.length === 1 ? "" : "s"}`), el("p", {}, s.tools.join(", ")))
-					: undefined,
-				reviewed.some((tool) => tool.startsWith(`mcp__${s.name}__`))
-					? el("p", { class: "muted" }, `Read-only commands run without asking (auto-review): ${reviewed.filter((tool) => tool.startsWith(`mcp__${s.name}__`)).map((tool) => tool.slice(`mcp__${s.name}__`.length)).join(", ")}`)
 					: undefined,
 				alwaysAllowed
 					.filter((rule) => rule.tool.startsWith(`mcp__${s.name}__`))

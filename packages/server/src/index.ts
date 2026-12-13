@@ -21,8 +21,6 @@ export {
 	Approvals,
 	type ApprovalsOptions,
 	approvalAnswer,
-	type CommandReview,
-	commandAt,
 	DEFAULT_APPROVAL_TIMEOUT_MS,
 	type DecideResult,
 	requestText,
@@ -294,7 +292,6 @@ export {
 	smtpSender,
 } from "./mailbox.ts";
 export {
-	commandArgument,
 	computerScript,
 	type HeaderValue,
 	Mcp,

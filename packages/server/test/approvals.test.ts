@@ -15,8 +15,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	type ApprovalRequest,
 	approvalAnswer,
-	commandArgument,
-	commandAt,
 	type Gbot,
 	type GbotConfig,
 	resolveConfig,
@@ -490,83 +488,6 @@ describe("approval gates", () => {
 		await gbot!.approvals.decide(again.code, "approve", "api");
 		expect(await gbot!.router.wait(second)).toMatchObject({ status: "done" });
 		expect(published).toEqual(["a", "b", "c"]);
-	});
-
-	it("reviews the commands of a tool that runs them: read-only runs, harmful is refused, the rest asks", async () => {
-		const ran: string[] = [];
-		const exec = requireApproval(
-			defineTool({
-				name: "exec",
-				description: "Run a command on the pod.",
-				parameters: Type.Object({ id: Type.String(), body: Type.Object({ command: Type.Array(Type.String()) }) }),
-				execute: async ({ body }) => {
-					ran.push(body.command.join(" "));
-					return { output: [{ type: "text", text: "ran" }] };
-				},
-			}),
-		);
-		const podAgent = defineAgent({ name: "pod", model: { provider: "faux", modelId: "faux-1" }, tools: [exec] });
-		const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
-		const run = (script: string, id: string) =>
-			fauxAssistantMessage(
-				fauxToolCall(
-					"exec",
-					{ id: "p1", body: { command: ["sh", "-c", script] }, approval_reason: "Check." },
-					{ id },
-				),
-				{ stopReason: "toolUse" },
-			);
-		const answer = (context: { messages: unknown[] }) => {
-			const last = context.messages.at(-1) as { content?: { text?: string }[] };
-			return fauxAssistantMessage(last.content?.map((block) => block.text ?? "").join("") ?? "");
-		};
-		faux.setResponses([
-			run("ls -la /workspace | head -5", "r1"),
-			answer,
-			run("rm -rf /", "r2"),
-			answer,
-			run("touch /workspace/x", "r3"),
-			answer,
-		]);
-		const models = createModels();
-		models.setProvider(faux.provider);
-		await start({ agent: podAgent, approvals: { commands: { exec: "body.command" } } }, new MemoryStorage(), models);
-		expect(gbot!.approvals.commandTools).toEqual({ exec: "body.command" });
-
-		const readOnly = gbot!.router.accept({ channel: "http", text: "What is there?" });
-		expect(await gbot!.router.wait(readOnly)).toMatchObject({ status: "done", text: "ran" });
-		expect((await gbot!.approvals.list())[0]).toMatchObject({ status: "approved", decidedBy: "review" });
-
-		const harmful = gbot!.router.accept({ channel: "http", text: "Clean up" });
-		expect(((await gbot!.router.wait(harmful)) as { text: string }).text).toContain(
-			"The reviewer blocked this exec command",
-		);
-
-		// No reviewer model in this test, so the owner is asked.
-		const writes = gbot!.router.accept({ channel: "http", text: "Make a file" });
-		const request = await pending();
-		expect(request.reason).toContain("Reviewer:");
-		await gbot!.approvals.decide(request.code, "approve", "api");
-		await gbot!.router.wait(writes);
-		expect(ran).toEqual(["sh -c ls -la /workspace | head -5", "sh -c touch /workspace/x"]);
-	});
-
-	it("finds the command of a tool by its arguments", () => {
-		expect(commandArgument({ type: "object", properties: { command: { type: "string" } } })).toBe("command");
-		expect(
-			commandArgument({
-				type: "object",
-				properties: {
-					id: { type: "string" },
-					body: { type: "object", properties: { command: { type: "array", items: { type: "string" } } } },
-				},
-			}),
-		).toBe("body.command");
-		expect(commandArgument({ type: "object", properties: { text: { type: "string" } } })).toBeUndefined();
-		expect(commandAt({ body: { command: ["sh", "-c", "du -sh *"] } }, "body.command")).toBe("du -sh *");
-		expect(commandAt({ command: ["ls", "-l", "my dir"] }, "command")).toBe("ls -l 'my dir'");
-		expect(commandAt({ command: "ps aux" }, "command")).toBe("ps aux");
-		expect(commandAt({ command: 3 }, "command")).toBeUndefined();
 	});
 
 	it("reads answers from text", () => {

@@ -25,14 +25,8 @@ version. Merging a version bump to main tags it and publishes the release (`.git
   `POST /v1/approvals/<code>` takes `"task"` and `"always"` (owners only). Email replies and Telegram messages take
   `task` and `always` too. A tool marked `requireApproval(tool, { alwaysAsk: true })`, named in the new
   `approvals.alwaysAsk`, or an MCP tool its server marks destructive (`destructiveHint: true`) still asks every time.
-- **Auto-review of commands in gated tools.** A gated tool that runs shell commands elsewhere, such as an MCP server's
-  exec tool (Hosting's `exec-pod`), has each command reviewed before the owner is asked: a read-only one (`ls`, `du`,
-  `ps`, `tail`, `nvidia-smi`...) runs without asking, a plainly harmful one is refused, and the rest ask as before,
-  with the reviewer's reason. MCP tools with a `command`, `cmd` or `script` argument (also one level down, such as
-  `body.command`) are found by their schema; an MCP server's new `review` setting turns it off or names the tools,
-  and `approvals.commands` names your own tools.
-- **Ergo.** `ergo mcp` shows, under each server, the tools whose read-only commands run without asking and the tools
-  you always allow; `ergo mcp revoke <server> [<tool>]` asks again; `ergo mcp add --no-review` asks for every command.
+- **Ergo.** `ergo mcp` shows, under each server, the tools you always allow; `ergo mcp revoke <server> [<tool>]` asks
+  again.
   Removing a server forgets its always-allowed tools. The user guide's "Answering approvals" and MCP sections explain
   it all.
 
