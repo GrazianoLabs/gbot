@@ -19,7 +19,8 @@ import { type Feedback, type TurnRef, thumbs } from "./feedback.ts";
 import { type GymEndpoint, GymError } from "./gym.ts";
 import type { Helpers } from "./helpers.ts";
 import { type ActivityFrame, type LiveFrame, watchLive } from "./live.ts";
-import type { Mcp } from "./mcp.ts";
+import { Mcp } from "./mcp.ts";
+import { type ManagedMcp, McpEntryError } from "./mcp-servers.ts";
 import type { Memory } from "./memory.ts";
 import { exportAgentRollouts, rolloutLines } from "./rollouts.ts";
 import { MessageConflict, type MessageRouter, type RouterEvent } from "./router.ts";
@@ -64,8 +65,10 @@ export interface ApiAgent {
 	readonly userAdmin?: RuntimeUsers;
 	/** Serves its `/gym/run` and `/gym/verify` when given. */
 	readonly gym?: GymEndpoint;
-	/** Serves `/oauth` (sign-ins to its OAuth MCP servers) when it has any. */
+	/** Serves `/oauth` (sign-ins to its OAuth MCP servers) when it has any, and `GET /mcp`. */
 	readonly mcp?: Mcp;
+	/** Serves `PUT` and `DELETE /mcp/servers/<name>` when given: the servers kept in the storage (`manageMcp`). */
+	readonly managedMcp?: ManagedMcp;
 }
 
 export interface ApiServerOptions {
@@ -91,6 +94,11 @@ export interface ApiServerOptions {
 	readonly telemetry?: TelemetryContext;
 	/** Serves `GET /metrics`, behind the bearer token, with this Prometheus text. */
 	readonly metrics?: () => string;
+	/**
+	 * Restart the server in place, so a change to the agent's MCP servers takes effect. Called after the response is
+	 * sent. Without it, such a change waits for the next start.
+	 */
+	readonly restart?: () => void;
 }
 
 /** A route that checks its own credentials, such as a channel's webhook. */
@@ -135,6 +143,8 @@ const MAX_BODY = 1024 * 1024;
  */
 export async function startApiServer(options: ApiServerOptions): Promise<ApiServer> {
 	const token = options.token ?? randomBytes(16).toString("base64url");
+	// When this server started: a client that asked for a restart waits for a later one.
+	const startedAt = new Date().toISOString();
 	if (token.length < 16) throw new Error("the API token must be at least 16 characters");
 	const agents: readonly ApiAgent[] =
 		options.agents ??
@@ -280,6 +290,70 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		};
 	}
 
+	/** `GET /v1/mcp`, and with `manageMcp` `PUT` and `DELETE /v1/mcp/servers/<name>`. */
+	async function handleMcp(request: IncomingMessage, response: ServerResponse, path: string, agent: ApiAgent) {
+		const { mcp, managedMcp } = agent;
+		if (mcp === undefined && managedMcp === undefined) {
+			return json(response, 404, { error: `no route ${request.method} ${path}: the agent has no MCP servers` });
+		}
+		if (request.method === "GET" && path === "/v1/mcp") {
+			return json(response, 200, {
+				...(await mcpStatus(mcp, managedMcp, options.restart !== undefined)),
+				startedAt,
+			});
+		}
+		const match = /^\/v1\/mcp\/servers\/([^/]+)$/.exec(path);
+		if (match === null || (request.method !== "PUT" && request.method !== "DELETE")) {
+			return json(response, 404, { error: "use GET /v1/mcp, PUT or DELETE /v1/mcp/servers/<name>" });
+		}
+		if (managedMcp === undefined) {
+			return json(response, 404, {
+				error: `no route ${request.method} ${path}: the agent's MCP servers are set in its config (manageMcp is off)`,
+			});
+		}
+		const name = decodeURIComponent(match[1] as string);
+		const fromConfig = mcp !== undefined && name in mcp.servers && !mcp.isAdded(name);
+		if (fromConfig) {
+			return json(response, 409, { error: `${name} is set in the config file; change it there` });
+		}
+		const apply = () => {
+			if (options.restart === undefined) return { restarting: false };
+			// After the answer is out.
+			setTimeout(() => options.restart?.(), 50);
+			return { restarting: true };
+		};
+		if (request.method === "DELETE") {
+			if (!(await managedMcp.remove(name))) return json(response, 404, { error: `no MCP server ${name}` });
+			return json(response, 200, { removed: name, ...apply() });
+		}
+		let body: unknown;
+		try {
+			body = JSON.parse(await readBody(request));
+		} catch (error) {
+			return json(response, 400, { error: `the body must be JSON: ${(error as Error).message}` });
+		}
+		const test = (body as { test?: unknown } | null)?.test !== false;
+		if (typeof body === "object" && body !== null) delete (body as { test?: unknown }).test;
+		try {
+			const entry = await managedMcp.put(name, body);
+			const loaded = await managedMcp.load();
+			const settings = loaded.servers[name];
+			let tested: { test?: { ok: boolean; tools?: string[]; error?: string; signIn?: true } } = {};
+			if (settings === undefined) tested = { test: { ok: false, error: loaded.problems[name] ?? "not loaded" } };
+			else if (test) {
+				const checked = await Mcp.test(name, settings);
+				tested = checked.ok
+					? { test: { ok: true, tools: checked.tools.map((tool) => tool.name) } }
+					: { test: { ok: false, error: checked.error, ...(checked.signIn ? { signIn: true as const } : {}) } };
+			}
+			const shown = (await managedMcp.list()).find((server) => server.name === name) ?? { name, ...entry };
+			return json(response, 200, { server: shown, ...tested, ...apply() });
+		} catch (error) {
+			if (error instanceof McpEntryError) return json(response, 400, { error: error.message });
+			throw error;
+		}
+	}
+
 	async function handleAgent(
 		request: IncomingMessage,
 		response: ServerResponse,
@@ -292,6 +366,9 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		const users = agent.users;
 
 		const mcp = agent.mcp;
+		if (path === "/v1/mcp" || path.startsWith("/v1/mcp/")) {
+			return handleMcp(request, response, path, agent);
+		}
 		if (mcp !== undefined && mcp.oauthServers.length > 0 && (path === "/v1/oauth" || path.startsWith("/v1/oauth/"))) {
 			if (request.method === "GET" && path === "/v1/oauth") {
 				return json(response, 200, { servers: mcp.oauthServers, signedIn: await mcp.signedIn() });
@@ -1006,6 +1083,57 @@ async function page(response: ServerResponse, type: string, file: string): Promi
 		"x-content-type-options": "nosniff",
 	});
 	response.end(body);
+}
+
+/** What `GET /v1/mcp` answers: each server, where it comes from, and how it is doing. */
+async function mcpStatus(mcp: Mcp | undefined, managed: ManagedMcp | undefined, restart: boolean) {
+	const kept = managed === undefined ? [] : await managed.list();
+	const signedIn = mcp === undefined || mcp.oauthServers.length === 0 ? {} : await mcp.signedIn().catch(() => ({}));
+	const names = [
+		...new Set([
+			...Object.keys(mcp?.servers ?? {}),
+			...kept.map((server) => server.name),
+			...Object.keys(mcp?.status ?? {}),
+		]),
+	];
+	const servers = names.sort().map((name) => {
+		const own = kept.find((server) => server.name === name);
+		const running = mcp?.servers[name];
+		const fromConfig = running !== undefined && own === undefined && !mcp?.isAdded(name);
+		const settings = own ?? running ?? {};
+		const status = mcp?.status[name];
+		return {
+			name,
+			source: fromConfig ? "config" : "added",
+			kind: settings.url !== undefined ? "remote" : (running?.runOn ?? "host") === "computer" ? "computer" : "local",
+			...(settings.url === undefined ? {} : { url: settings.url }),
+			...(settings.command === undefined ? {} : { command: settings.command, args: settings.args ?? [] }),
+			// The config's header and environment values are never shown; the kept ones show as "(secret)" or a reference.
+			...(settings.headers === undefined
+				? {}
+				: {
+						headers: fromConfig
+							? Object.fromEntries(Object.keys(settings.headers).map((key) => [key, "(secret)"]))
+							: settings.headers,
+					}),
+			...(settings.env === undefined
+				? {}
+				: {
+						env: fromConfig
+							? Object.fromEntries(Object.keys(settings.env).map((key) => [key, "(secret)"]))
+							: settings.env,
+					}),
+			oauth: settings.oauth !== undefined,
+			...(settings.oauth === undefined ? {} : { signedIn: (signedIn as Record<string, string[]>)[name] ?? [] }),
+			approval: settings.approval ?? "writes",
+			...(settings.tools === undefined ? {} : { only: settings.tools }),
+			// Added since the server started: it runs from the next start.
+			state: status?.state ?? "pending",
+			tools: status?.tools ?? [],
+			...(status?.error === undefined ? {} : { error: status.error }),
+		};
+	});
+	return { manage: managed !== undefined, restart, servers };
 }
 
 function json(response: ServerResponse, status: number, body: unknown): void {

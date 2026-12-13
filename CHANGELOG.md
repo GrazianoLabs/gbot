@@ -11,6 +11,25 @@ version. Merging a version bump to main tags it and publishes the release (`.git
   (`--since`, `--until`, `--out`, `--no-email-bodies`, `--min-reward`, `--max-tokens`, `--include-model`, `--unrated`,
   `--judge-model`). It asks the running Ergo, or reads `~/.ergo/data` while Ergo is stopped. Without `--out`, it writes
   `ergo-<kind>-<today>.jsonl` in the current folder when its output is a terminal.
+- **MCP servers in Ergo.** `ergo mcp` lists Ergo's MCP servers and what needs you; `ergo mcp add <name> <url>`
+  (`--token` asks for a bearer token without echoing it, `--oauth` signs in in the browser), `ergo mcp add <name> --
+  <command> ...` (a program over stdio, `--env NAME` asks for a value), `ergo mcp add <name> --json '<entry>'` (an
+  entry as a server's documentation gives it for Claude), `ergo mcp remove` and `ergo mcp login`. Each server is
+  checked as it is added, and Ergo restarts in place to load its tools. The dashboard has an MCP tab that does the
+  same. Servers live in Ergo's storage, so `ergo update` keeps them; tokens are encrypted under `GBOT_SECRET_KEY`,
+  which `ergo setup` (and, for older installs, `ergo start`) now makes. `ergo status` and `ergo doctor` report each
+  server. See the user guide's "More tools: MCP servers".
+- **MCP servers added while the agent runs.** `manageMcp: true` lets owners add and remove MCP servers through
+  `PUT` and `DELETE /v1/mcp/servers/<name>` and the dashboard's MCP tab. They are kept in
+  `<storage>/mcp-servers/<agent>.json` in Claude Code's `mcpServers` format (`${NAME}` references allowed), with
+  header and environment values encrypted under `GBOT_SECRET_KEY`; a server is checked before it is kept, and one that
+  cannot start (a missing value) is reported instead of stopping the agent. `GET /v1/mcp` lists every server, its
+  source, state and tools. `gbot serve` restarts in place after a change (`StartGbotOptions.restart`), and after an
+  owner's first OAuth sign-in, so the tools are there at once. `Mcp.test()` checks a server's settings. Example:
+  `examples/mcp-manage`.
+- **OAuth sign-in without a public URL.** Without `http.publicUrl`, MCP sign-ins come back to
+  `http://localhost:<port>/v1/oauth/callback`, so a sign-in in a browser on the same machine needs no tunnel. A client
+  registered for another callback URL registers again.
 
 - **Ergo's download site.** `agents/ergo/site` is a Cloudflare Worker that serves Ergo behind one password (HTTP Basic
   authentication): a page with the install command, `curl -fsSL -u 'ergo:<password>' https://<site>/install.sh | sh`,

@@ -90,7 +90,34 @@ export interface McpOptions {
 	readonly userOf?: (conversationId: unknown, read: unknown) => Promise<string | undefined>;
 	/** The name of the owner, whose tokens list each OAuth server's tools and serve calls of no user. Default `owner`. */
 	readonly owner?: string;
+	/**
+	 * Called when the agent's tools should change at the next start: the owner's first sign-in to an OAuth server
+	 * listed its tools. A host that can restart in place, as `gbot serve` does, restarts.
+	 */
+	readonly onToolsChanged?: (server: string) => void;
+	/** The servers added at run time (`manageMcp`), not named in the config. */
+	readonly added?: readonly string[];
+	/** Servers that were not started, with why, such as a managed server whose secret is missing: shown in `status`. */
+	readonly problems?: Readonly<Record<string, string>>;
 }
+
+/** How a server is doing since gbot started. */
+export interface McpServerStatus {
+	/**
+	 * `connected`: it answered at start. `cached`: it did not, or it runs on the computer and has not been started; its
+	 * last tool list is offered. `sign-in`: the owner has not signed in (OAuth). `unreachable`: it did not answer and
+	 * no list was kept. `error`: it was not started, see `error`.
+	 */
+	readonly state: "connected" | "cached" | "sign-in" | "unreachable" | "error";
+	/** The tools offered, as the agent calls them. */
+	readonly tools: readonly string[];
+	readonly error?: string;
+}
+
+/** What `Mcp.test()` found. */
+export type McpTestResult =
+	| { readonly ok: true; readonly tools: readonly McpTool[] }
+	| { readonly ok: false; readonly error: string; readonly signIn?: true };
 
 /** A call to an OAuth server by a user who has not signed in: `link` signs them in. */
 export class SignInNeeded extends Error {
@@ -175,6 +202,8 @@ export class Mcp {
 	readonly gated: readonly string[];
 	/** Each server's tools as gbot names them. */
 	readonly tools: Readonly<Record<string, readonly string[]>>;
+	/** How each server is doing, by name, including those that were not started. */
+	readonly status: Readonly<Record<string, McpServerStatus>>;
 	private readonly connections: Map<string, ServerClients>;
 	private readonly options: McpOptions;
 
@@ -184,12 +213,51 @@ export class Mcp {
 		tools: Record<string, string[]>,
 		connections: Map<string, ServerClients>,
 		options: McpOptions,
+		status: Record<string, McpServerStatus>,
 	) {
 		this.extension = extension;
 		this.gated = gated;
 		this.tools = tools;
 		this.connections = connections;
 		this.options = options;
+		this.status = status;
+	}
+
+	/** Whether a server was added at run time (`manageMcp`) rather than named in the config. */
+	isAdded(name: string): boolean {
+		return this.options.added?.includes(name) ?? false;
+	}
+
+	/** The servers' settings, by name. */
+	get servers(): Readonly<Record<string, McpServerSettings>> {
+		return this.options.servers;
+	}
+
+	/**
+	 * Connect to a server that is not running yet and list its tools, to check its settings: a server's URL and token,
+	 * or that its command starts. An OAuth server reports that it needs a sign-in.
+	 */
+	static async test(name: string, settings: McpServerSettings, timeoutMs = 15_000): Promise<McpTestResult> {
+		try {
+			validateServer(name, settings);
+		} catch (error) {
+			return { ok: false, error: (error as Error).message };
+		}
+		if (settings.oauth !== undefined) {
+			return { ok: false, error: `${name} signs in with OAuth: sign in once it is added`, signIn: true };
+		}
+		if (settings.runOn === "computer") {
+			return { ok: false, error: `${name} runs on the agent's computer: it is checked at its first call` };
+		}
+		const connection = new Connection(name, settings);
+		try {
+			const tools = await withTimeout(connection.listTools(), timeoutMs, `no answer in ${timeoutMs / 1000} s`);
+			return { ok: true, tools };
+		} catch (error) {
+			return { ok: false, error: explain(error) };
+		} finally {
+			await connection.close();
+		}
 	}
 
 	/** The servers that sign users in with OAuth, by name. */
@@ -251,8 +319,10 @@ export class Mcp {
 						mode: 0o600,
 					});
 					const had = this.tools[server]?.length ?? 0;
-					if (had === 0)
+					if (had === 0 && listed.length > 0) {
 						onLog?.(`mcp: ${server} has ${listed.length} tools; they are offered from the next start`);
+						this.options.onToolsChanged?.(server);
+					}
 				} catch (error) {
 					onLog?.(`mcp: ${server}: could not list its tools after the sign-in (${(error as Error).message})`);
 				}
@@ -266,6 +336,10 @@ export class Mcp {
 		const gated: string[] = [];
 		const names: Record<string, string[]> = {};
 		const used = new Set<string>();
+		const status: Record<string, McpServerStatus> = {};
+		for (const [server, error] of Object.entries(options.problems ?? {})) {
+			status[server] = { state: "error", tools: [], error };
+		}
 		await Promise.all(
 			Object.entries(options.servers).map(async ([server, settings]) => {
 				validateServer(server, settings);
@@ -306,9 +380,12 @@ export class Mcp {
 						.then((text) => JSON.parse(text) as McpTool[])
 						.catch(() => undefined);
 				let listed: McpTool[] | undefined;
+				let state: McpServerStatus["state"] = "connected";
+				let problem: string | undefined;
 				// A server on the machine starts at its first call, so the machine does not boot for gbot's start.
 				if (onComputer) listed = await cached();
 				if (listed !== undefined) {
+					state = "cached";
 					options.onLog?.(`mcp: ${server} runs on the computer; ${listed.length} tools, as last listed`);
 					// Its list as it is now, once it runs, for the next start.
 					connection.afterConnect = async (client) => {
@@ -332,6 +409,11 @@ export class Mcp {
 						);
 					} catch (error) {
 						listed = await cached();
+						state = error instanceof SignInNeeded ? "sign-in" : listed === undefined ? "unreachable" : "cached";
+						problem =
+							error instanceof SignInNeeded
+								? `the owner has not signed in${error.link === undefined ? "" : ` (${error.link.href})`}`
+								: explain(error);
 						options.onLog?.(
 							(error instanceof SignInNeeded
 								? `mcp: ${server} needs the owner to sign in${error.link === undefined ? "" : ` at ${error.link.href}`}; `
@@ -345,6 +427,11 @@ export class Mcp {
 					(tool) => settings.tools === undefined || settings.tools.includes(tool.name),
 				);
 				names[server] = [];
+				status[server] = {
+					state,
+					tools: names[server],
+					...(problem === undefined ? {} : { error: problem }),
+				};
 				for (const tool of offered) {
 					const name = toolName(server, tool.name, used);
 					used.add(name);
@@ -400,7 +487,7 @@ export class Mcp {
 							),
 						],
 		});
-		return new Mcp(extension, gated, names, connections, options);
+		return new Mcp(extension, gated, names, connections, options, status);
 	}
 
 	async close(): Promise<void> {
@@ -586,6 +673,19 @@ async function transport(
 	});
 }
 
+/** An error connecting to a server, said plainly: HTTP refusals by their status. */
+function explain(error: unknown): string {
+	const code = (error as { code?: unknown }).code;
+	const message = (error as Error).message ?? String(error);
+	if (code === 401 || code === 403) return `the server refused the request (HTTP ${code}): check its token`;
+	if (code === 404) return "nothing at that URL (HTTP 404): check the address";
+	if (typeof code === "number" && code >= 400) return `the server answered HTTP ${code}: ${message}`;
+	const cause = (error as { cause?: { code?: string } }).cause?.code;
+	if (cause === "ECONNREFUSED") return "nothing answers at that address (connection refused)";
+	if (cause === "ENOTFOUND") return "that host name does not resolve";
+	return message;
+}
+
 /** `text` as one POSIX shell word. */
 function shellWord(text: string): string {
 	return `'${text.replaceAll("'", `'\\''`)}'`;
@@ -625,7 +725,7 @@ function computerEnv(
 	return env;
 }
 
-function validateServer(server: string, settings: McpServerSettings): void {
+export function validateServer(server: string, settings: McpServerSettings): void {
 	if (!/^[A-Za-z0-9_-]+$/.test(server)) {
 		throw new TypeError(`mcp: server name ${JSON.stringify(server)} may use only letters, digits, - and _`);
 	}

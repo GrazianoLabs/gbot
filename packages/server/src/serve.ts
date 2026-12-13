@@ -18,6 +18,7 @@ import {
 	configuredAgent,
 	configuredCompaction,
 	configuredComputer,
+	configuredManagedMcp,
 	configuredMcp,
 	configuredMemory,
 	type GbotConfig,
@@ -35,6 +36,7 @@ import { Limits } from "./limits.ts";
 import type { MailboxClient } from "./mailbox.ts";
 import type { Mcp } from "./mcp.ts";
 import { oauthWebhook } from "./mcp-oauth.ts";
+import type { ManagedMcp } from "./mcp-servers.ts";
 import type { Memory } from "./memory.ts";
 import { agentSchema, openPostgres } from "./postgres.ts";
 import { checkModels, gbotModels, type ModelUse } from "./providers.ts";
@@ -84,6 +86,12 @@ export interface StartGbotOptions {
 	};
 	/** Lines worth logging, such as viewers of the live view. */
 	readonly onLog?: (line: string) => void;
+	/**
+	 * Restart the server in place: close it and start it again with the same config, as `gbot serve` does. Called after
+	 * a change to an agent's MCP servers (`manageMcp`, or the owner's first OAuth sign-in), so the agent has the new
+	 * tools. Without it, such changes wait for the next start.
+	 */
+	readonly restart?: () => void;
 	/** Telemetry to record into instead of one made from `config.telemetry`; the caller closes it. */
 	readonly telemetry?: GbotTelemetry;
 }
@@ -119,6 +127,8 @@ export interface GbotAgent {
 	readonly userAdmin?: RuntimeUsers;
 	/** The agent's MCP servers, when `mcp` is set. */
 	readonly mcp?: Mcp;
+	/** The MCP servers kept in the storage, with `manageMcp`. */
+	readonly managedMcp?: ManagedMcp;
 	readonly email?: EmailChannel;
 	readonly telegram?: TelegramChannel;
 	/** What the agent spends, per day and model, and its budget. */
@@ -252,6 +262,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 			token: config.http?.token ?? (process.env.GBOT_TOKEN || undefined),
 			telemetry: telemetry.root,
 			metrics: () => telemetry.prometheus(),
+			...(options.restart === undefined ? {} : { restart: options.restart }),
 		});
 		for (const agent of opened) await agent.telegram?.register();
 		for (const agent of opened) agent.email?.start();
@@ -357,7 +368,9 @@ async function openAgent(
 					userOf: async (id: unknown, read: unknown) => (await users.ownerOf(id as never, read as never))?.name,
 					owner: users.users.primary.name,
 				}),
+		...(options.restart === undefined ? {} : { onToolsChanged: () => options.restart?.() }),
 	});
+	const managedMcp = configuredManagedMcp(config, entry);
 	const approvals = new Approvals({
 		agent,
 		...entry.approvals,
@@ -616,6 +629,7 @@ async function openAgent(
 		helpers,
 		limits,
 		mcp,
+		managedMcp,
 		email,
 		telegram,
 		usage,

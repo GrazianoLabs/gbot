@@ -154,7 +154,7 @@ describe("OAuth sign-in for MCP servers", () => {
 		expect(accounts.clients).toEqual(["client-1"]);
 	});
 
-	it("refuses a store opened with another key, and a config without a public URL", async () => {
+	it("refuses a store opened with another key, and sends sign-ins back to this machine without a public URL", async () => {
 		const file = join(dir, "store.enc");
 		const store = new OAuthStore({ callbackUrl: "https://g.example/v1/oauth/callback", file, key: KEY });
 		await store.setTokens("s", "marco", { access_token: "a", token_type: "Bearer" });
@@ -163,14 +163,34 @@ describe("OAuth sign-in for MCP servers", () => {
 		expect(() => new OAuthStore({ callbackUrl: "https://g.example/cb", file, key: "short" })).toThrow(
 			"32 characters",
 		);
-		await expect(
-			startGbot(
-				resolveConfig(
-					{ agent, storage: dir, http: { listen: "127.0.0.1:0" }, mcp: { a: { url: accounts.url, oauth: true } } },
-					dir,
-				),
-				{ models: scripted() },
+		gbot = await startGbot(
+			resolveConfig(
+				{
+					agent,
+					storage: dir,
+					http: { listen: `127.0.0.1:${port}` },
+					mcp: { a: { url: accounts.url, oauth: true } },
+				},
+				dir,
 			),
-		).rejects.toThrow("http.publicUrl");
+			{ models: scripted(), onLog: (line) => logs.push(line) },
+		);
+		const link = /needs the owner to sign in at (\S+);/.exec(logs.join("\n"))?.[1] as string;
+		expect(new URL(link).searchParams.get("redirect_uri")).toBe(`http://localhost:${port}/v1/oauth/callback`);
+		// A client registered for another callback URL registers again.
+		await gbot.close();
+		gbot = await startGbot(
+			resolveConfig(
+				{
+					agent,
+					storage: dir,
+					http: { listen: `127.0.0.1:${port}`, publicUrl: "https://gbot.example.com" },
+					mcp: { a: { url: accounts.url, oauth: true } },
+				},
+				dir,
+			),
+			{ models: scripted(), onLog: (line) => logs.push(line) },
+		);
+		expect(accounts.clients).toEqual(["client-1", "client-2"]);
 	});
 });
