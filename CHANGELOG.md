@@ -6,6 +6,8 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+## 0.5.1 (2026-12-13)
+
 - **`ergo update` and `ergo start` on macOS restart Ergo reliably.** `launchctl bootout` returns while the old Ergo is
   still stopping, so loading the agent again right after failed with "launchctl bootstrap failed: Bootstrap failed: 5:
   Input/output error" (seen updating 0.4.0 to 0.5.0). Ergo now waits until launchd has let the old job go, and retries
