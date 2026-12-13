@@ -141,7 +141,8 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
 
   attach               follow a running server's agent in the terminal: its answer as it streams, each tool call and
                        result, approvals waiting; a message sent while it works joins the running turn, Esc interrupts
-                       it, /approve <code> and /deny <code> answer requests, Ctrl+D leaves (the agent keeps running)
+                       it, a key answers the oldest request (y approve, n deny, t allow its tool for this task, a
+                       always allow it, Y approve all), Ctrl+D leaves (the agent keeps running)
   --url <url>          the server (default GBOT_URL, else the config's http.listen, else http://127.0.0.1:8080)
   --token <token>      the server's token or a user's (default GBOT_TOKEN, else the config's http.token)
 
@@ -359,6 +360,8 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 		agent,
 		...entry.approvals,
 		tools: [...(entry.approvals?.tools ?? []), ...(mcp?.gated ?? [])],
+		alwaysAsk: [...(entry.approvals?.alwaysAsk ?? []), ...(mcp?.destructive ?? [])],
+		commands: { ...mcp?.commands, ...entry.approvals?.commands },
 	});
 	const reviewer =
 		entry.review === false
@@ -427,7 +430,9 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 	};
 	// What the agent sends unasked, such as a reminder a routine fired.
 	outbox.subscribe((text) => say(`agent (message)> ${text}`));
-	approvals.subscribe((request) => say(`approval> ${requestText(request, "chat")}`));
+	approvals.subscribe((request) =>
+		say(`approval> ${requestText(request, "chat")} Or type y, n, t or a to answer the oldest request.`),
+	);
 	// Helpers' reports reach the agent as inputs of their own: show them indented, and the agent's answer to each.
 	helpers?.subscribe((event) => {
 		if (event.type === "started") {
@@ -471,11 +476,36 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 		lines.prompt();
 		for await (const line of lines) {
 			const text = line.trim();
-			const answer = approvalAnswer(text);
+			// A line of just y, n, t or a answers the oldest request waiting; Y approves them all.
+			const waiting = ["y", "n", "t", "a", "Y"].includes(text)
+				? (await approvals.list()).filter((request) => request.status === "pending")
+				: [];
+			const answer =
+				waiting[0] === undefined || text === "Y"
+					? approvalAnswer(text)
+					: {
+							code: waiting[0].code,
+							decision: ({ y: "approve", n: "deny", t: "task", a: "always" } as const)[
+								text as "y" | "n" | "t" | "a"
+							],
+						};
 			const decided =
 				answer === undefined ? undefined : await approvals.decide(answer.code, answer.decision, "chat");
-			if (decided !== undefined && (decided.ok || decided.request !== undefined)) {
-				say(`approval> ${decided.ok ? `${decided.request.status} ${decided.request.code}` : decided.reason}`);
+			if (text === "Y" && waiting.length > 0) {
+				for (const request of waiting) {
+					const result = await approvals.decide(request.code, "approve", "chat");
+					say(`approval> ${result.ok ? `${result.request.status} ${result.request.code}` : result.reason}`);
+				}
+			} else if (decided !== undefined && (decided.ok || decided.request !== undefined)) {
+				const also = decided.ok ? (decided.also ?? []).map((other) => other.code) : [];
+				say(
+					`approval> ${decided.ok ? `${decided.request.status} ${decided.request.code}` : decided.reason}` +
+						(decided.ok && decided.request.always === true ? `; ${decided.request.tool} always allowed` : "") +
+						(decided.ok && decided.request.task === true
+							? `; ${decided.request.tool} allowed for this task`
+							: "") +
+						(also.length > 0 ? `; also approved ${also.join(", ")}` : ""),
+				);
 			} else if (compaction !== undefined && (text === "/compact" || text.startsWith("/compact "))) {
 				const instructions = text.slice("/compact".length).trim();
 				await compaction.compact(instructions === "" ? undefined : instructions);

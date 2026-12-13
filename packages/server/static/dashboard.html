@@ -92,6 +92,10 @@ pre { background: var(--code); padding: 10px; border-radius: 6px; white-space: p
 .stat b { display: block; font-size: 22px; }
 details summary { cursor: pointer; }
 .item { margin-bottom: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.item.approval { align-self: stretch; border-color: var(--warn); background: var(--panel); }
+.item.approval[data-status="approved"], .item.approval[data-status="denied"], .item.approval[data-status="expired"], .item.approval[data-status="cancelled"] { border-color: var(--line); opacity: 0.8; }
+.item .buttons { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.approve-all { margin-bottom: 8px; }
 </style>
 </head>
 <body>

@@ -5,7 +5,7 @@
 // docs/PROGRAMMERS_MANUAL.md.
 import { randomUUID } from "node:crypto";
 import WebSocket from "ws";
-import type { ApprovalRequest } from "./approvals.ts";
+import type { ApprovalDecision, ApprovalRequest } from "./approvals.ts";
 import type { ActivityFrame, LiveFrame } from "./live.ts";
 
 export interface AttachOptions {
@@ -112,9 +112,24 @@ export class AttachClient {
 		this.#send({ type: "interrupt" });
 	}
 
-	/** Approve or deny a gated tool call by its code. */
-	async decide(code: string, decision: "approve" | "deny"): Promise<ApprovalRequest> {
-		return (await this.#request("POST", `/approvals/${encodeURIComponent(code)}`, { decision })) as ApprovalRequest;
+	/**
+	 * Approve or deny a gated tool call by its code. `always` approves it and lets later calls of its tool run without
+	 * asking (an owner's token only); `also` names the other waiting requests of that tool it approved too.
+	 */
+	async decide(
+		code: string,
+		decision: ApprovalDecision,
+	): Promise<ApprovalRequest & { readonly also?: readonly string[] }> {
+		try {
+			return (await this.#request("POST", `/approvals/${encodeURIComponent(code)}`, {
+				decision,
+			})) as ApprovalRequest;
+		} catch (error) {
+			// Already decided somewhere else: the request as it stands, so the caller can show it.
+			const request = (error as { request?: ApprovalRequest }).request;
+			if (request !== undefined && request.status !== "pending") return request;
+			throw error;
+		}
 	}
 
 	/** The requests waiting for a decision. */
@@ -148,8 +163,12 @@ export class AttachClient {
 			...(body === undefined ? {} : { body: JSON.stringify(body) }),
 		});
 		const text = await response.text();
-		const json = text === "" ? {} : (JSON.parse(text) as { error?: string });
-		if (!response.ok) throw new Error(json.error ?? `${method} ${path}: ${response.status}`);
+		const json = text === "" ? {} : (JSON.parse(text) as { error?: string; request?: unknown });
+		if (!response.ok) {
+			throw Object.assign(new Error(json.error ?? `${method} ${path}: ${response.status}`), {
+				request: json.request,
+			});
+		}
 		return json;
 	}
 }

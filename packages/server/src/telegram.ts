@@ -4,7 +4,7 @@
 // the Bot API sends the agent's answers. See "Telegram" in docs/PROGRAMMERS_MANUAL.md.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Webhook } from "./api.ts";
-import { type Approvals, approvalAnswer } from "./approvals.ts";
+import { type ApprovalRequest, type Approvals, approvalAnswer } from "./approvals.ts";
 import type { Delivery } from "./delivery.ts";
 import { sameSecret } from "./email.ts";
 import type { Feedback } from "./feedback.ts";
@@ -133,6 +133,8 @@ export class TelegramChannel {
 	private readonly token: string;
 	private readonly secret: string | undefined;
 	private readonly chats = new Map<string, Chat>();
+	/** The messages that carry each waiting request's buttons, to show its outcome once it is decided elsewhere. */
+	private readonly asking = new Map<string, { chat: number; message: number; text: string }[]>();
 	private readonly replied = new Set<string>();
 	private readonly sends = new Set<Promise<unknown>>();
 	/** Messages whose answer is a durable delivery, so the answer event is not sent again. */
@@ -193,6 +195,9 @@ export class TelegramChannel {
 						},
 					};
 		this.unsubscribe.push(options.router.subscribe((event) => this.onEvent(event)));
+		// A request decided somewhere else (the dashboard, gbot attach, email) loses its buttons here too.
+		const stopDecided = options.approvals?.onDecided((request) => void this.decidedElsewhere(request));
+		if (stopDecided !== undefined) this.unsubscribe.push(stopDecided);
 		options.delivery?.register("telegram", (target, text) =>
 			this.send(
 				Number(target.chatId),
@@ -200,6 +205,7 @@ export class TelegramChannel {
 				typeof target.replyTo === "number" ? target.replyTo : undefined,
 				typeof target.approval === "string" ? target.approval : undefined,
 				typeof target.feedback === "string" ? target.feedback : undefined,
+				target.always === 1,
 			),
 		);
 		if (this.firstOwner !== undefined) {
@@ -327,13 +333,20 @@ export class TelegramChannel {
 
 	/**
 	 * Send a text to a chat, split into Telegram-sized messages; the first replies to `replyTo` when given. With
-	 * `approval`, the last carries Approve and Deny buttons for that request; with `feedback` (the ID of the message
-	 * it answers), thumbs up and down buttons.
+	 * `approval`, the last carries Approve and Deny buttons for that request, and with `always` an Always allow button
+	 * too; with `feedback` (the ID of the message it answers), thumbs up and down buttons.
 	 */
-	async send(chatId: number, text: string, replyTo?: number, approval?: string, feedback?: string): Promise<void> {
+	async send(
+		chatId: number,
+		text: string,
+		replyTo?: number,
+		approval?: string,
+		feedback?: string,
+		always = false,
+	): Promise<void> {
 		const parts = splitText(text.trim() === "" ? "(no answer)" : text);
 		for (const [index, part] of parts.entries()) {
-			await this.call("sendMessage", {
+			const sent = await this.call("sendMessage", {
 				chat_id: chatId,
 				text: part,
 				...(index === 0 && replyTo !== undefined
@@ -347,6 +360,14 @@ export class TelegramChannel {
 										{ text: "Approve", callback_data: `gbot:approve:${approval}` },
 										{ text: "Deny", callback_data: `gbot:deny:${approval}` },
 									],
+									...(always
+										? [
+												[
+													{ text: "For this task", callback_data: `gbot:task:${approval}` },
+													{ text: "Always allow", callback_data: `gbot:always:${approval}` },
+												],
+											]
+										: []),
 								],
 							},
 						}
@@ -363,6 +384,37 @@ export class TelegramChannel {
 							}
 						: {}),
 			});
+			const message = (sent as { message_id?: unknown } | undefined)?.message_id;
+			if (index === parts.length - 1 && approval !== undefined && typeof message === "number") {
+				const list = this.asking.get(approval) ?? [];
+				list.push({ chat: chatId, message, text: part });
+				this.asking.set(approval, list);
+			}
+		}
+	}
+
+	/** Show the outcome of a request decided elsewhere in place of its buttons, on each message that asked. */
+	private async decidedElsewhere(request: ApprovalRequest): Promise<void> {
+		const messages = this.asking.get(request.code);
+		if (messages === undefined) return;
+		this.asking.delete(request.code);
+		const where =
+			request.decidedBy === "api"
+				? " on the dashboard or in the terminal"
+				: request.decidedBy === "email"
+					? " by email"
+					: request.decidedBy === "chat"
+						? " in gbot chat"
+						: request.decidedBy === "telegram"
+							? " on Telegram"
+							: "";
+		const scope = request.always === true ? ", always allowed" : request.task === true ? ", for this task" : "";
+		for (const { chat, message, text } of messages) {
+			await this.call("editMessageText", {
+				chat_id: chat,
+				message_id: message,
+				text: `${text}\n\n${capitalize(request.status)}${where}${scope}.`,
+			}).catch(() => undefined);
 		}
 	}
 
@@ -411,20 +463,48 @@ export class TelegramChannel {
 		if (approvals === undefined) return undefined;
 		const query = update.callback_query;
 		if (query !== undefined) {
-			const match = /^gbot:(approve|deny):([A-Z0-9]{4})$/.exec(query.data ?? "");
+			const match = /^gbot:(approve|deny|task|always):([A-Z0-9]{4})$/.exec(query.data ?? "");
 			if (match === null) return undefined;
 			const code = match[2] as string;
-			if (!(await this.mayDecide(query.from.id, code))) {
-				await this.call("answerCallbackQuery", { callback_query_id: query.id, text: "Only the owner can answer." });
-				return `user ${query.from.id} may not decide ${code}`;
-			}
-			const result = await approvals.decide(code, match[1] as "approve" | "deny", "telegram");
-			const shown = result.ok ? (result.request.status === "approved" ? "Approved" : "Denied") : result.reason;
-			await this.call("answerCallbackQuery", { callback_query_id: query.id, text: shown });
+			const decision = match[1] as "approve" | "deny" | "task" | "always";
+			// This message shows its own outcome below; the others asking for the same request still need one.
 			const message = query.message;
+			const others = (this.asking.get(code) ?? []).filter(
+				(sent) => sent.chat !== message?.chat.id || sent.message !== message?.message_id,
+			);
+			const scoped = decision === "always" || decision === "task";
+			if (scoped ? !this.owners.has(query.from.id) : !(await this.mayDecide(query.from.id, code))) {
+				await this.call("answerCallbackQuery", { callback_query_id: query.id, text: "Only the owner can answer." });
+				return `user ${query.from.id} may not ${scoped ? `${decision}-allow` : "decide"} ${code}`;
+			}
+			if (others.length === 0) this.asking.delete(code);
+			else this.asking.set(code, others);
+			const result = await approvals.decide(code, decision, "telegram");
+			const shown = result.ok
+				? result.request.status === "approved"
+					? result.request.always === true
+						? "Approved; always allowed from now on"
+						: result.request.task === true
+							? "Approved for this task"
+							: "Approved"
+					: "Denied"
+				: result.reason;
+			await this.call("answerCallbackQuery", { callback_query_id: query.id, text: shown });
 			if (message !== undefined) {
 				// Replace the buttons with the outcome, so the request cannot be tapped again.
-				const outcome = result.request === undefined ? shown : `${capitalize(result.request.status)}.`;
+				const outcome =
+					result.request === undefined
+						? shown
+						: result.ok && (result.request.always === true || result.request.task === true)
+							? `Approved. ${result.request.tool} ` +
+								(result.request.always === true
+									? "is always allowed from now on"
+									: "runs without asking until your next message") +
+								((result.also?.length ?? 0) > 0
+									? `; also approved ${result.also?.map((other) => other.code).join(", ")}`
+									: "") +
+								(result.request.always === true ? ". Revoke it on the dashboard's Approvals page." : ".")
+							: `${capitalize(result.request.status)}.`;
 				await this.call("editMessageText", {
 					chat_id: message.chat.id,
 					message_id: message.message_id,
@@ -438,6 +518,7 @@ export class TelegramChannel {
 		if (message === undefined || sender === undefined || !this.knows(sender)) return undefined;
 		const answer = approvalAnswer(message.text ?? "");
 		if (answer === undefined || !(await this.mayDecide(sender, answer.code))) return undefined;
+		if ((answer.decision === "always" || answer.decision === "task") && !this.owners.has(sender)) return undefined;
 		const result = await approvals.decide(answer.code, answer.decision, "telegram");
 		// A word that only looks like an answer, such as "no idea", is an ordinary message.
 		if (!result.ok && result.request === undefined) return undefined;

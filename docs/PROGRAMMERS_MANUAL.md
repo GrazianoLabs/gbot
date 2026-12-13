@@ -716,11 +716,13 @@ export default defineConfig({
 | `computerPerUser` | `account` | With `users`: `account`, `vm` or `shared`, whose computer each user works on; see [Users and roles](#users-and-roles) |
 | `http.publicUrl` | none | Where the API is reached from outside, such as `https://gbot.example.com`; MCP servers with `oauth` send the browser back to `<publicUrl>/v1/oauth/callback`, and without it to `http://localhost:<port>/v1/oauth/callback` |
 | `users` | one owner | The people the agent serves, by name: `{ role?, email?, telegram?, token?, tools?, budget? }`, each in a conversation of their own; see [Users and roles](#users-and-roles) |
+| `approvals.alwaysAsk` | none | Tools that ask before every call even after the owner chose "always allow" or "for this task", by name (`mcp__x__*` matches by prefix); MCP tools their server marks destructive ask always anyway. See [Answering more than one call](#answering-more-than-one-call) |
 | `approvals.approvers` | none | With `users`: users besides the owners who may decide a tool's requests, `{ <tool>: [names] }` |
+| `approvals.commands` | none | Gated tools that run shell commands, with where the command is in their arguments, such as `{ my_exec: "command" }`: the [auto-review](#commands-of-gated-tools) checks each command first. MCP tools are found by their arguments |
 | `roles` | none | `{ owner?, member?, guest? }`, each `{ tools: { allow?, deny? } }`: changes to what a role may use; needs `users` |
 | `approvals.tools` | none | Tools that need the owner's approval besides those marked with `requireApproval()`, by name, such as `["bash"]`; see [Approvals](#approvals) |
 | `memory` | on | `{ skills?, logDays?, scratchpadDays?, timezone?, archiveSkillsAfterDays? }`, or `false` for none; see [Memory](#memory) |
-| `mcp` | none | MCP servers by name: `{ url, headers? }` or `{ command, args?, env?, cwd? }`, plus `tools?`, `approval?`, `timeoutMs?`; see [MCP servers](#mcp-servers) |
+| `mcp` | none | MCP servers by name: `{ url, headers? }` or `{ command, args?, env?, cwd? }`, plus `tools?`, `approval?`, `review?`, `timeoutMs?`; see [MCP servers](#mcp-servers) |
 | `manageMcp` | off | `true`: owners add and remove MCP servers while the agent runs, through the API and the dashboard; see [Adding servers while the agent runs](#adding-servers-while-the-agent-runs) |
 | `compaction` | on | `{ at?, keepTurns?, model?, keepRecentTokens?, reserveTokens?, offloadBytes? }`, or `false` to turn off automatic compaction and offloading; see [Context and compaction](#context-and-compaction) |
 | `review` | on | `{ tools?, model?, timeoutMs?, allow?, deny? }`, or `false` to turn auto-review off; see [Auto-review](#auto-review) |
@@ -1153,13 +1155,15 @@ running tools, tool rounds so far, compaction, retries, and why the last run end
 | Enter | Send the message. While the agent works, an owner's message joins the running turn, as on every channel |
 | Alt+Enter | New line |
 | Esc | Interrupt the agent's current run: its model request and running tool calls are aborted, and the turn ends unanswered |
-| `/approve <code>`, `/deny <code>` | Answer a request waiting for approval |
+| `y`, `n`, `t`, `a` on an empty line | Answer the first (oldest) request waiting: approve, deny, approve [for this task](#answering-more-than-one-call), or always allow its tool. The request shows which keys it takes |
+| `Y` on an empty line | Approve every request waiting |
+| `/approve <code>`, `/deny <code>`, `/task <code>`, `/always <code>` | Answer a request by its code |
 | `/approvals` | List the requests waiting |
 | `/help` | Keys and commands |
 | `/quit`, Ctrl+D on an empty line, Ctrl+C on an empty line | Leave; the agent keeps running |
 
 From a program, `AttachClient` is the same client without the terminal: `connect()`, `transcript()`, `send(text)`,
-`interrupt()`, `decide(code, "approve" | "deny")`, `approvals()`, and `on(listener)` for the events below. It reads
+`interrupt()`, `decide(code, "approve" | "deny" | "task" | "always")`, `approvals()`, and `on(listener)` for the events below. It reads
 the WebSocket at `/v1/events?live=1` (see [The HTTP and WebSocket API](#the-http-and-websocket-api)), which any client
 can use:
 
@@ -1183,8 +1187,8 @@ data of its own: it asks for a token and reads and changes everything through th
 
 | Tab | Shows | You can |
 | --- | --- | --- |
-| Chat | The transcript, then answers and `send_to_user` messages as they come (the `/v1/events` WebSocket). The agent's messages are rendered as markdown, and the last screenshot (or other image) a tool returned before an answer shows above it | Send messages; one sent while the agent works joins the running turn; click a screenshot to enlarge it |
-| Approvals | Requests waiting, with their arguments and the agent's reason, then the last decided ones; a badge counts the waiting ones | Approve or deny |
+| Chat | The transcript, then answers and `send_to_user` messages as they come (the `/v1/events` WebSocket). The agent's messages are rendered as markdown, and the last screenshot (or other image) a tool returned before an answer shows above it. Requests waiting for approval sit at the end of the conversation | Send messages; one sent while the agent works joins the running turn; click a screenshot to enlarge it; answer a request with its Approve, Deny, For this task and Always allow buttons, or approve all waiting with one button |
+| Approvals | Requests waiting, with their arguments and the agent's reason, then the last decided ones (and calls that ran without asking, and why); a badge counts the waiting ones; the tools the owner always allows | Approve, deny, approve for this task or always allow; approve all waiting; revoke an always-allowed tool |
 | Routines | Each routine's schedule (or for a turn routine, the messages to go), next run, prompt, and whether the config or the agent made it | Add a routine (cron or one time), delete one the agent or the dashboard made |
 | Skills | The agent's skills, from the config's directories or written by the agent, with how often and when each was last loaded; a skill's instructions and its earlier versions; skills the agent deleted or that were archived | Pin or unpin a skill the agent wrote, delete one, restore an earlier version or a deleted or archived skill |
 | MCP | The agent's MCP servers: from the config or added here, whether each answers, its tools, who signed in | Sign in to an OAuth server; with `manageMcp`, add a server (a URL with a token or OAuth, a command, or a pasted JSON entry) and remove one |
@@ -1524,14 +1528,16 @@ WebSocket at `/v1/agents/researcher/events`.
 | `POST /v1/memory/skills/:name/restore` | Body `{ version }`: make that version current. `200 { restored, version }`, `404` for an unknown version, `409` for a skill from the config's directories |
 | `PUT /v1/memory/skills/:name/pin` | Body `{ pinned }` (`true` or `false`): a pinned skill is never archived and the agent cannot delete it. `200 { name, pinned }`, `404` for no such skill |
 | `DELETE /v1/memory/skills/:name` | Delete a skill the agent wrote; its versions are kept. `200 { deleted }`, `404` for an unknown skill, `409` for a skill from the config's directories |
-| `GET /v1/mcp` | `{ manage, restart, startedAt, servers: [{ name, source, kind, url?, command?, args?, headers?, env?, oauth, signedIn?, approval, only?, state, tools, error? }] }`: the agent's MCP servers and how each is doing; see [Adding servers while the agent runs](#adding-servers-while-the-agent-runs) |
+| `GET /v1/mcp` | `{ manage, restart, startedAt, servers: [{ name, source, kind, url?, command?, args?, headers?, env?, oauth, signedIn?, approval, only?, state, tools, error? }], alwaysAllowed?, reviewed? }` (`alwaysAllowed`: the MCP tools the owner always allows; `reviewed`: those whose commands are auto-reviewed): the agent's MCP servers and how each is doing; see [Adding servers while the agent runs](#adding-servers-while-the-agent-runs) |
 | `PUT /v1/mcp/servers/:name` | With `manageMcp`: add or replace a server; `{ server, test?, restarting }` |
 | `DELETE /v1/mcp/servers/:name` | With `manageMcp`: remove a server and its secrets; `{ removed, restarting }` |
 | `POST /v1/compact` | Body `{ instructions? }` (optional). `202 { taskId }`: summarize the older context now; see [Context and compaction](#context-and-compaction) |
 | `GET /v1/rollouts` | NeMo Gym rollout JSONL (`application/x-ndjson`), one line per turn; `?since=`, `?until=` (dates or ISO times), `?email_bodies=drop`, `?user=<name>`, `?exclude_user=<names>`. The header `x-gbot-skipped` counts turns without a model request; see [Exporting rollouts](#exporting-rollouts) |
-| `GET /v1/approvals` | `{ approvals: [request] }`: pending requests, oldest first, then the last 200 decided ones; see [Approvals](#approvals) |
+| `GET /v1/approvals` | `{ approvals: [request], alwaysAllowed }`: pending requests, oldest first, then the last 200 decided ones; for an owner, the tools they always allow (`[{ tool, since, by, code }]`); see [Approvals](#approvals) |
 | `GET /v1/approvals/:code` | One request, or `404` |
-| `POST /v1/approvals/:code` | Body `{ decision: "approve" \| "deny" }`. `200` with the request, `404` for an unknown code, `409` for a request already decided or expired |
+| `POST /v1/approvals/:code` | Body `{ decision: "approve" \| "deny" \| "task" \| "always" }` (`task` and `always`: owners only, else `403`). `200` with the request, plus `also`, the codes of other waiting requests a `task` or `always` approved; `404` for an unknown code, `409` for a request already decided or expired, or `task`/`always` on a tool that asks always |
+| `GET /v1/approvals/always` | `{ alwaysAllowed }`: the tools the owner always allows. Owners only |
+| `DELETE /v1/approvals/always/:tool` | Stop always allowing a tool, or every tool matching a prefix ending in `*` (`mcp__hosting__*`): `{ revoked: [tools] }`, or `404`. Owners only |
 | `POST /v1/gym/run` | Body: a NeMo Gym input line. `200` with its rollout and `reward`, `400` for a bad line; when `gym` is set. See [NeMo Gym endpoint](#nemo-gym-endpoint) |
 | `POST /v1/gym/verify` | Passed on to `gym.verifyUrl`'s `/verify`, and its answer back |
 | `POST /v1/feedback` | Body `{ message \| entry, score, note? }`: `score` from 0 to 1, or `good`, `bad`, `+1`, `-1`. `200 { ref, signal }`; see [Feedback and online evaluation](#feedback-and-online-evaluation) |
@@ -1551,7 +1557,7 @@ A WebSocket client sends `{ "type": "message", "text": "...", "id": "..." }` and
 | `{ type: "answer", ids, status, text, answerId?, definition? }` | Owner messages were answered (`text` is the reason when `status` is `unanswered`). `definition` is the [definition](#changing-an-agent-while-it-runs) the turn ran on. A steer and the input it joined share one answer, so two events can carry the same `answerId`; show it once |
 | `{ type: "message", text }` | The agent called `send_to_user` |
 | `user` on the three above | With `users`: the user the event is for. A user's own WebSocket gets only theirs, and only an owner's gets `approval` |
-| `{ type: "approval", request }` | A gated tool call asks the owner; answer it with `POST /v1/approvals/:code` |
+| `{ type: "approval", request }` | A gated tool call asks the owner (`status: "pending"`; answer it with `POST /v1/approvals/:code`), or a request was decided, wherever (so a client can clear it) |
 | `{ type: "error", error }` | A message the server could not take: not JSON, no text, or an ID already used for different text |
 | `{ type: "live", ... }`, `{ type: "activity", items }` | With `?live=1`: the conversation's live state and new entries; see [Attaching to a running agent](#attaching-to-a-running-agent) |
 
@@ -2364,8 +2370,10 @@ What happens on each call:
    email with the subject `Approval needed [K7Q2]: publish_post`. The request shows the tool, its full arguments, the
    reason, and when it expires. WebSocket clients get an `approval` event.
 3. The owner answers with a tap on Telegram, a message `approve K7Q2` or `deny K7Q2` on Telegram, an email reply whose
-   first line is `yes` or `no`, `POST /v1/approvals/K7Q2`, or by typing `approve K7Q2` in `gbot chat`. Only owners'
-   answers count; an answer to a request that is no longer pending changes nothing.
+   first line is `yes` or `no`, `POST /v1/approvals/K7Q2`, the buttons in the dashboard's chat, one key in
+   `gbot attach` (`y` or `n`), or by typing `approve K7Q2` (or just `y`) in `gbot chat`. Only owners' answers count;
+   an answer to a request that is no longer pending changes nothing. The owner can also let the answer cover more
+   than this call; see [Answering more than one call](#answering-more-than-one-call).
 4. Approved, the tool runs and its result goes to the model as usual. Denied, or not answered in time, the tool does
    not run and the model gets an error result saying so, so it can tell the owner.
 
@@ -2379,6 +2387,38 @@ is decided. Keep the timeout short for tools the agent uses in conversation.
 
 Without a gbot server or `gbot chat` to ask the owner, as when a test opens an `AgentHost` on its own, a tool marked
 with `requireApproval()` refuses every call; it never runs unapproved.
+
+#### Answering more than one call
+
+A tool that the agent calls again and again, such as a remote shell, asks again for each call. Besides approve and
+deny, an owner can answer a request in two wider ways:
+
+| Answer | Telegram | Dashboard | `gbot attach` | Email, chat, API | What it covers |
+| --- | --- | --- | --- | --- | --- |
+| For this task | For this task | For this task | `t` | `task`, `task K7Q2`, `"decision": "task"` | This call, and later calls of the same tool until the owner's next message to the agent (in that conversation). The next request starts asking again |
+| Always allow | Always allow | Always allow | `a` | `always`, `always K7Q2`, `"decision": "always"` | This call, and every later call of the same tool, until the owner revokes it |
+
+Either one also approves the other requests of the same tool that are waiting (for "for this task", those of the same
+task). A call that runs without asking is still recorded, approved, with `decidedBy` `task` or `always`, so the
+Approvals tab shows what ran. Only owners may give either answer; an approver from `approvals.approvers` decides one
+call at a time.
+
+Always-allowed tools are kept in the agent's storage. `GET /v1/approvals` lists them for an owner, and the dashboard's
+Approvals tab has a Revoke button for each; `DELETE /v1/approvals/always/<tool>` revokes one (or `mcp__hosting__*`, all
+of a server's). Removing an MCP server with `manageMcp` revokes its tools too.
+
+Some tools should ask every time: a tool marked `requireApproval(tool, { alwaysAsk: true })`, a tool named in
+`approvals.alwaysAsk`, and an MCP tool its server marks destructive (`destructiveHint: true`). Their requests offer only
+approve and deny, and `task` or `always` answers `409`. MCP servers rarely set `destructiveHint` (the MCP spec treats an
+unmarked tool as possibly destructive), so gbot only counts an explicit `true`: otherwise "always allow" would never
+apply to most servers' tools. Name the tools you care about in `approvals.alwaysAsk`.
+
+**Several requests at once.** A model may call a gated tool more than once in a turn, so several requests can wait
+together. Each is sent on its own. `gbot attach` lists them oldest first and its keys answer the first, then the next;
+`Y` approves them all. The dashboard's chat shows a card for each and an "Approve all" button when two or more wait.
+On Telegram each request has its own buttons. A request decided anywhere is cleared everywhere: WebSocket clients
+(`gbot attach`, the dashboard) get an `approval` event with its outcome, and on Telegram its message loses its buttons
+and says where it was decided, such as "Approved on the dashboard or in the terminal".
 
 Example: [approval-agent](../examples/approval-agent/src/main.ts) approves one post with a tap on Telegram and denies
 another through the API.
@@ -2424,6 +2464,36 @@ const postToForum = requireReview(defineTool({ name: "post_to_forum", descriptio
 The reviewer sees such a call's arguments as JSON; static rules apply to `bash` only. A tool that already needs the
 owner's approval (marked with `requireApproval()` or named in `approvals.tools`) is not reviewed, since the owner sees
 every call anyway.
+
+#### Commands of gated tools
+
+A tool that runs shell commands on another machine, such as an MCP server's `exec` tool for a cloud GPU server, is
+gated: every call asks the owner. Most such calls only look (`ls`, `du`, `ps`, `tail` of a log), and asking for each
+gets tiresome. So the auto-review checks the command of such a call before the owner is asked:
+
+- A command the static rules allow, or that the reviewer finds only reads or inspects, runs without asking. It is
+  recorded as approved with `decidedBy: "review"` and the reviewer's reason.
+- A command the static rules deny, or the reviewer finds plainly harmful, is refused, as for `bash`.
+- Anything else (writing, deleting, starting or killing processes, installing, sending data out, or anything the
+  reviewer is unsure of) asks the owner as usual, with the reviewer's reason in the request.
+
+For these calls the reviewer uses a stricter policy than for `bash`: it allows only commands that change nothing, since
+the owner would otherwise be asked. An answer that already covers the call ("for this task" or "always allow") skips
+the review.
+
+Which tools: an MCP server's gated tools that take a `command`, `cmd` or `script` argument (text, or a list of text
+such as `["sh", "-c", "..."]`), at the top of their arguments or one object down (`body.command`), are found by
+their input schema. The server's `review` setting changes that: `false` turns it off, `{ "<tool>": "<path>" }` names
+the tools and where their command is. For your own tools, name them in `approvals.commands`:
+
+```typescript
+export default defineConfig({
+	agent,
+	approvals: { tools: ["pod_exec"], commands: { pod_exec: "command" } },
+});
+```
+
+It needs the auto-review (on unless `review: false`); without it, these tools ask for every call as before.
 
 ```typescript
 export default defineConfig({
@@ -2784,7 +2854,8 @@ export default defineConfig({
 | `secrets` | none | With `runOn: "computer"`: the agent's [secrets](#secrets) to give the server, as environment variables: `{ GITHUB_TOKEN: "github" }` |
 | `oauth` | none | `true`, or `{ clientId?, clientSecret?, scope? }`: each user signs in to the server in their browser, and their calls use their own tokens; see [OAuth sign-in](#oauth-sign-in). Needs `url` |
 | `tools` | all | Offer only these tools, by the server's names |
-| `approval` | `"writes"` | `"writes"`: calls to tools the server does not mark read-only (`readOnlyHint`) wait for the owner's approval, as in [Approvals](#approvals); `"all"`; `"none"` |
+| `approval` | `"writes"` | `"writes"`: calls to tools the server does not mark read-only (`readOnlyHint`) wait for the owner's approval, as in [Approvals](#approvals); `"all"`; `"none"`. A tool the server marks destructive (`destructiveHint: true`) asks every time, even after "always allow" |
+| `review` | `true` | Auto-review the commands of its gated tools that run shell commands, found by their arguments: read-only commands run without asking. `false` turns it off; `{ "<tool>": "<path>" }` names the tools and where their command is. See [Commands of gated tools](#commands-of-gated-tools) |
 | `timeoutMs` | 120000 | How long one call may take |
 
 How it behaves:
@@ -2820,7 +2891,7 @@ curl -X PUT http://127.0.0.1:8080/v1/mcp/servers/github -H "authorization: Beare
 
 - **Format.** The body is a server's entry as Claude Code's `.mcp.json` and Claude Desktop's config take it: `url`
   and `headers` (`type: "http"` optional), or `command`, `args`, `env` (`type: "stdio"` optional), plus gbot's `oauth`,
-  `tools`, `approval`, `timeoutMs` and `cwd`. A server's documented entry can be pasted as is; `"sse"`, the old
+  `tools`, `approval`, `review`, `timeoutMs` and `cwd`. A server's documented entry can be pasted as is; `"sse"`, the old
   transport, is refused. `${NAME}` and `${NAME:-default}` in `url`, `args`, header and `env` values are read from the
   server's environment when it starts.
 - **Secrets.** Every header and `env` value that is not a `${NAME}` reference is a secret: it is kept in

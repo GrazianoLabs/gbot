@@ -2,8 +2,11 @@
 //
 // Approval gates: a tool marked with `requireApproval()` (or named in the config's `approvals.tools`) asks the owner
 // before each call, and runs only once they approve. The request is stored, so it survives restarts, and the owner
-// answers with Telegram buttons, an email reply, the HTTP API or `gbot chat`. See "Approvals" in
-// docs/PROGRAMMERS_MANUAL.md.
+// answers with Telegram buttons, an email reply, the HTTP API, the dashboard or a key in `gbot attach`. Besides one
+// call, an answer can cover more: "for this task" lets the same tool run without asking until the owner's next
+// message, and "always allow" until the owner revokes it. A tool marked `alwaysAsk` (such as an MCP tool the server
+// marks destructive) asks every time. A tool that runs shell commands elsewhere (such as an MCP server's exec tool) has
+// each command auto-reviewed first: a read-only one runs without asking. See "Approvals" in docs/PROGRAMMERS_MANUAL.md.
 import { randomInt } from "node:crypto";
 import { awaitWithContext, BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import {
@@ -21,6 +24,7 @@ import {
 import { type AgentDefinition, type ApprovalSettings, agentExtensions, approvalOf } from "@gbot/sdk";
 import type { AgentHost } from "./agent-host.ts";
 import type { Delivery, DeliveryTarget } from "./delivery.ts";
+import type { Review } from "./review.ts";
 
 /** Where a request stands. */
 export type ApprovalStatus = "pending" | "approved" | "denied" | "expired" | "cancelled";
@@ -40,7 +44,11 @@ export type ApprovalRequest = {
 	readonly expiresAt: string;
 	readonly status: ApprovalStatus;
 	readonly decidedAt?: string;
-	/** Who decided: `telegram`, `email`, `api`, `chat`, or `timeout`. */
+	/**
+	 * Who decided: `telegram`, `email`, `api`, `chat`, `timeout`; for a call that ran without asking, `always` (the
+	 * owner always allows its tool), `task` (they allowed it for this task) or `review` (the auto-review found its
+	 * command read-only).
+	 */
 	readonly decidedBy?: string;
 	/** Once approved: `running` while the call runs, `done` once it returned. */
 	readonly run?: "running" | "done";
@@ -48,13 +56,41 @@ export type ApprovalRequest = {
 	readonly user?: string;
 	/** With `users`: who besides the owners may decide it (never `user`). */
 	readonly approvers?: string[];
+	/** The tool asks before every call: "always allow" is not offered for it. */
+	readonly alwaysAsk?: true;
+	/** Approved with "always allow", or run without asking because of it. */
+	readonly always?: true;
+	/** Approved "for this task", or run without asking because of it. */
+	readonly task?: true;
+	/** The owner's message the call works on (`<conversation>#<entry>`): "for this task" lasts until a newer one. */
+	readonly turn?: string;
 };
 
-export type ApprovalDecision = "approve" | "deny";
+/**
+ * `task` approves the call and lets later calls of its tool run without asking until the next message from the owner
+ * (the task's end); `always` until the owner revokes it. Only an owner may choose either.
+ */
+export type ApprovalDecision = "approve" | "deny" | "task" | "always";
+
+/** A tool the owner always allows: its calls run without asking until they revoke it. */
+export type AlwaysRule = {
+	readonly tool: string;
+	/** When the owner chose "always allow". */
+	readonly since: string;
+	/** Where they chose it, such as `telegram`. */
+	readonly by: string;
+	/** The request they answered. */
+	readonly code?: string;
+};
 
 /** What `decide()` did. */
 export type DecideResult =
-	| { readonly ok: true; readonly request: ApprovalRequest }
+	| {
+			readonly ok: true;
+			readonly request: ApprovalRequest;
+			/** With `always`: the other requests of the same tool that were waiting, approved with it. */
+			readonly also?: readonly ApprovalRequest[];
+	  }
 	| { readonly ok: false; readonly reason: string; readonly request?: ApprovalRequest };
 
 export interface ApprovalsOptions {
@@ -78,6 +114,48 @@ export interface ApprovalsOptions {
 	readonly approvers?: Readonly<Record<string, readonly string[]>>;
 	/** The user whose conversation a call comes from, for an agent with users. */
 	readonly userOf?: (conversationId: unknown) => string | undefined;
+	/**
+	 * Tools that ask before every call, even when the owner tried to always allow them; a name ending in `*` matches by
+	 * prefix. Tools made with `requireApproval(tool, { alwaysAsk: true })` ask always too.
+	 */
+	readonly alwaysAsk?: readonly string[];
+	/**
+	 * Tools that run shell commands somewhere else, such as an MCP server's `exec` tool, by name, with where the command
+	 * is in their arguments (a dotted path such as `body.command`). With a reviewer attached, each call's command is
+	 * reviewed first: read-only ones run without asking, plainly harmful ones are refused, the rest ask.
+	 */
+	readonly commands?: Readonly<Record<string, string>>;
+}
+
+/** Reviews one shell command a gated tool would run: the Reviewer's, set with `setCommandReview()`. */
+export type CommandReview = (
+	tool: string,
+	command: string,
+	reason: string,
+	api: ToolExecutionApi,
+	context: Context,
+) => Promise<Review>;
+
+/** The shell command at `path` in a call's arguments: a string, or an argument list (`sh -c <script>` is the script). */
+export function commandAt(args: JsonObject, path: string): string | undefined {
+	let value: unknown = args;
+	for (const key of path.split(".")) {
+		if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+		value = (value as Record<string, unknown>)[key];
+	}
+	if (typeof value === "string") return value.trim() === "" ? undefined : value;
+	if (!Array.isArray(value) || value.length === 0 || !value.every((part) => typeof part === "string"))
+		return undefined;
+	const parts = value as string[];
+	if (parts.length === 3 && /(?:^|\/)(?:ba|z|da)?sh$/.test(parts[0] as string) && parts[1] === "-c") return parts[2];
+	return parts.map((part) => (/^[\w@%+=:,./-]+$/.test(part) ? part : `'${part.replace(/'/g, "'\\''")}'`)).join(" ");
+}
+
+const REVIEW_MEMO = "gbot.approvals.review";
+
+/** Whether a tool name matches a pattern: the name itself, or a prefix ending in `*`. */
+function matches(pattern: string, tool: string): boolean {
+	return pattern.endsWith("*") ? tool.startsWith(pattern.slice(0, -1)) : tool === pattern;
 }
 
 /** The users a config's `approvers` name for a tool. */
@@ -87,8 +165,7 @@ export function approversOf(
 ): readonly string[] {
 	const names = new Set<string>();
 	for (const [pattern, users] of Object.entries(approvers ?? {})) {
-		const match = pattern.endsWith("*") ? tool.startsWith(pattern.slice(0, -1)) : tool === pattern;
-		if (match) for (const user of users) names.add(user);
+		if (matches(pattern, tool)) for (const user of users) names.add(user);
 	}
 	return [...names];
 }
@@ -97,6 +174,10 @@ type Store = {
 	requests: { [code: string]: ApprovalRequest };
 	/** The request of each gated call, by its tool task. */
 	tasks: { [taskId: string]: string };
+	/** The tools the owner always allows. Absent in stores written before "always allow". */
+	always?: { [tool: string]: AlwaysRule };
+	/** The tools the owner allowed for one task: until a message newer than `turn`. */
+	task?: { [tool: string]: AlwaysRule & { readonly turn: string } };
 };
 
 export const ApprovalsDoc = defineDoc<Store>({
@@ -131,6 +212,8 @@ export class Approvals {
 	private readonly waiters = new Map<string, Set<(request: ApprovalRequest) => void>>();
 	private readonly listeners = new Set<(request: ApprovalRequest) => void>();
 	private readonly decisions = new Set<(request: ApprovalRequest) => void>();
+	private readonly alwaysAskTools: readonly string[];
+	private commandReview?: CommandReview;
 	private host?: AgentHost;
 	private closing = false;
 
@@ -142,9 +225,16 @@ export class Approvals {
 			throw new TypeError("approvals.timeoutMs must be a positive number of milliseconds");
 		}
 		const names = new Set(options.tools ?? []);
+		const alwaysAsk = [...(options.alwaysAsk ?? [])];
 		for (const extension of agentExtensions(options.agent)) {
-			for (const tool of extension.tools ?? []) if (approvalOf(tool) !== undefined) names.add(tool.name);
+			for (const tool of extension.tools ?? []) {
+				const gate = approvalOf(tool);
+				if (gate === undefined) continue;
+				names.add(tool.name);
+				if (gate.settings.alwaysAsk === true) alwaysAsk.push(tool.name);
+			}
 		}
+		this.alwaysAskTools = alwaysAsk;
 		this.extension = defineExtension({
 			name: "gbot.approvals",
 			wraps: [...names].map((name) =>
@@ -187,6 +277,42 @@ export class Approvals {
 		return request.user !== user.name && (request.approvers ?? []).includes(user.name);
 	}
 
+	/** Review the commands of the `commands` tools before asking; the Reviewer sets this when it is made. */
+	setCommandReview(review: CommandReview): void {
+		this.commandReview = review;
+	}
+
+	/** The tools whose commands are reviewed before asking, with where the command is in their arguments. */
+	get commandTools(): Readonly<Record<string, string>> {
+		return this.commandReview === undefined ? {} : (this.options.commands ?? {});
+	}
+
+	/** Whether a tool asks before every call, so the owner cannot always allow it. */
+	asksAlways(tool: string): boolean {
+		return this.alwaysAskTools.some((pattern) => matches(pattern, tool));
+	}
+
+	/** The tools the owner always allows, oldest first. */
+	async alwaysAllowed(context: Context = BACKGROUND_CONTEXT): Promise<AlwaysRule[]> {
+		const store = await this.requireHost().harness.snapshot(ApprovalsDoc, context);
+		return Object.values(store?.always ?? {}).sort((a, b) => a.since.localeCompare(b.since));
+	}
+
+	/**
+	 * Stop always allowing a tool, or every tool whose name starts with a prefix ending in `*`, such as
+	 * `mcp__hosting__*`: their calls ask again. Resolves with the tools revoked.
+	 */
+	async revoke(pattern: string, context: Context = BACKGROUND_CONTEXT): Promise<string[]> {
+		const revoked = await this.requireHost().root.commit(async (tx) => {
+			const store = await tx.doc(ApprovalsDoc);
+			const gone = Object.keys(store.always ?? {}).filter((tool) => matches(pattern, tool));
+			for (const tool of gone) delete store.always?.[tool];
+			return gone;
+		}, context);
+		if (revoked.length > 0) this.options.onLog?.(`approvals: no longer always allowed: ${revoked.join(", ")}`);
+		return revoked;
+	}
+
 	/** Hear each new request, such as to print it in `gbot chat`. Returns a function that stops listening. */
 	subscribe(listener: (request: ApprovalRequest) => void): () => void {
 		this.listeners.add(listener);
@@ -214,7 +340,11 @@ export class Approvals {
 		return store?.requests[code.toUpperCase()];
 	}
 
-	/** Approve or deny a pending request. `by` says where the answer came from, such as `telegram`. */
+	/**
+	 * Approve or deny a pending request. `by` says where the answer came from, such as `telegram`. `always` approves it,
+	 * approves the other requests of its tool that are waiting, and lets later calls of that tool run without asking;
+	 * only offer it to an owner. A tool that asks always refuses it.
+	 */
 	async decide(
 		code: string,
 		decision: ApprovalDecision,
@@ -236,18 +366,67 @@ export class Approvals {
 				store.requests[key] = expired;
 				return { ok: false, reason: `request ${key} expired`, request: expired };
 			}
-			const next = decided(request, decision === "approve" ? "approved" : "denied", by, now);
+			const scoped = decision === "always" || decision === "task";
+			if (scoped && (request.alwaysAsk === true || this.asksAlways(request.tool))) {
+				return {
+					ok: false,
+					reason: `${request.tool} asks before every call, so it cannot be allowed beyond this one; approve or deny ${key}`,
+					request: copy(request),
+				};
+			}
+			if (decision === "task" && request.turn === undefined) {
+				return {
+					ok: false,
+					reason: `request ${key} belongs to no task; approve or deny it`,
+					request: copy(request),
+				};
+			}
+			if (!scoped) {
+				const next = decided(request, decision === "approve" ? "approved" : "denied", by, now);
+				store.requests[key] = next;
+				return { ok: true, request: next };
+			}
+			const mark = decision === "always" ? { always: true as const } : { task: true as const };
+			const next: ApprovalRequest = { ...decided(request, "approved", by, now), ...mark };
 			store.requests[key] = next;
-			return { ok: true, request: next };
+			const rule = { tool: request.tool, since: new Date(now).toISOString(), by, code: key };
+			if (decision === "always") {
+				store.always ??= {};
+				store.always[request.tool] = rule;
+			} else {
+				store.task ??= {};
+				store.task[request.tool] = { ...rule, turn: request.turn as string };
+			}
+			// The calls of the same tool already waiting (in the same task, for "task") are allowed with it.
+			const also: ApprovalRequest[] = [];
+			for (const other of Object.values(store.requests)) {
+				if (other.status !== "pending" || other.tool !== request.tool || Date.parse(other.expiresAt) <= now)
+					continue;
+				if (decision === "task" && other.turn !== request.turn) continue;
+				const approved: ApprovalRequest = { ...decided(other, "approved", by, now), ...mark };
+				store.requests[other.code] = approved;
+				also.push(approved);
+			}
+			return { ok: true, request: next, also };
 		}, context);
 		if (result.request !== undefined && result.request.status !== "pending") this.wake(result.request);
+		const others = result.ok ? (result.also ?? []) : [];
+		for (const other of others) this.wake(other);
 		if (result.ok) {
-			this.options.onLog?.(`approvals: ${key} ${result.request.status} (${by})`);
-			for (const listener of this.decisions) {
-				try {
-					listener(result.request);
-				} catch {
-					// A listener must not change the decision.
+			this.options.onLog?.(
+				`approvals: ${key} ${result.request.status} (${by})` +
+					(decision === "always" || decision === "task"
+						? `; ${result.request.tool} allowed ${decision === "always" ? "from now on" : "for this task"}` +
+							(others.length > 0 ? `, also approved ${others.map((other) => other.code).join(", ")}` : "")
+						: ""),
+			);
+			for (const decidedRequest of [result.request, ...others]) {
+				for (const listener of this.decisions) {
+					try {
+						listener(decidedRequest);
+					} catch {
+						// A listener must not change the decision.
+					}
 				}
 			}
 		}
@@ -309,9 +488,36 @@ export class Approvals {
 			execute: async (args, api, context) => {
 				const { [REASON]: given, ...rest } = args as Record<string, unknown>;
 				const callArgs = rest as JsonObject;
+				let reason = typeof given === "string" ? given.trim() : "";
+				let reviewed = false;
+				const turn = await this.turnOf(api.conversationId);
+				// A tool that runs shell commands: its command is reviewed first, unless an answer already covers it.
+				const path = this.commandTools[tool.name];
+				const command = path === undefined ? undefined : commandAt(callArgs, path);
+				if (command !== undefined && this.commandReview !== undefined && !(await this.covered(tool.name, turn))) {
+					let review = await api.memo<Review>(REVIEW_MEMO, context);
+					if (review === undefined) {
+						review = await api.memo<Review>(
+							REVIEW_MEMO,
+							await this.commandReview(tool.name, command, reason, api, context),
+							context,
+						);
+						this.options.onLog?.(
+							`approvals: review of ${tool.name}: ${review.verdict} (${review.by}: ${review.reason})`,
+						);
+					}
+					if (review.verdict === "deny") {
+						return errorResult(
+							`The reviewer blocked this ${tool.name} command: ${review.reason}. Do not retry it in another form; ` +
+								"if the task needs it, explain to the owner why and let them decide.",
+						);
+					}
+					reviewed = review.verdict === "allow";
+					reason = `${reason.replace(/[.\s]+$/, "") || "(no reason given)"}. Reviewer: ${review.reason}`;
+				}
 				const request = await this.ask(
 					api,
-					{ tool: tool.name, args: callArgs, reason: typeof given === "string" ? given : "", timeoutMs },
+					{ tool: tool.name, args: callArgs, reason, timeoutMs, turn, ...(reviewed ? { reviewed } : {}) },
 					context,
 				);
 				if (request.status !== "approved") return refused(request);
@@ -337,27 +543,40 @@ export class Approvals {
 	 */
 	async ask(
 		api: Pick<ToolExecutionApi, "taskId" | "commit" | "now"> & Partial<Pick<ToolExecutionApi, "conversationId">>,
-		call: { readonly tool: string; readonly args: JsonObject; readonly reason: string; readonly timeoutMs?: number },
+		call: {
+			readonly tool: string;
+			readonly args: JsonObject;
+			readonly reason: string;
+			readonly timeoutMs?: number;
+			/** The owner's message the call works on, as `turnOf()` gives it; read here when left out. */
+			readonly turn?: string;
+			/** The auto-review allowed the call: it is recorded as approved, and nobody is asked. */
+			readonly reviewed?: boolean;
+		},
 		context: Context,
 	): Promise<ApprovalRequest> {
 		const timeoutMs = call.timeoutMs ?? this.options.timeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS;
 		const reason = call.reason.trim() === "" ? "(no reason given)" : call.reason.trim();
+		const turn = call.turn ?? (await this.turnOf(api.conversationId));
 		const stored = await api.commit(
 			(tx) =>
-				this.request(
-					tx,
-					String(api.taskId),
-					call.tool,
-					call.args,
+				this.request(tx, {
+					taskId: String(api.taskId),
+					tool: call.tool,
+					args: call.args,
 					reason,
-					api.now(),
+					now: api.now(),
 					timeoutMs,
-					this.options.userOf?.(api.conversationId),
-				),
+					user: this.options.userOf?.(api.conversationId),
+					turn,
+					reviewed: call.reviewed === true,
+				}),
 			context,
 		);
 		const request = stored.request;
-		if (stored.created) {
+		if (stored.auto !== undefined) {
+			this.options.onLog?.(`approvals: ${request.code} ${call.tool} runs without asking (${stored.auto})`);
+		} else if (stored.created) {
 			this.options.onLog?.(`approvals: ${request.code} asks the owner to approve ${call.tool}`);
 			for (const listener of this.listeners) listener(request);
 		}
@@ -367,20 +586,61 @@ export class Approvals {
 	/** The call's stored request, or a new one, sent to the owner in the same commit. */
 	private async request(
 		tx: Tx,
-		taskId: string,
-		tool: string,
-		args: JsonObject,
-		reason: string,
-		now: number,
-		timeoutMs: number,
-		user?: string,
-	): Promise<{ request: ApprovalRequest; created: boolean }> {
+		call: {
+			taskId: string;
+			tool: string;
+			args: JsonObject;
+			reason: string;
+			now: number;
+			timeoutMs: number;
+			user: string | undefined;
+			turn: string | undefined;
+			reviewed: boolean;
+		},
+	): Promise<{ request: ApprovalRequest; created: boolean; auto?: string }> {
+		const { taskId, tool, args, reason, now, timeoutMs, user, turn } = call;
 		const store = await tx.doc(ApprovalsDoc);
 		const existing = store.tasks[taskId];
 		const found = existing === undefined ? undefined : store.requests[existing];
 		if (found !== undefined) return { request: copy(found), created: false };
 		let code = newCode();
 		while (store.requests[code] !== undefined) code = newCode();
+		const alwaysAsk = this.asksAlways(tool);
+		// A "for this task" answer ends with the task: a newer message from the owner.
+		const task = store.task?.[tool];
+		if (task !== undefined && task.turn !== turn) delete store.task?.[tool];
+		const auto = call.reviewed
+			? "review"
+			: alwaysAsk
+				? undefined
+				: store.always?.[tool] !== undefined
+					? "always"
+					: task !== undefined && task.turn === turn
+						? "task"
+						: undefined;
+		if (auto !== undefined) {
+			// An answer covers the call, or the review allowed it: it is recorded as approved, and nobody is asked.
+			const iso = new Date(now).toISOString();
+			const approved: ApprovalRequest = {
+				code,
+				agent: this.options.agent.name,
+				tool,
+				args,
+				reason,
+				createdAt: iso,
+				expiresAt: iso,
+				status: "approved",
+				decidedAt: iso,
+				decidedBy: auto,
+				...(auto === "always" ? { always: true as const } : auto === "task" ? { task: true as const } : {}),
+				...(user === undefined ? {} : { user }),
+				...(turn === undefined ? {} : { turn }),
+			};
+			store.requests[code] = approved;
+			store.tasks[taskId] = code;
+			forget(store);
+			return { request: approved, created: true, auto };
+		}
 		const request: ApprovalRequest = {
 			code,
 			agent: this.options.agent.name,
@@ -394,21 +654,58 @@ export class Approvals {
 		const approvers = approversOf(this.options.approvers, tool).filter((name) => name !== user);
 		if (user !== undefined) Object.assign(request, { user });
 		if (approvers.length > 0) Object.assign(request, { approvers });
+		if (alwaysAsk) Object.assign(request, { alwaysAsk: true });
+		if (turn !== undefined) Object.assign(request, { turn });
 		store.requests[code] = request;
 		store.tasks[taskId] = code;
 		forget(store);
 		const delivery = this.options.delivery;
 		if (delivery !== undefined) {
 			const approverTargets = approvers.flatMap((name) => this.userTargets.get(name) ?? []);
-			for (const { channel, target } of [...this.targets, ...approverTargets]) {
+			const all = [
+				...this.targets.map((target) => ({ ...target, owner: true })),
+				...approverTargets.map((target) => ({ ...target, owner: false })),
+			];
+			for (const { channel, target, owner } of all) {
+				// Owners are offered "always allow" too, such as a third Telegram button.
+				const always = owner && !alwaysAsk;
 				await delivery.create(tx, {
 					channel,
-					target: { ...target, approval: code, subject: `Approval needed [${code}]: ${tool}` },
-					text: requestText(request, channel),
+					target: {
+						...target,
+						approval: code,
+						subject: `Approval needed [${code}]: ${tool}`,
+						...(always ? { always: 1 } : {}),
+					},
+					text: requestText(request, channel, always),
 				});
 			}
 		}
 		return { request, created: true };
+	}
+
+	/**
+	 * The owner's message a call in a conversation works on: `<conversation>#<entry>` of the conversation's latest user
+	 * input, or `undefined` without one.
+	 */
+	async turnOf(conversationId: unknown): Promise<string | undefined> {
+		const host = this.host;
+		if (host === undefined || conversationId === undefined) return undefined;
+		const conversation = host.main(conversationId) ?? host.root;
+		const view = await conversation.context(BACKGROUND_CONTEXT);
+		for (const entry of [...view.entries].reverse()) {
+			if ((entry.model ?? []).some((message) => (message as { role?: string }).role === "user")) {
+				return `${String(conversationId)}#${String(entry.id)}`;
+			}
+		}
+		return undefined;
+	}
+
+	/** Whether an answer already covers a call of `tool`: always allowed, or allowed for this task. */
+	private async covered(tool: string, turn: string | undefined): Promise<boolean> {
+		if (this.asksAlways(tool)) return false;
+		const store = await this.requireHost().harness.snapshot(ApprovalsDoc, BACKGROUND_CONTEXT);
+		return store?.always?.[tool] !== undefined || (turn !== undefined && store?.task?.[tool]?.turn === turn);
 	}
 
 	/** Wait until the owner decides, the request expires, or the call is cut off. */
@@ -486,8 +783,9 @@ export class Approvals {
 }
 
 /**
- * An owner's text that answers a request, such as `approve K7Q2` or `deny k7q2`; `undefined` for anything else. In
- * an email whose subject names the request (`[K7Q2]`), a first line of `yes`, `approve`, `no` or `deny` is enough.
+ * An owner's text that answers a request, such as `approve K7Q2`, `deny k7q2`, `task K7Q2` or `always K7Q2`;
+ * `undefined` for anything else. In an email whose subject names the request (`[K7Q2]`), a first line of `yes`,
+ * `approve`, `no`, `deny`, `task` or `always` is enough.
  */
 export function approvalAnswer(
 	text: string,
@@ -499,24 +797,41 @@ export function approvalAnswer(
 			.split(/\r?\n/)[0]
 			?.trim()
 			.replace(/[.!]+$/, "") ?? "";
-	const word = /^(approve|approved|yes|ok|deny|denied|no|reject)\b[\s:,-]*([a-z0-9]{4})?$/i.exec(first);
+	const word = /^(approve|approved|yes|ok|always|task|deny|denied|no|reject)\b[\s:,-]*([a-z0-9]{4})?$/i.exec(first);
 	if (word === null) return undefined;
-	const decision: ApprovalDecision = /^(approve|approved|yes|ok)$/i.test(word[1] ?? "") ? "approve" : "deny";
+	const said = (word[1] ?? "").toLowerCase();
+	const decision: ApprovalDecision =
+		said === "always"
+			? "always"
+			: said === "task"
+				? "task"
+				: /^(approve|approved|yes|ok)$/.test(said)
+					? "approve"
+					: "deny";
 	const code = word[2] ?? /\[([A-Z0-9]{4})\]/.exec(subject ?? "")?.[1];
 	if (code === undefined) return undefined;
 	return { code: code.toUpperCase(), decision };
 }
 
-/** The message that asks the owner. */
-export function requestText(request: ApprovalRequest, channel: string): string {
+/**
+ * The message that asks the owner. With `always` (default: unless the tool asks always), it offers "always allow"
+ * too, which approves the call and stops asking for the tool.
+ */
+export function requestText(request: ApprovalRequest, channel: string, always = request.alwaysAsk !== true): string {
 	let args = JSON.stringify(request.args, null, 2);
 	if (args.length > 3000) args = `${args.slice(0, 3000)}\n…`;
 	const how =
 		channel === "telegram"
-			? `Tap Approve or Deny, or send "approve ${request.code}" or "deny ${request.code}".`
+			? always
+				? `Tap Approve or Deny; For this task also lets ${request.tool} run without asking until your next message, Always allow until you revoke it.`
+				: `Tap Approve or Deny, or send "approve ${request.code}" or "deny ${request.code}".`
 			: channel === "email"
-				? 'Reply with "yes" or "no" on the first line.'
-				: `Answer "approve ${request.code}" or "deny ${request.code}".`;
+				? always
+					? `Reply with "yes" or "no" on the first line; "task" also lets ${request.tool} run without asking until your next message, "always" until you revoke it.`
+					: 'Reply with "yes" or "no" on the first line.'
+				: always
+					? `Answer "approve ${request.code}" or "deny ${request.code}"; "task ${request.code}" also lets ${request.tool} run without asking until your next message, "always ${request.code}" until you revoke it.`
+					: `Answer "approve ${request.code}" or "deny ${request.code}".`;
 	return [
 		`${request.agent} asks to run ${request.tool}.`,
 		`Why: ${request.reason}`,

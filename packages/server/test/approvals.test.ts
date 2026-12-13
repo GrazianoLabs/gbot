@@ -15,6 +15,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	type ApprovalRequest,
 	approvalAnswer,
+	commandArgument,
+	commandAt,
 	type Gbot,
 	type GbotConfig,
 	resolveConfig,
@@ -49,6 +51,39 @@ const agent = defineAgent({
 	tools: [publish],
 });
 
+/**
+ * A model that, for each message, calls publish once per text in `posts` (in one turn, so they wait together), then
+ * answers with the tools' results.
+ */
+function postingModels(rounds: readonly (readonly string[])[]) {
+	const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+	faux.setResponses(
+		rounds.flatMap((posts, round) => [
+			fauxAssistantMessage(
+				posts.map((text, index) =>
+					fauxToolCall(
+						"publish",
+						{ text, approval_reason: "You asked for a post." },
+						{ id: `call-${round}-${index}` },
+					),
+				),
+				{ stopReason: "toolUse" },
+			),
+			(context) => {
+				const results = context.messages
+					.slice(-posts.length)
+					.map((message) =>
+						((message as { content?: { text?: string }[] }).content ?? []).map((b) => b.text ?? "").join(""),
+					);
+				return fauxAssistantMessage(`tools said: ${results.join(" | ")}`);
+			},
+		]),
+	);
+	const models = createModels();
+	models.setProvider(faux.provider);
+	return models;
+}
+
 /** A model that calls publish once, then answers with the tool's result. */
 function scriptedModels() {
 	const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
@@ -81,7 +116,8 @@ async function fakeApis(): Promise<{ server: Server; base: string; calls: Call[]
 		});
 		request.on("end", () => {
 			calls.push({ path: request.url ?? "", body: JSON.parse(body) as Record<string, unknown> });
-			response.writeHead(200, { "content-type": "application/json" }).end('{"ok":true,"result":true}');
+			const result = request.url?.endsWith("/sendMessage") ? { message_id: 70 + calls.length } : true;
+			response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true, result }));
 		});
 	});
 	await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
@@ -138,6 +174,9 @@ describe("approval gates", () => {
 			...init,
 			headers: { authorization: `Bearer ${API_TOKEN}`, "content-type": "application/json", ...init.headers },
 		});
+
+	/** The message ID the fake Bot API gave the first sendMessage. */
+	const sentId = () => 71 + apis.calls.findIndex((call) => call.path.endsWith("/sendMessage"));
 
 	async function pending(): Promise<ApprovalRequest> {
 		let found: ApprovalRequest | undefined;
@@ -196,6 +235,10 @@ describe("approval gates", () => {
 					{ text: "Approve", callback_data: `gbot:approve:${request.code}` },
 					{ text: "Deny", callback_data: `gbot:deny:${request.code}` },
 				],
+				[
+					{ text: "For this task", callback_data: `gbot:task:${request.code}` },
+					{ text: "Always allow", callback_data: `gbot:always:${request.code}` },
+				],
 			],
 		});
 		const tap = (from: number) =>
@@ -208,7 +251,7 @@ describe("approval gates", () => {
 						id: "q1",
 						from: { id: from },
 						data: `gbot:deny:${request.code}`,
-						message: { message_id: 55, chat: { id: OWNER_TG }, text: asked.text },
+						message: { message_id: sentId(), chat: { id: OWNER_TG }, text: asked.text },
 					},
 				}),
 			});
@@ -222,7 +265,7 @@ describe("approval gates", () => {
 		const toasts = apis.calls.filter((call) => call.path.endsWith("/answerCallbackQuery")).map((c) => c.body.text);
 		expect(toasts).toEqual(["Only the owner can answer.", "Denied"]);
 		const edited = apis.calls.find((call) => call.path.endsWith("/editMessageText"))!.body;
-		expect(edited).toMatchObject({ chat_id: OWNER_TG, message_id: 55 });
+		expect(edited).toMatchObject({ chat_id: OWNER_TG, message_id: sentId() });
 		expect(edited.text).toMatch(/Denied\.$/);
 	});
 
@@ -313,7 +356,223 @@ describe("approval gates", () => {
 		expect(() => requireApproval(publish, { timeoutMs: -1 })).toThrow(/positive/);
 	});
 
+	it("always allows a tool: waiting calls of it are approved, later ones run without asking, until revoked", async () => {
+		await start({}, new MemoryStorage(), postingModels([["one", "two"], ["three"], ["four"]]));
+		const first = gbot!.router.accept({ channel: "http", text: "Post one and two" });
+		await until(
+			async () => (await gbot!.approvals.list()).filter((r) => r.status === "pending").length === 2,
+			"two requests",
+		);
+		const [a, b] = await gbot!.approvals.list();
+		const always = await api(`/v1/approvals/${a!.code}`, { method: "POST", body: '{"decision":"always"}' });
+		expect(always.status).toBe(200);
+		expect(await always.json()).toMatchObject({ status: "approved", always: true, also: [b!.code] });
+		expect(await gbot!.router.wait(first)).toMatchObject({ status: "done" });
+		expect(published.sort()).toEqual(["one", "two"]);
+		const listed = (await (await api("/v1/approvals")).json()) as {
+			alwaysAllowed: { tool: string; by: string; code: string }[];
+		};
+		expect(listed.alwaysAllowed).toEqual([expect.objectContaining({ tool: "publish", by: "api", code: a!.code })]);
+
+		// The next call runs at once, recorded as approved without asking.
+		const second = gbot!.router.accept({ channel: "http", text: "Post three" });
+		expect(await gbot!.router.wait(second)).toMatchObject({ status: "done", text: "tools said: Published." });
+		expect(published).toContain("three");
+		expect((await gbot!.approvals.list())[0]).toMatchObject({
+			tool: "publish",
+			status: "approved",
+			decidedBy: "always",
+		});
+
+		// Revoked, the tool asks again.
+		expect((await api("/v1/approvals/always/nothing", { method: "DELETE" })).status).toBe(404);
+		const revoked = await api("/v1/approvals/always/publish", { method: "DELETE" });
+		expect(await revoked.json()).toEqual({ revoked: ["publish"] });
+		const third = gbot!.router.accept({ channel: "http", text: "Post four" });
+		const request = await pending();
+		expect(request.args).toEqual({ text: "four" });
+		await gbot!.approvals.decide(request.code, "deny", "api");
+		expect(await gbot!.router.wait(third)).toMatchObject({ status: "done" });
+		expect(published).not.toContain("four");
+	});
+
+	it("never always allows a tool that asks always", async () => {
+		const careful = defineAgent({
+			name: "careful",
+			model: { provider: "faux", modelId: "faux-1" },
+			tools: [requireApproval(publish, { alwaysAsk: true })],
+		});
+		await start({ agent: careful, telegram: { botToken: BOT_TOKEN, owners: [OWNER_TG], webhookSecret: TG_SECRET } });
+		const id = gbot!.router.accept({ channel: "http", text: "Post hello world" });
+		const request = await pending();
+		expect(request.alwaysAsk).toBe(true);
+		const refused = await api(`/v1/approvals/${request.code}`, { method: "POST", body: '{"decision":"always"}' });
+		expect(refused.status).toBe(409);
+		expect(((await refused.json()) as { error: string }).error).toMatch(/asks before every call/);
+		await until(() => apis.calls.some((call) => call.path.endsWith("/sendMessage")), "the Telegram request");
+		const asked = apis.calls.find((call) => call.path.endsWith("/sendMessage"))!.body;
+		expect(JSON.stringify(asked.reply_markup)).not.toContain("gbot:always");
+		await gbot!.approvals.decide(request.code, "approve", "api");
+		expect(await gbot!.router.wait(id)).toMatchObject({ status: "done" });
+		expect(await gbot!.approvals.alwaysAllowed()).toEqual([]);
+	});
+
+	it("shows on Telegram the outcome of a request decided elsewhere", async () => {
+		await start({ telegram: { botToken: BOT_TOKEN, owners: [OWNER_TG], webhookSecret: TG_SECRET } });
+		const id = gbot!.router.accept({ channel: "http", text: "Post hello world" });
+		const request = await pending();
+		await until(() => apis.calls.some((call) => call.path.endsWith("/sendMessage")), "the Telegram request");
+		await gbot!.approvals.decide(request.code, "approve", "api");
+		await gbot!.router.wait(id);
+		await until(() => apis.calls.some((call) => call.path.endsWith("/editMessageText")), "the edit");
+		const edited = apis.calls.find((call) => call.path.endsWith("/editMessageText"))!.body;
+		expect(edited.chat_id).toBe(OWNER_TG);
+		expect(edited.text).toMatch(/Approved on the dashboard or in the terminal\.$/);
+	});
+
+	it("takes a tap on Always allow from the owner on Telegram", async () => {
+		await start({ telegram: { botToken: BOT_TOKEN, owners: [OWNER_TG], webhookSecret: TG_SECRET } });
+		const id = gbot!.router.accept({ channel: "http", text: "Post hello world" });
+		const request = await pending();
+		await until(() => apis.calls.some((call) => call.path.endsWith("/sendMessage")), "the Telegram request");
+		const tapped = await fetch(`${gbot!.api.url}/v1/telegram/webhook`, {
+			method: "POST",
+			headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TG_SECRET },
+			body: JSON.stringify({
+				update_id: 8,
+				callback_query: {
+					id: "q2",
+					from: { id: OWNER_TG },
+					data: `gbot:always:${request.code}`,
+					message: { message_id: sentId(), chat: { id: OWNER_TG }, text: "poster asks to run publish." },
+				},
+			}),
+		});
+		expect(tapped.status).toBe(200);
+		expect(await gbot!.router.wait(id)).toMatchObject({ status: "done", text: "tool said: Published." });
+		expect(await gbot!.approvals.alwaysAllowed()).toEqual([
+			expect.objectContaining({ tool: "publish", by: "telegram" }),
+		]);
+		const edited = apis.calls.find((call) => call.path.endsWith("/editMessageText"))!.body;
+		expect(edited.text).toContain("publish is always allowed from now on");
+	});
+
+	it("allows a tool for this task: later calls in the same task run without asking, a new message asks again", async () => {
+		const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+		const call = (text: string, id: string) =>
+			fauxAssistantMessage(fauxToolCall("publish", { text, approval_reason: "Asked." }, { id }), {
+				stopReason: "toolUse",
+			});
+		faux.setResponses([
+			call("a", "c1"),
+			call("b", "c2"),
+			fauxAssistantMessage("Both."),
+			call("c", "c3"),
+			fauxAssistantMessage("C."),
+		]);
+		const models = createModels();
+		models.setProvider(faux.provider);
+		await start({}, new MemoryStorage(), models);
+		const first = gbot!.router.accept({ channel: "http", text: "Post a, then b" });
+		const asked = await pending();
+		expect(asked.turn).toMatch(/#/);
+		const scoped = await api(`/v1/approvals/${asked.code}`, { method: "POST", body: '{"decision":"task"}' });
+		expect(await scoped.json()).toMatchObject({ status: "approved", task: true });
+		expect(await gbot!.router.wait(first)).toMatchObject({ status: "done", text: "Both." });
+		expect(published).toEqual(["a", "b"]);
+		expect((await gbot!.approvals.list())[0]).toMatchObject({ args: { text: "b" }, decidedBy: "task" });
+		// Not a lasting rule.
+		expect(await gbot!.approvals.alwaysAllowed()).toEqual([]);
+
+		const second = gbot!.router.accept({ channel: "http", text: "Post c" });
+		const again = await pending();
+		expect(again.args).toEqual({ text: "c" });
+		await gbot!.approvals.decide(again.code, "approve", "api");
+		expect(await gbot!.router.wait(second)).toMatchObject({ status: "done" });
+		expect(published).toEqual(["a", "b", "c"]);
+	});
+
+	it("reviews the commands of a tool that runs them: read-only runs, harmful is refused, the rest asks", async () => {
+		const ran: string[] = [];
+		const exec = requireApproval(
+			defineTool({
+				name: "exec",
+				description: "Run a command on the pod.",
+				parameters: Type.Object({ id: Type.String(), body: Type.Object({ command: Type.Array(Type.String()) }) }),
+				execute: async ({ body }) => {
+					ran.push(body.command.join(" "));
+					return { output: [{ type: "text", text: "ran" }] };
+				},
+			}),
+		);
+		const podAgent = defineAgent({ name: "pod", model: { provider: "faux", modelId: "faux-1" }, tools: [exec] });
+		const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+		const run = (script: string, id: string) =>
+			fauxAssistantMessage(
+				fauxToolCall(
+					"exec",
+					{ id: "p1", body: { command: ["sh", "-c", script] }, approval_reason: "Check." },
+					{ id },
+				),
+				{ stopReason: "toolUse" },
+			);
+		const answer = (context: { messages: unknown[] }) => {
+			const last = context.messages.at(-1) as { content?: { text?: string }[] };
+			return fauxAssistantMessage(last.content?.map((block) => block.text ?? "").join("") ?? "");
+		};
+		faux.setResponses([
+			run("ls -la /workspace | head -5", "r1"),
+			answer,
+			run("rm -rf /", "r2"),
+			answer,
+			run("touch /workspace/x", "r3"),
+			answer,
+		]);
+		const models = createModels();
+		models.setProvider(faux.provider);
+		await start({ agent: podAgent, approvals: { commands: { exec: "body.command" } } }, new MemoryStorage(), models);
+		expect(gbot!.approvals.commandTools).toEqual({ exec: "body.command" });
+
+		const readOnly = gbot!.router.accept({ channel: "http", text: "What is there?" });
+		expect(await gbot!.router.wait(readOnly)).toMatchObject({ status: "done", text: "ran" });
+		expect((await gbot!.approvals.list())[0]).toMatchObject({ status: "approved", decidedBy: "review" });
+
+		const harmful = gbot!.router.accept({ channel: "http", text: "Clean up" });
+		expect(((await gbot!.router.wait(harmful)) as { text: string }).text).toContain(
+			"The reviewer blocked this exec command",
+		);
+
+		// No reviewer model in this test, so the owner is asked.
+		const writes = gbot!.router.accept({ channel: "http", text: "Make a file" });
+		const request = await pending();
+		expect(request.reason).toContain("Reviewer:");
+		await gbot!.approvals.decide(request.code, "approve", "api");
+		await gbot!.router.wait(writes);
+		expect(ran).toEqual(["sh -c ls -la /workspace | head -5", "sh -c touch /workspace/x"]);
+	});
+
+	it("finds the command of a tool by its arguments", () => {
+		expect(commandArgument({ type: "object", properties: { command: { type: "string" } } })).toBe("command");
+		expect(
+			commandArgument({
+				type: "object",
+				properties: {
+					id: { type: "string" },
+					body: { type: "object", properties: { command: { type: "array", items: { type: "string" } } } },
+				},
+			}),
+		).toBe("body.command");
+		expect(commandArgument({ type: "object", properties: { text: { type: "string" } } })).toBeUndefined();
+		expect(commandAt({ body: { command: ["sh", "-c", "du -sh *"] } }, "body.command")).toBe("du -sh *");
+		expect(commandAt({ command: ["ls", "-l", "my dir"] }, "command")).toBe("ls -l 'my dir'");
+		expect(commandAt({ command: "ps aux" }, "command")).toBe("ps aux");
+		expect(commandAt({ command: 3 }, "command")).toBeUndefined();
+	});
+
 	it("reads answers from text", () => {
+		expect(approvalAnswer("task K7Q2")).toEqual({ code: "K7Q2", decision: "task" });
+		expect(approvalAnswer("always K7Q2")).toEqual({ code: "K7Q2", decision: "always" });
+		expect(approvalAnswer("Always", "Re: Approval needed [AB23]: x")).toEqual({ code: "AB23", decision: "always" });
 		expect(approvalAnswer("approve k7q2")).toEqual({ code: "K7Q2", decision: "approve" });
 		expect(approvalAnswer("Deny K7Q2.")).toEqual({ code: "K7Q2", decision: "deny" });
 		expect(approvalAnswer("yes", "Re: Approval needed [AB23]: publish")).toEqual({

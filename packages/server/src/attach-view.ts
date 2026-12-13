@@ -12,6 +12,7 @@ import {
 	TruncatedText,
 	truncateToWidth,
 } from "@earendil-works/pi-tui";
+import type { ApprovalRequest } from "./approvals.ts";
 import type { AttachEvent, TranscriptLine } from "./attach-client.ts";
 import type { ActivityItem, LiveFrame } from "./live.ts";
 
@@ -67,7 +68,10 @@ export class AttachView {
 	readonly status = new StatusLine();
 	readonly root = new Container();
 	#frame: LiveFrame = { type: "live", busy: false, turns: 0, tools: [], compacting: false };
-	readonly #pending = new Map<string, string>();
+	/** Requests waiting for the owner, oldest first: a key answers the first. */
+	readonly #pending = new Map<string, ApprovalRequest>();
+	/** Requests whose outcome is shown, so one decided here and announced by the server shows once. */
+	readonly #decided = new Set<string>();
 
 	readonly header: string;
 
@@ -113,14 +117,21 @@ export class AttachView {
 			case "approval": {
 				const request = event.request;
 				if (request.status === "pending") {
-					this.#pending.set(
-						request.code,
-						`${colors.yellow(`approval ${request.code}`)} ${request.tool} ${colors.gray(clip(JSON.stringify(request.args), 120))}\n` +
-							`  ${request.reason}\n  ${colors.gray(`/approve ${request.code}  or  /deny ${request.code}`)}`,
-					);
+					if (!this.#decided.has(request.code)) this.#pending.set(request.code, request);
 				} else {
 					this.#pending.delete(request.code);
-					this.#add(new Text(colors.gray(`approval ${request.code}: ${request.status}`), 0, 0));
+					// A call that ran without asking is not news; a decision shows once.
+					const auto = ["always", "task", "review"].includes(request.decidedBy ?? "");
+					if (!auto && !this.#decided.has(request.code)) {
+						this.#decided.add(request.code);
+						const how =
+							request.always === true
+								? `${request.status}, ${request.tool} always allowed`
+								: request.task === true
+									? `${request.status}, ${request.tool} allowed for this task`
+									: request.status;
+						this.#add(new Text(colors.gray(`approval ${request.code}: ${how}`), 0, 0));
+					}
 				}
 				this.#renderNotices();
 				this.#renderStatus();
@@ -140,6 +151,11 @@ export class AttachView {
 	/** A line from the client itself, such as a command's result. */
 	note(text: string): void {
 		this.#add(new Text(text, 0, 0));
+	}
+
+	/** The requests waiting for the owner, oldest first. A key (y, n, t, a) answers the first. */
+	get waiting(): readonly ApprovalRequest[] {
+		return [...this.#pending.values()];
 	}
 
 	/** The agent is working: a run is under way. */
@@ -202,9 +218,29 @@ export class AttachView {
 
 	#renderNotices(): void {
 		this.notices.clear();
-		for (const text of this.#pending.values()) {
+		const waiting = this.waiting;
+		for (const [index, request] of waiting.entries()) {
+			const head =
+				`${colors.yellow(`approval ${request.code}`)}${index > 0 ? colors.gray(" (next)") : ""} ${request.tool} ` +
+				colors.gray(clip(JSON.stringify(request.args), 120));
+			const keys =
+				index === 0
+					? [
+							`${colors.bold("y")} approve`,
+							`${colors.bold("n")} deny`,
+							request.alwaysAsk === true || request.turn === undefined
+								? undefined
+								: `${colors.bold("t")} allow for this task`,
+							request.alwaysAsk === true ? undefined : `${colors.bold("a")} always allow ${request.tool}`,
+							waiting.length > 1 ? `${colors.bold("Y")} approve all ${waiting.length}` : undefined,
+						]
+							.filter((key) => key !== undefined)
+							.join(colors.gray(" · "))
+					: undefined;
 			this.notices.addChild(new Spacer(1));
-			this.notices.addChild(new Text(text, 0, 0));
+			this.notices.addChild(
+				new Text(`${head}\n  ${request.reason}${keys === undefined ? "" : `\n  ${keys}`}`, 0, 0),
+			);
 		}
 	}
 
@@ -230,7 +266,10 @@ export class AttachView {
 				),
 			);
 		}
-		if (this.#pending.size > 0) parts.push(colors.yellow(`${this.#pending.size} waiting for you`));
+		if (this.#pending.size > 0) {
+			parts.push(colors.yellow(`${this.#pending.size} waiting for you`));
+			parts.push(colors.gray("y/n/t/a answer the first"));
+		}
 		parts.push(colors.gray("Enter send · Esc interrupt · /help"));
 		this.status.setText(parts.join(colors.gray(" · ")));
 	}

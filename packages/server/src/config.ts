@@ -172,6 +172,16 @@ export interface ApprovalConfig {
 	 * by prefix), such as `{ send_email: ["ann"] }`. No one decides their own call's request unless they are an owner.
 	 */
 	readonly approvers?: Readonly<Record<string, readonly string[]>>;
+	/**
+	 * Tools that ask before every call, even after the owner chose "always allow" (`mcp__hosting__*` matches by
+	 * prefix). MCP tools their server marks destructive (`destructiveHint`) ask always without being named here.
+	 */
+	readonly alwaysAsk?: readonly string[];
+	/**
+	 * Gated tools that run shell commands, with where the command is in their arguments (`{ "my_exec": "command" }`),
+	 * whose commands the auto-review checks before asking. MCP tools are found by their arguments (`mcp.<server>.review`).
+	 */
+	readonly commands?: Readonly<Record<string, string>>;
 }
 
 /**

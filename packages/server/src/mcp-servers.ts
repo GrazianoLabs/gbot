@@ -29,6 +29,7 @@ export interface McpServerEntry {
 	readonly oauth?: true | McpOAuthSettings;
 	readonly tools?: readonly string[];
 	readonly approval?: "writes" | "all" | "none";
+	readonly review?: boolean | Readonly<Record<string, string>>;
 	readonly timeoutMs?: number;
 }
 
@@ -62,6 +63,7 @@ const FIELDS = new Set([
 	"oauth",
 	"tools",
 	"approval",
+	"review",
 	"timeoutMs",
 ]);
 

@@ -6,6 +6,36 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+- **One-click approvals.** `gbot attach` (and so `ergo chat`) answers the oldest request waiting with one key: `y`
+  approves, `n` denies, `t` approves for this task, `a` always allows the tool, and `Y` approves every request
+  waiting; the request shows the keys it takes. `gbot chat` takes a line of just `y`, `n`, `t` or `a`. The dashboard's
+  chat shows each request waiting as a card with Approve, Deny, For this task and Always allow buttons, and an
+  "Approve all" button when two or more wait; the Approvals tab has the same buttons. Telegram requests get For this
+  task and Always allow buttons below Approve and Deny.
+- **Fix: a request answered on one surface stays waiting on the others.** Approving on the dashboard left `ergo chat`
+  showing the request (and "2 waiting for you") and answering "already approved". WebSocket clients now also get an
+  `approval` event when a request is decided, wherever it was, so `gbot attach` and the dashboard clear it; a late
+  answer in `gbot attach` shows the request as it was decided. On Telegram, a request decided elsewhere loses its
+  buttons and says where it was decided.
+- **"For this task" and "always allow".** An owner can answer a request so that later calls of the same tool run
+  without asking: until their next message (`task`), or until they revoke it (`always`). Either also approves the
+  other waiting requests of that tool. Calls that ran without asking are recorded (`decidedBy: "task"` or
+  `"always"`). The dashboard's Approvals tab lists the always-allowed tools with a Revoke button; the API has
+  `GET /v1/approvals/always` and `DELETE /v1/approvals/always/<tool>` (`mcp__<server>__*` for a whole server), and
+  `POST /v1/approvals/<code>` takes `"task"` and `"always"` (owners only). Email replies and Telegram messages take
+  `task` and `always` too. A tool marked `requireApproval(tool, { alwaysAsk: true })`, named in the new
+  `approvals.alwaysAsk`, or an MCP tool its server marks destructive (`destructiveHint: true`) still asks every time.
+- **Auto-review of commands in gated tools.** A gated tool that runs shell commands elsewhere, such as an MCP server's
+  exec tool (Hosting's `exec-pod`), has each command reviewed before the owner is asked: a read-only one (`ls`, `du`,
+  `ps`, `tail`, `nvidia-smi`...) runs without asking, a plainly harmful one is refused, and the rest ask as before,
+  with the reviewer's reason. MCP tools with a `command`, `cmd` or `script` argument (also one level down, such as
+  `body.command`) are found by their schema; an MCP server's new `review` setting turns it off or names the tools,
+  and `approvals.commands` names your own tools.
+- **Ergo.** `ergo mcp` shows, under each server, the tools whose read-only commands run without asking and the tools
+  you always allow; `ergo mcp revoke <server> [<tool>]` asks again; `ergo mcp add --no-review` asks for every command.
+  Removing a server forgets its always-allowed tools. The user guide's "Answering approvals" and MCP sections explain
+  it all.
+
 ## 0.5.1 (2026-12-13)
 
 - **`ergo update` and `ergo start` on macOS restart Ergo reliably.** `launchctl bootout` returns while the old Ergo is

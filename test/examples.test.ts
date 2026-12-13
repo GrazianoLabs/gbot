@@ -503,13 +503,18 @@ describe("examples", () => {
 	it("approval-agent runs a gated tool only after the owner approves, and tells the agent when denied", async () => {
 		const out = await example("approval-agent");
 		expect(out).toContain("blog-assistant asks to run publish_post.");
-		expect(out).toContain("telegram: with buttons Approve | Deny");
+		expect(out).toContain("telegram: with buttons Approve | Deny | For this task | Always allow");
 		expect(out).toMatch(/request [A-Z0-9]{4}: publish_post, pending; published so far: 0/);
 		expect(out).toContain('telegram: the tap shows "Approved"');
 		expect(out).toContain('agent: Published "Hello, readers".');
 		expect(out).toMatch(/request [A-Z0-9]{4}: denied by api/);
 		expect(out).toContain("The owner denied it");
 		expect(out).toContain("posts published: 1");
+		expect(out).toMatch(/request [A-Z0-9]{4}: approved, always: true; also approved: 1/);
+		expect(out).toContain("always allowed: publish_post");
+		expect(out).toContain("ran without asking: 1");
+		expect(out).toContain("posts published: 4");
+		expect(out).toContain("revoked: publish_post; publish_post asks again");
 	});
 
 	it("outreach-agent emails an allowlisted address at once and another after the owner's yes", async () => {
