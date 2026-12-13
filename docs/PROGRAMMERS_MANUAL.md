@@ -56,14 +56,14 @@ itself.
 
 ### Installing a release
 
-A gbot release (version 0.3.0 here) is these files:
+A gbot release (version 0.4.0 here) is these files:
 
 | File | What it is |
 | --- | --- |
-| `gbot-sdk-0.3.0.tgz`, `gbot-computer-0.3.0.tgz`, `gbot-server-0.3.0.tgz` | The three packages, compiled to JavaScript with type declarations. `@gbot/server` has the `gbot` command |
-| `gbot-firecracker-0.3.0.tar.gz` | `setup.sh` and the desktop image's files, to prepare a Linux host with KVM for [the microVM computer](#the-microvm-computer). Unpack it on that host; where this manual says `infra/firecracker/setup.sh`, run `gbot-firecracker-0.3.0/setup.sh` |
-| `gbot-docs-0.3.0.tar.gz` | This manual and the architecture |
-| `gbot-skill-0.3.0.tar.gz` | `build-gbot-agent/`, a skill that teaches Claude Code (or another coding agent that reads `SKILL.md` skills) to build agents in your project; see [A skill for coding agents](#a-skill-for-coding-agents) |
+| `gbot-sdk-0.4.0.tgz`, `gbot-computer-0.4.0.tgz`, `gbot-server-0.4.0.tgz` | The three packages, compiled to JavaScript with type declarations. `@gbot/server` has the `gbot` command |
+| `gbot-firecracker-0.4.0.tar.gz` | `setup.sh` and the desktop image's files, to prepare a Linux host with KVM for [the microVM computer](#the-microvm-computer). Unpack it on that host; where this manual says `infra/firecracker/setup.sh`, run `gbot-firecracker-0.4.0/setup.sh` |
+| `gbot-docs-0.4.0.tar.gz` | This manual and the architecture |
+| `gbot-skill-0.4.0.tar.gz` | `build-gbot-agent/`, a skill that teaches Claude Code (or another coding agent that reads `SKILL.md` skills) to build agents in your project; see [A skill for coding agents](#a-skill-for-coding-agents) |
 | `SHA256SUMS` | Their checksums |
 
 The packages are not on a registry: your project installs them from the files. Start a project, put the three
@@ -71,14 +71,14 @@ package files in its `vendor/` directory, write the [starter agent](#starter-age
 
 ```bash
 mkdir -p my-agent/vendor && cd my-agent
-cp ~/Downloads/gbot-{sdk,computer,server}-0.3.0.tgz vendor/
+cp ~/Downloads/gbot-{sdk,computer,server}-0.4.0.tgz vendor/
 npm install
 npx gbot --version
 ```
 
 Commit `vendor/` with your project, or keep the files somewhere your builds can reach and point the `file:` entries
-there. With pnpm, also add `"pnpm": { "overrides": { "@gbot/sdk": "file:vendor/gbot-sdk-0.3.0.tgz", "@gbot/computer":
-"file:vendor/gbot-computer-0.3.0.tgz" } }` to `package.json`, so the server package finds its siblings in `vendor/`
+there. With pnpm, also add `"pnpm": { "overrides": { "@gbot/sdk": "file:vendor/gbot-sdk-0.4.0.tgz", "@gbot/computer":
+"file:vendor/gbot-computer-0.4.0.tgz" } }` to `package.json`, so the server package finds its siblings in `vendor/`
 too; npm does that by itself.
 
 To upgrade, replace the three files, change the version in `package.json`, and run `npm install` again. Read the new
@@ -107,9 +107,9 @@ end, and an eval suite. It runs offline on a scripted model, so you can check th
 	"dependencies": {
 		"@earendil-works/pi-ai": "1.7.0",
 		"@earendil-works/pi-durable": "1.7.0",
-		"@gbot/computer": "file:vendor/gbot-computer-0.3.0.tgz",
-		"@gbot/sdk": "file:vendor/gbot-sdk-0.3.0.tgz",
-		"@gbot/server": "file:vendor/gbot-server-0.3.0.tgz",
+		"@gbot/computer": "file:vendor/gbot-computer-0.4.0.tgz",
+		"@gbot/sdk": "file:vendor/gbot-sdk-0.4.0.tgz",
+		"@gbot/server": "file:vendor/gbot-server-0.4.0.tgz",
 		"typebox": "1.3.27"
 	}
 }
@@ -309,7 +309,7 @@ change things behind [approvals](#approvals); add [routines](#routines), [memory
 
 ### A skill for coding agents
 
-`gbot-skill-0.3.0.tar.gz` holds `build-gbot-agent/`, a [Claude Code](https://claude.com/claude-code) skill for a
+`gbot-skill-0.4.0.tar.gz` holds `build-gbot-agent/`, a [Claude Code](https://claude.com/claude-code) skill for a
 project that installed the release. With it, a coding agent builds gbot agents the way this manual describes: it reads
 the install, asks for what it is missing (purpose, users, tools, approvals, routines, eval cases), starts from the
 starter agent, makes it run offline on a scripted model, writes its eval suite, then runs it live. The folder carries
@@ -320,7 +320,7 @@ Unpack it into the project's `.claude/skills/`, from the project's root:
 
 ```bash
 mkdir -p .claude/skills
-tar -xzf ~/Downloads/gbot-skill-0.3.0.tar.gz -C .claude/skills
+tar -xzf ~/Downloads/gbot-skill-0.4.0.tar.gz -C .claude/skills
 ```
 
 Commit `.claude/skills/build-gbot-agent` with the project, so everyone who works on it has the skill. Claude Code uses
@@ -426,6 +426,14 @@ agents/ergo/install.sh                                   # install it: ergo setu
 
 Ergo's [user manual](../agents/ergo/USER_MANUAL.md) takes its owner through installation, the settings in `.env`,
 Telegram, email, the microVM computer and running it as a service.
+
+Ergo also ships on its own, for people with no checkout: `node scripts/ergo-release.ts` (and the release workflow,
+through `scripts/release.ts`) builds `ergo-<version>-darwin-arm64.tar.gz` and `ergo-<version>-linux-x64.tar.gz`. Each
+holds Ergo compiled to JavaScript with its packages, a pinned Node.js, `install.sh`, the `ergo` command and the
+[user guide](../agents/ergo/USER_GUIDE.md) (`ergo guide` opens it); `--org "<name>"` writes the guide for an
+organization, and `--platform all` adds darwin-x64 and linux-arm64. Installed, `ergo setup` is a configurator that
+checks each setting live (the key, the Telegram bot, the mailbox, Honeycomb), and `ergo update` installs a newer
+release beside the current one, keeping settings and storage (`--rollback` goes back).
 
 ### Building agents with Claude Code
 
@@ -636,7 +644,7 @@ gbot chat src/agent.ts --faux                  # offline echo model
 gbot chat src/agent.ts --data /var/lib/gbot    # storage directory (default .data)
 gbot chat --faux                               # no module: gbot.config.ts's agent, model and computer
 gbot --help                                    # usage
-gbot --version                                 # the version, such as gbot 0.3.0
+gbot --version                                 # the version, such as gbot 0.4.0
 ```
 
 The module exports an agent made with `defineAgent()`, as its default export or as `agent`:
@@ -1666,7 +1674,8 @@ screen.
 
 With `email` in the config, the owner emails the agent and gets each answer back as a reply in the same thread. Mail
 goes through Twilio SendGrid: **Inbound Parse** posts each email that reaches the agent's domain to gbot's webhook, and
-the **Mail Send** API sends the replies.
+the **Mail Send** API sends the replies. Or, with no webhook or tunnel, through a mailbox of the agent's own, read over
+IMAP and answered over SMTP: see [Email from a mailbox](#email-from-a-mailbox).
 
 ```typescript
 export default defineConfig({
@@ -1725,6 +1734,45 @@ Example: [email-agent](../examples/email-agent/src/main.ts) plays SendGrid and t
 [fake-sendgrid.ts](../examples/email-agent/fake-sendgrid.ts), a fake Mail Send API that prints each email,
 `gbot serve` runs offline (lesson 9 of the [tutorial](TUTORIAL.md)).
 
+#### Email from a mailbox
+
+A server that nothing on the internet can reach, such as a laptop or a machine behind a company firewall, can still
+take email: with `imap`, gbot reads the agent's own mailbox, and with `smtp` it sends from it. This is how the agents
+of [Hermes](https://hermes-agent.nousresearch.com/docs/user-guide/messaging/email) do it.
+
+```typescript
+export default defineConfig({
+	agent,
+	email: {
+		from: "ergo@example.com",            // the mailbox's address
+		owners: ["you@example.com"],         // who may write; mail from anyone else is dropped
+		imap: { host: "imap.gmail.com" },    // port 993 (TLS); mailbox "INBOX"; pollSeconds 60
+		smtp: { host: "smtp.gmail.com" },    // port 465 (TLS); 587 uses STARTTLS
+		// user: default GBOT_EMAIL_USER, else `from`; password: default GBOT_EMAIL_PASSWORD (an app password)
+		// requireAuth: true (default) takes only mail the mailbox's server says passed DKIM, SPF or DMARC
+	},
+});
+```
+
+- Every `pollSeconds`, and as soon as the server announces new mail, gbot takes each unread message in the folder in
+  order, through the same steps as a webhook's email (approval answers, `+1` and `-1` ratings, the owner's messages,
+  replies to `send_email`). Once a message is stored, or dropped, it is marked read. One that could not be stored
+  stays unread and is taken at the next poll; one taken twice is dropped as a repeat by its Message-ID. So give the
+  agent a mailbox of its own: it marks what it reads.
+- The sender check reads the topmost `Authentication-Results` header, the one the mailbox's own server added: mail
+  from an owner is taken when DKIM, SPF or DMARC passed for the sender's domain. With `requireAuth: false`, mail
+  without such a result is taken too, but mail the server marks as failing is still dropped.
+- Replies go out over SMTP with `In-Reply-To` and `References`, so they thread; so do `send_email`'s emails. Without
+  `smtp`, SendGrid sends them (`SENDGRID_API_KEY`). `imap` without `smtp`, or `smtp` without `imap`, works too.
+- A connection that fails is opened again after 5 seconds, then longer waits up to 5 minutes.
+
+Most mail services take an app password, not the account's own: Gmail and Google Workspace (2-Step Verification, then
+[App passwords](https://myaccount.google.com/apppasswords)), iCloud, Fastmail, Yahoo. Microsoft 365 has turned off
+password logins for IMAP on most tenants.
+
+Example: [mailbox-agent](../examples/mailbox-agent/src/main.ts) reads a mailbox (a fake IMAP client) and answers over
+SMTP (a local SMTP server), offline.
+
 #### Emailing other people
 
 `email.send` gives the agent a `send_email` tool, for writing to people other than the owner:
@@ -1765,7 +1813,9 @@ emailing another, and takes the first one's reply in as untrusted.
 ### Telegram
 
 With `telegram` in the config, the owner messages the agent's bot and gets each answer in the same chat, as a reply to
-the message. Telegram posts each update for the bot to gbot's webhook, and gbot answers through the Bot API.
+the message. Telegram posts each update for the bot to gbot's webhook, and gbot answers through the Bot API. Or, with
+`polling: true`, gbot asks Telegram for the updates itself, and needs no webhook, tunnel or secret: see
+[Telegram without a webhook](#telegram-without-a-webhook).
 
 ```typescript
 export default defineConfig({
@@ -1817,6 +1867,27 @@ Example: [telegram-agent](../examples/telegram-agent/src/main.ts) plays the Bot 
 [gbot.config.ts](../examples/telegram-agent/gbot.config.ts) runs the agent for real, and with
 [fake-telegram.ts](../examples/telegram-agent/fake-telegram.ts), a fake Bot API that prints each message the bot sends,
 `gbot serve` runs offline (lesson 10 of the [tutorial](TUTORIAL.md)).
+
+#### Telegram without a webhook
+
+With `polling: true`, gbot asks Telegram for the bot's updates (long polling, `getUpdates`) instead of taking them at a
+webhook. Nothing needs to reach the server, so it runs on a laptop or behind a firewall, with no tunnel, public URL or
+webhook secret:
+
+```typescript
+telegram: {
+	owners: [123456789],
+	polling: true,   // not with webhookUrl
+},
+```
+
+At start gbot removes any webhook the bot has, then asks for updates in a loop that waits up to 30 seconds for each
+answer. It handles each update as the webhook would (owners only, approval buttons, ratings, repeats dropped) and
+confirms it by asking from the next one. An update it could not store is asked for again; a failed call is tried
+again after 1 second, then longer waits up to a minute. Telegram lets one program read a bot at a time: two servers
+polling one bot take turns failing, so give each its own bot.
+
+Example: [telegram-polling](../examples/telegram-polling/src/main.ts) plays the Bot API's `getUpdates` offline.
 
 ### Exporting rollouts
 

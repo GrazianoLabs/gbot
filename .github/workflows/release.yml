@@ -2,12 +2,12 @@ name: Release
 
 # When main carries a version with no tag yet, tag the commit v<version> and publish a GitHub release whose notes are
 # that version's section of CHANGELOG.md, with the library release attached: the three packages as npm tarballs, the
-# Firecracker host setup, the programming docs, the coding-agent skill and SHA256SUMS (scripts/release.ts). Bumping the version in a pull
-# request is the whole release step.
+# Firecracker host setup, the programming docs, the coding-agent skill, Ergo ready to install for macOS arm64 and
+# Linux x64, and SHA256SUMS (scripts/release.ts). Bumping the version in a pull request is the whole release step.
 on:
   push:
     branches: [main]
-    paths: [package.json, .github/workflows/release.yml, scripts/release.ts]
+    paths: [package.json, .github/workflows/release.yml, scripts/release.ts, scripts/ergo-release.ts]
   workflow_dispatch:
 
 permissions:

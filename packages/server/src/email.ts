@@ -1,19 +1,32 @@
 // Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
 //
 // The email channel, through Twilio SendGrid: Inbound Parse posts each email to a webhook, and the Mail Send API sends
-// the agent's answers. See "Email" in docs/PROGRAMMERS_MANUAL.md.
+// the agent's answers. Or through a mailbox of the agent's own: gbot reads it over IMAP and sends over SMTP
+// (mailbox.ts). See "Email" in docs/PROGRAMMERS_MANUAL.md.
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Webhook } from "./api.ts";
 import { type Approvals, approvalAnswer } from "./approvals.ts";
 import type { Delivery, DeliveryTarget } from "./delivery.ts";
 import type { Feedback } from "./feedback.ts";
+import {
+	authVerdict,
+	connectImap,
+	type ImapSettings,
+	type MailboxClient,
+	MailboxPoller,
+	type SmtpSettings,
+	smtpSender,
+} from "./mailbox.ts";
 import type { MessageRouter, MessageStatus, Outbox, RouterEvent } from "./router.ts";
 import type { SendEmail, SendEmailSettings } from "./send-email.ts";
 import type { UserConversations } from "./users.ts";
 
 export interface EmailSettings {
-	/** The agent's address, such as `bot@agent.example.com`; its domain must be authenticated in SendGrid. */
+	/**
+	 * The agent's address, such as `bot@agent.example.com`: with SendGrid, its domain must be authenticated there;
+	 * with `imap` and `smtp`, the mailbox's own address.
+	 */
 	readonly from: string;
 	/** The name shown with it. Default: the agent's name. */
 	readonly fromName?: string;
@@ -22,7 +35,7 @@ export interface EmailSettings {
 	 * `email` addresses are taken, and owners' addresses get approval requests.
 	 */
 	readonly owners?: readonly string[];
-	/** SendGrid API key with Mail Send permission. Default: `SENDGRID_API_KEY`. */
+	/** SendGrid API key with Mail Send permission. Default: `SENDGRID_API_KEY`. Not needed with `smtp`. */
 	readonly apiKey?: string;
 	/**
 	 * The secret in the Inbound Parse URL, `https://<host>/v1/email/inbound/<secret>`; at least 16 letters, digits,
@@ -34,9 +47,18 @@ export interface EmailSettings {
 	readonly notify?: boolean;
 	/**
 	 * Take mail only when SendGrid saw it pass DKIM for the sender's domain, or SPF with an envelope sender of the
-	 * same domain, so a forged From cannot pass as the owner. Default true.
+	 * same domain, so a forged From cannot pass as the owner. With `imap`: when the mailbox's server says so in
+	 * Authentication-Results (DKIM, SPF or DMARC passed for the sender's domain). Default true. With `imap` and false,
+	 * mail the server marks as failing is still refused.
 	 */
 	readonly requireAuth?: boolean;
+	/**
+	 * Read mail from the agent's own mailbox over IMAP instead of taking SendGrid's webhook: nothing needs to reach the
+	 * server from the internet. Mail is marked read once taken, so give the agent a mailbox of its own.
+	 */
+	readonly imap?: ImapSettings;
+	/** Send mail over SMTP from the agent's mailbox instead of SendGrid's API. */
+	readonly smtp?: SmtpSettings;
 	/**
 	 * Give the agent the `send_email` tool, to email people other than the owner: allowlisted addresses within the
 	 * daily caps at once, anything else with the owner's approval. Off unless set.
@@ -59,6 +81,11 @@ export interface InboundEmail {
 	readonly SPF?: string;
 	/** Such as `{@example.com : pass}`. */
 	readonly dkim?: string;
+	/**
+	 * From a mailbox: the topmost Authentication-Results header, its own server's verdict on the sender; empty when it
+	 * has none. Unset for mail from SendGrid, which says it in `dkim` and `SPF`.
+	 */
+	readonly authenticationResults?: string;
 }
 
 /** An email to send through SendGrid. */
@@ -95,6 +122,10 @@ export interface EmailChannelOptions extends EmailSettings {
 	readonly fetch?: typeof fetch;
 	/** Lines worth logging: dropped mail, failed sends. */
 	readonly onLog?: (line: string) => void;
+	/** Opens the IMAP mailbox; tests give a fake. Default: imapflow with `imap`. */
+	readonly connectMailbox?: () => Promise<MailboxClient>;
+	/** Waits after a failed mailbox connection, in ms; tests use less. */
+	readonly mailboxRetryMs?: readonly number[];
 }
 
 interface Thread {
@@ -123,7 +154,9 @@ export class EmailChannel {
 	private readonly firstOwner: string | undefined;
 	/** With `users`: each user's addresses, lowercased, to their name. */
 	private readonly members = new Map<string, string>();
-	private readonly apiKey: string;
+	private readonly apiKey: string | undefined;
+	private readonly smtp: ReturnType<typeof smtpSender> | undefined;
+	private readonly poller: MailboxPoller | undefined;
 	private readonly threads = new Map<string, Thread>();
 	private readonly replied = new Set<string>();
 	/** Messages whose reply is a durable delivery, so the answer event is not sent again. */
@@ -133,11 +166,46 @@ export class EmailChannel {
 
 	constructor(options: EmailChannelOptions) {
 		this.options = options;
-		const apiKey = options.apiKey ?? process.env.SENDGRID_API_KEY;
-		if (!apiKey) throw new Error("email: set SENDGRID_API_KEY (or email.apiKey) to a SendGrid key with Mail Send");
-		this.apiKey = apiKey;
 		if (!isAddress(options.from)) throw new Error(`email.from ${JSON.stringify(options.from)} is not an address`);
 		this.address = address(options.from);
+		const login = (given: string | undefined) => given ?? (process.env.GBOT_EMAIL_USER || options.from);
+		const password = (given: string | undefined, what: string) => {
+			const found = given ?? (process.env.GBOT_EMAIL_PASSWORD || undefined);
+			if (found === undefined) throw new Error(`email.${what}: set GBOT_EMAIL_PASSWORD (or email.${what}.password)`);
+			return found;
+		};
+		if (options.smtp !== undefined) {
+			if (!options.smtp.host) throw new Error("email.smtp.host: name the SMTP server");
+			this.apiKey = undefined;
+			this.smtp = smtpSender(
+				{
+					...options.smtp,
+					user: options.smtp.user ?? options.imap?.user ?? login(undefined),
+					password: options.smtp.password ?? options.imap?.password ?? password(undefined, "smtp"),
+				},
+				{ address: options.from, name: options.fromName ?? options.agentName },
+			);
+		} else {
+			const apiKey = options.apiKey ?? process.env.SENDGRID_API_KEY;
+			if (!apiKey) {
+				throw new Error(
+					"email: set SENDGRID_API_KEY (or email.apiKey) to a SendGrid key with Mail Send, or give email.smtp",
+				);
+			}
+			this.apiKey = apiKey;
+		}
+		const imap = options.imap;
+		if (imap !== undefined) {
+			if (!imap.host) throw new Error("email.imap.host: name the IMAP server");
+			const settings = { ...imap, user: login(imap.user), password: password(imap.password, "imap") };
+			this.poller = new MailboxPoller({
+				connect: options.connectMailbox ?? (() => connectImap(settings)),
+				take: async (email) => (await takeEmail([this], email, options.onLog)).status !== 503,
+				...(imap.pollSeconds === undefined ? {} : { pollSeconds: imap.pollSeconds }),
+				...(options.mailboxRetryMs === undefined ? {} : { retryMs: options.mailboxRetryMs }),
+				onLog: options.onLog,
+			});
+		}
 		const owners = (
 			options.users === undefined ? (options.owners ?? []) : options.users.users.owners.flatMap((user) => user.email)
 		).map((owner) => address(owner));
@@ -243,7 +311,24 @@ export class EmailChannel {
 		const sender = address(email.from);
 		if (!this.knows(sender))
 			return `${sender} is not ${this.options.users === undefined ? "an owner" : "a user of this agent"}`;
-		if ((this.options.requireAuth ?? true) && !authenticated(email, sender)) {
+		return this.unauthenticated(email, sender);
+	}
+
+	/** Why mail from `sender` does not pass as theirs, if it does not. */
+	private unauthenticated(email: InboundEmail, sender: string): string | undefined {
+		const required = this.options.requireAuth ?? true;
+		if (email.authenticationResults !== undefined) {
+			const verdict = authVerdict(email.authenticationResults ?? "", sender);
+			if (verdict === "fail") return `the mail server says mail from ${sender} is forged (Authentication-Results)`;
+			if (required && verdict !== "pass") {
+				return (
+					`the mail server did not confirm mail from ${sender} passed DKIM, SPF or DMARC for its domain ` +
+					"(set email.requireAuth to false, GBOT_EMAIL_REQUIRE_AUTH=0 for Ergo, if your server does not check)"
+				);
+			}
+			return undefined;
+		}
+		if (required && !authenticated(email, sender)) {
 			return `mail from ${sender} passed neither DKIM nor SPF for its domain`;
 		}
 		return undefined;
@@ -283,9 +368,8 @@ export class EmailChannel {
 		const subject = (email.subject ?? "").trim();
 		const thread = this.options.sendEmail?.thread(sender, subject);
 		if (thread === undefined) return undefined;
-		if ((this.options.requireAuth ?? true) && !authenticated(email, sender)) {
-			return { dropped: `a reply from ${sender} passed neither DKIM nor SPF for its domain` };
-		}
+		const unauthenticated = this.unauthenticated(email, sender);
+		if (unauthenticated !== undefined) return { dropped: `a reply: ${unauthenticated}` };
 		const body = stripQuoted(email.text ?? htmlToText(email.html ?? ""));
 		const messageId = header(email.headers, "Message-ID");
 		const text = [
@@ -314,8 +398,9 @@ export class EmailChannel {
 		return { id };
 	}
 
-	/** Send one email through SendGrid's Mail Send API. */
+	/** Send one email: over SMTP with `smtp`, else through SendGrid's Mail Send API. */
 	async send(email: OutboundEmail): Promise<void> {
+		if (this.smtp !== undefined) return await this.smtp.send(email);
 		const headers: Record<string, string> = {};
 		if (email.inReplyTo !== undefined) {
 			headers["In-Reply-To"] = email.inReplyTo;
@@ -342,10 +427,17 @@ export class EmailChannel {
 		}
 	}
 
-	/** Wait for the emails being sent, and stop listening. */
+	/** With `imap`, start reading the mailbox. `gbot serve` calls this at start. */
+	start(): void {
+		this.poller?.start();
+	}
+
+	/** Stop reading the mailbox, wait for the emails being sent, and stop listening. */
 	async close(): Promise<void> {
+		await this.poller?.close();
 		for (const stop of this.unsubscribe) stop();
 		await Promise.allSettled([...this.sends]);
+		this.smtp?.close();
 	}
 
 	private onEvent(event: RouterEvent): void {
@@ -458,35 +550,53 @@ export function emailWebhook(
 				SPF: field("SPF"),
 				dkim: field("dkim"),
 			};
-			const sentTo = recipients(email);
-			const channel =
-				channels.length === 1 ? channels[0] : channels.find((candidate) => sentTo.includes(candidate.address));
-			let answered: string | undefined;
-			try {
-				answered = await channel?.answer(email);
-			} catch (error) {
-				return reply(response, 503, `could not take the answer: ${(error as Error).message}`);
-			}
-			if (answered !== undefined) {
-				onLog?.(`email: ${answered}`);
-				return reply(response, 200, "ok");
-			}
-			const result =
-				channel === undefined
-					? { dropped: `no agent has the address ${sentTo.join(", ") || "(none)"}` }
-					: channel.receive(email);
-			if ("dropped" in result) {
-				onLog?.(`email: dropped: ${result.dropped}`);
-				// 200, or SendGrid would retry it for three days.
-				return reply(response, 200, "dropped");
-			}
-			// Answer only once the message is stored: until then a failure gets SendGrid to retry, and the retry is
-			// dropped as a repeat once one attempt is stored.
-			const stored = await (channel as EmailChannel).stored(result.id);
-			if (stored?.status === "unanswered") return reply(response, 503, stored.reason);
-			reply(response, 200, "ok");
+			const handled = await takeEmail(channels, email, onLog);
+			reply(response, handled.status, handled.text);
 		},
 	};
+}
+
+/**
+ * Take one email, from the webhook or a mailbox: an approval answer, a rating, or a message for the channel it was
+ * sent to. 503 when it could not be stored and must come again.
+ */
+export async function takeEmail(
+	channels: readonly EmailChannel[],
+	email: InboundEmail,
+	onLog?: (line: string) => void,
+): Promise<{ status: number; text: string }> {
+	const sentTo = recipients(email);
+	const channel =
+		channels.length === 1 ? channels[0] : channels.find((candidate) => sentTo.includes(candidate.address));
+	let answered: string | undefined;
+	try {
+		answered = await channel?.answer(email);
+	} catch (error) {
+		return { status: 503, text: `could not take the answer: ${(error as Error).message}` };
+	}
+	if (answered !== undefined) {
+		onLog?.(`email: ${answered}`);
+		return { status: 200, text: "ok" };
+	}
+	let result: { id: string } | { dropped: string };
+	try {
+		result =
+			channel === undefined
+				? { dropped: `no agent has the address ${sentTo.join(", ") || "(none)"}` }
+				: channel.receive(email);
+	} catch (error) {
+		return { status: 503, text: `could not take the email: ${(error as Error).message}` };
+	}
+	if ("dropped" in result) {
+		onLog?.(`email: dropped: ${result.dropped}`);
+		// 200, or SendGrid would retry it for three days.
+		return { status: 200, text: "dropped" };
+	}
+	// Answer only once the message is stored: until then a failure gets SendGrid to retry, and the retry is
+	// dropped as a repeat once one attempt is stored.
+	const stored = await (channel as EmailChannel).stored(result.id);
+	if (stored?.status === "unanswered") return { status: 503, text: stored.reason };
+	return { status: 200, text: "ok" };
 }
 
 /** Who an email was sent to: the envelope's recipients, else the To and Cc headers. Bare, lowercased addresses. */

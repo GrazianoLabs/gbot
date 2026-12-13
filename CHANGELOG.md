@@ -6,6 +6,32 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+## 0.4.0 (2026-12-13)
+
+- **Ergo as a release.** Each release now carries `ergo-<version>-darwin-arm64.tar.gz` and
+  `ergo-<version>-linux-x64.tar.gz`: Ergo compiled to JavaScript with its packages, Node.js 22.24.0, `install.sh`, the
+  `ergo` command and a user guide, and no source, examples or training code. `install.sh` copies it to
+  `~/.ergo/versions/<version>` (with `~/.ergo/current` pointing at it) and runs `ergo setup`.
+  `node scripts/ergo-release.ts` builds them (`--org` writes the guide for an organization, `--platform all` adds
+  darwin-x64 and linux-arm64), and `scripts/release.ts` includes them (`--no-ergo` leaves them out).
+- **`ergo setup` is a configurator.** Nine steps: the API key (checked against Anthropic), the model (Sonnet 5.5 by
+  default, Haiku 5.5 or Opus 5.5), dashboard access, time zone, dashboard token, Telegram (the bot checked, the owner
+  found from a first message to the bot), email (a mailbox, its IMAP and SMTP logins checked, allowed senders, a test
+  email), Honeycomb telemetry (the key checked) and, on Linux x86_64, the microVM and its desktop. It ends with
+  `ergo doctor`, which now also checks the Telegram bot and the mailbox. Ergo's default model is now Sonnet 5.5.
+- **`ergo update` and `ergo guide`.** `ergo update <file, folder or URL>` installs a newer release beside the current
+  one, checked against `SHA256SUMS`, switches to it and restarts Ergo, keeping settings and storage;
+  `ERGO_UPDATE_URL` names a folder of releases so `ergo update` alone finds the newest; `--rollback` goes back.
+  `ergo guide` opens the user guide; `ergo status` lists the channels.
+- **Telegram without a webhook.** `telegram.polling: true` has gbot ask Telegram for updates (`getUpdates`) instead of
+  taking them at a webhook, so a server on a laptop or behind a firewall needs no tunnel, public URL or secret. Ergo
+  polls unless `GBOT_TELEGRAM_WEBHOOK_URL` is set. Example: `examples/telegram-polling`.
+- **Email from a mailbox.** `email.imap` reads the agent's own mailbox over IMAP (new mail is taken as it arrives and
+  every `pollSeconds`, and marked read once stored) and `email.smtp` sends over SMTP, threaded, instead of SendGrid:
+  no webhook, tunnel or domain needed. The sender is checked against the mailbox server's `Authentication-Results`
+  (DKIM, SPF or DMARC for the sender's domain). Passwords come from `GBOT_EMAIL_PASSWORD`. Ergo takes `GBOT_IMAP_HOST`,
+  `GBOT_SMTP_HOST` and their ports. Example: `examples/mailbox-agent`.
+
 - **A skill for coding agents in the library release.** The release gains `gbot-skill-<version>.tar.gz`: the
   `build-gbot-agent` skill rewritten for a project that installed gbot from the tarballs (install check, the starter
   agent as its template, offline run, eval suite, live run, no references to the repository's examples). It carries

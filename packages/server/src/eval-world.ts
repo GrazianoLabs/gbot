@@ -168,7 +168,10 @@ export async function openWorld(options: {
 			computer: () => options.env as NonNullable<HarnessOptions["env"]>,
 			storage: options.dir,
 			http: { listen: "127.0.0.1:0", token: randomBytes(16).toString("hex") },
-			...(settings.email === undefined ? {} : { email: { ...settings.email, apiKey: "eval-fake-key" } }),
+			// Nor the real mailbox: the world's mail goes to its fake SendGrid, and nothing is read over IMAP.
+			...(settings.email === undefined
+				? {}
+				: { email: { ...settings.email, apiKey: "eval-fake-key", imap: undefined, smtp: undefined } }),
 			// The world's Telegram is a fake, so it never gets the real bot token, secret or webhook, even when the config
 			// (or TELEGRAM_BOT_TOKEN) has them: a sample must not reach the real bot.
 			...(settings.telegram === undefined
@@ -179,6 +182,7 @@ export async function openWorld(options: {
 							botToken: "100000:eval-fake",
 							webhookSecret: "eval-fake-webhook-secret",
 							webhookUrl: undefined,
+							polling: false,
 						},
 					}),
 		},

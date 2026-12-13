@@ -169,6 +169,67 @@ describe("telegram channel", () => {
 		expect(api.calls[1]!.body).toEqual({ chat_id: OWNER, text: "Your report is ready." });
 	});
 
+	it("polls for updates without a webhook, confirming each and asking again after a failure", async () => {
+		// A Bot API with updates waiting: getUpdates gives those from `offset` on, and fails once.
+		const queued: TelegramUpdate[] = [update(7, "First"), update(8, "Second", 777, { id: 777, type: "private" })];
+		const offsets: (number | undefined)[] = [];
+		let failOnce = true;
+		const polls = createServer((request, response) => {
+			let body = "";
+			request.on("data", (chunk: Buffer) => {
+				body += chunk.toString();
+			});
+			request.on("end", () => {
+				const parsed = JSON.parse(body) as Record<string, unknown>;
+				api.calls.push({ path: request.url ?? "", body: parsed });
+				if (!(request.url ?? "").endsWith("/getUpdates")) {
+					response.writeHead(200, { "content-type": "application/json" }).end('{"ok":true,"result":true}');
+					return;
+				}
+				if (failOnce) {
+					failOnce = false;
+					response.writeHead(502).end("bad gateway");
+					return;
+				}
+				const offset = parsed.offset as number | undefined;
+				offsets.push(offset);
+				const result = queued.filter((one) => offset === undefined || one.update_id >= offset);
+				setTimeout(() => response.writeHead(200).end(JSON.stringify({ ok: true, result })), 20);
+			});
+		});
+		await new Promise<void>((done) => polls.listen(0, "127.0.0.1", done));
+		const base = `http://127.0.0.1:${(polls.address() as AddressInfo).port}`;
+		const config: GbotConfig = {
+			agent,
+			model: echoModels().model,
+			storage: dir,
+			http: { listen: "127.0.0.1:0", token: "api-token-0123456789" },
+			router: { batchMs: 0 },
+			telegram: { botToken: TOKEN, owners: [OWNER], polling: true },
+		};
+		try {
+			gbot = await startGbot(resolveConfig(config, dir), {
+				models: echoModels().models,
+				storage: new MemoryStorage(),
+				telegram: { apiBase: base, pollSeconds: 0, pollRetryMs: [10] },
+			});
+			const sent = () => api.calls.filter((call) => call.path.endsWith("/sendMessage"));
+			await until(() => sent().length === 1, "the answer");
+			expect(api.calls[0]?.path).toBe(`/bot${TOKEN}/deleteWebhook`);
+			expect(sent()[0]?.body).toMatchObject({ chat_id: OWNER, text: "echo: First" });
+			// Both updates are confirmed: the next poll asks from 9. The stranger's is dropped.
+			await until(() => offsets.includes(9), "the confirmation");
+			expect(offsets[0]).toBeUndefined();
+			// No webhook in polling mode: the path is the API's, which wants its token.
+			expect((await post(update(1, "hi"))).status).toBe(401);
+			await gbot.close();
+			gbot = undefined;
+			expect(sent()).toHaveLength(1);
+		} finally {
+			polls.close();
+		}
+	});
+
 	it("checks its settings and splits long texts", () => {
 		const bad = (telegram: Partial<NonNullable<GbotConfig["telegram"]>>) =>
 			start(echoModels().models, telegram).then(
