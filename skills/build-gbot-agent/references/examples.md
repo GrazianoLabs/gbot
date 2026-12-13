@@ -38,7 +38,9 @@ what each prints, is `examples/README.md`; the manual section named in the last 
 | Work on a schedule, or reminders the agent sets itself | `routines` | Routines |
 | Durable work that survives restarts | `durable-reminder`, `crash-recovery` | 8. Durable tasks |
 | Email in and out (SendGrid) | `email-agent` | Email |
+| Email from the agent's own mailbox (IMAP and SMTP, no webhook) | `mailbox-agent` | Email from a mailbox |
 | Telegram | `telegram-agent` | Telegram |
+| Telegram without a webhook or tunnel (polling) | `telegram-polling` | Telegram without a webhook |
 | Several people with roles and their own conversations | `users-agent`, `runtime-users` | Users and roles, Users at run time |
 | Deleting a user's data | `erase-user` | Erasure and retention |
 | Several agents on one server | `multi-agent` | Several agents on one server |

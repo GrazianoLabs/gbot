@@ -159,7 +159,9 @@ default an agent to an Opus model: it costs more and is not needed. Other provid
 OpenAI-compatible server of your own) are config fields; see "9. Models".
 
 To run it around the clock, follow "Running gbot on a server" in the manual (systemd user services, a Cloudflare
-Tunnel for email and Telegram webhooks). For a Firecracker computer, the host needs the release's
+Tunnel for email and Telegram webhooks). A machine nothing can reach from the internet, such as a laptop, needs no
+tunnel: use `telegram.polling` and a mailbox (`email.imap` and `email.smtp`) instead ("Telegram without a webhook",
+"Email from a mailbox"). For a Firecracker computer, the host needs the release's
 `gbot-firecracker-<version>.tar.gz`: follow "Setting up the Firecracker host", running its `setup.sh` where the manual
 says `infra/firecracker/setup.sh`.
 

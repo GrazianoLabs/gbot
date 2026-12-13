@@ -456,6 +456,26 @@ describe("examples", () => {
 		expect(out).toContain("messages sent: 1");
 	});
 
+	it("telegram-polling answers the owner by polling, and confirms both updates", async () => {
+		const out = await example("telegram-polling");
+		expect(out).toContain("telegram: deleteWebhook");
+		expect(out).toContain('telegram: sendMessage to chat 1001: "echo: Hi!"');
+		expect(out).toContain("telegram: dropped: user 666 is not an owner");
+		expect(out).toContain("telegram: getUpdates from 502: both updates confirmed");
+		expect(out).toContain("messages sent: 1");
+	});
+
+	it("mailbox-agent reads a mailbox, answers over SMTP in the thread, and drops strangers and forgeries", async () => {
+		const out = await example("mailbox-agent");
+		expect(out).toContain(
+			'smtp: to you@example.com, "Re: Lunch", in reply to <m1@example.com>: "echo: Subject: Lunch\\r\\n\\r\\nFind me a quiet place for Thursday."',
+		);
+		expect(out).toContain("email: dropped: eve@evil.example is not an owner");
+		expect(out).toContain("is forged (Authentication-Results)");
+		expect(out).toContain("imap: message 3 marked read");
+		expect(out).toContain("replies sent: 1");
+	});
+
 	it("multi-agent serves two agents under their names and routes email by recipient", async () => {
 		const out = await example("multi-agent");
 		expect(out).toContain('agents: ["assistant","researcher"]');

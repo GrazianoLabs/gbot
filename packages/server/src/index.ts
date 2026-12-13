@@ -112,6 +112,7 @@ export {
 	type OutboundEmail,
 	recipients,
 	stripQuoted,
+	takeEmail,
 } from "./email.ts";
 export {
 	Erasure,
@@ -277,6 +278,16 @@ export {
 	liveFrame,
 	watchLive,
 } from "./live.ts";
+export {
+	authVerdict,
+	connectImap,
+	type ImapSettings,
+	type MailboxClient,
+	MailboxPoller,
+	parseEmail,
+	type SmtpSettings,
+	smtpSender,
+} from "./mailbox.ts";
 export {
 	computerScript,
 	type HeaderValue,

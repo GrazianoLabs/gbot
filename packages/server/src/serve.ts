@@ -32,6 +32,7 @@ import { GymEndpoint } from "./gym.ts";
 import { Helpers } from "./helpers.ts";
 import { resolveJobModels } from "./jobs.ts";
 import { Limits } from "./limits.ts";
+import type { MailboxClient } from "./mailbox.ts";
 import type { Mcp } from "./mcp.ts";
 import { oauthWebhook } from "./mcp-oauth.ts";
 import type { Memory } from "./memory.ts";
@@ -67,10 +68,20 @@ export interface StartGbotOptions {
 	readonly setTimer?: HarnessOptions["setTimer"];
 	/** Where the email channel sends mail; tests point it at a fake SendGrid. */
 	readonly sendgrid?: { readonly apiBase?: string; readonly fetch?: typeof fetch };
+	/** How the email channel opens its IMAP mailbox; tests give a fake. */
+	readonly mailbox?: {
+		readonly connectMailbox?: () => Promise<MailboxClient>;
+		readonly mailboxRetryMs?: readonly number[];
+	};
 	/** Waits between attempts of a failed email or Telegram send, in ms. Default `RETRY_DELAYS_MS` (about 22 h). */
 	readonly retryDelaysMs?: readonly number[];
 	/** Where the Telegram channel calls the Bot API; tests point it at a fake. */
-	readonly telegram?: { readonly apiBase?: string; readonly fetch?: typeof fetch };
+	readonly telegram?: {
+		readonly apiBase?: string;
+		readonly fetch?: typeof fetch;
+		readonly pollSeconds?: number;
+		readonly pollRetryMs?: readonly number[];
+	};
 	/** Lines worth logging, such as viewers of the live view. */
 	readonly onLog?: (line: string) => void;
 	/** Telemetry to record into instead of one made from `config.telemetry`; the caller closes it. */
@@ -243,6 +254,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 			metrics: () => telemetry.prometheus(),
 		});
 		for (const agent of opened) await agent.telegram?.register();
+		for (const agent of opened) agent.email?.start();
 		if (config.view !== undefined) {
 			view = await startViewServer({
 				listen: hostPort(config.view.listen ?? "127.0.0.1:6080", "view.listen"),
@@ -548,6 +560,7 @@ async function openAgent(
 				feedback,
 				agentName: agent.name,
 				...options.sendgrid,
+				...options.mailbox,
 				onLog,
 			});
 		}

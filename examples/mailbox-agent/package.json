@@ -1,0 +1,17 @@
+{
+	"name": "@gbot/example-mailbox-agent",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"start": "node src/main.ts"
+	},
+	"dependencies": {
+		"@gbot/sdk": "workspace:*",
+		"@gbot/server": "workspace:*",
+		"smtp-server": "3.21.11"
+	},
+	"devDependencies": {
+		"@types/smtp-server": "3.5.13"
+	}
+}

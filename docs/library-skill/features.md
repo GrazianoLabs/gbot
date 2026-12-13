@@ -43,7 +43,9 @@ For each thing an agent may need: the section of [PROGRAMMERS_MANUAL.md](PROGRAM
 | Work on a schedule, every N messages, or reminders the agent sets itself | Routines | `routines` |
 | Durable work that survives restarts | 8. Durable tasks | the agent's `tasks`, `host.startTask()` |
 | Email in and out (SendGrid) | Email | `email` |
+| Email from the agent's own mailbox (IMAP and SMTP, no webhook or tunnel) | Email from a mailbox | `email.imap`, `email.smtp` |
 | Telegram | Telegram | `telegram` |
+| Telegram without a webhook or tunnel (polling) | Telegram without a webhook | `telegram.polling` |
 | Reach the server from the internet | Reaching the server from the internet: Cloudflare Tunnel | `http.publicUrl` |
 | Several people with roles and their own conversations | Users and roles, Users at run time | `users`, `roles`, `computerPerUser` |
 | Delete a user's data | Erasure and retention | `retention` |

@@ -1,6 +1,6 @@
 {
 	"name": "@gbot/computer",
-	"version": "0.3.0",
+	"version": "0.4.0",
 	"private": true,
 	"type": "module",
 	"description": "The agent's computer: execution environments that tools reach through pi-durable's ExecutionEnv",

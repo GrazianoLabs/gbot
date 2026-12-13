@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
 //
-// The Telegram channel: Telegram posts each update for the bot to a webhook, and the Bot API sends the agent's answers.
-// See "Telegram" in docs/PROGRAMMERS_MANUAL.md.
+// The Telegram channel: Telegram posts each update for the bot to a webhook, or gbot asks for them (long polling), and
+// the Bot API sends the agent's answers. See "Telegram" in docs/PROGRAMMERS_MANUAL.md.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Webhook } from "./api.ts";
 import { type Approvals, approvalAnswer } from "./approvals.ts";
@@ -29,6 +29,12 @@ export interface TelegramSettings {
 	 * with Telegram (`setWebhook`, with the secret) at each start. Leave it out to register the webhook yourself.
 	 */
 	readonly webhookUrl?: string;
+	/**
+	 * Ask Telegram for updates (long polling, `getUpdates`) instead of taking them at a webhook: no public URL, tunnel
+	 * or secret is needed, so it works on a laptop or behind a firewall. At start gbot removes any webhook the bot has.
+	 * Only one program may poll a bot at a time. Default false. Not with `webhookUrl`.
+	 */
+	readonly polling?: boolean;
 	/** Also send `send_to_user` messages to the user of the conversation that sent them (the first owner). Default true. */
 	readonly notify?: boolean;
 	/**
@@ -84,7 +90,19 @@ export interface TelegramChannelOptions extends TelegramSettings {
 	readonly fetch?: typeof fetch;
 	/** Lines worth logging: dropped updates, failed sends. */
 	readonly onLog?: (line: string) => void;
+	/** How long one `getUpdates` call waits for an update, in seconds. Default 30; tests use less. */
+	readonly pollSeconds?: number;
+	/** Waits after a failed `getUpdates`, in ms, longest last. Default 1 s doubling to 60 s. */
+	readonly pollRetryMs?: readonly number[];
 }
+
+/** What gbot made of one update, as the webhook answers it: 503 when it must come again. */
+interface Handled {
+	readonly status: number;
+	readonly text: string;
+}
+
+const POLL_RETRY_MS = [1_000, 2_000, 5_000, 10_000, 30_000, 60_000];
 
 interface Chat {
 	readonly chatId: number;
@@ -120,6 +138,9 @@ export class TelegramChannel {
 	/** Messages whose answer is a durable delivery, so the answer event is not sent again. */
 	private readonly durable = new Set<string>();
 	private readonly unsubscribe: (() => void)[] = [];
+	/** Stops the polling loop. */
+	private readonly stopPolling = new AbortController();
+	private polling: Promise<void> | undefined;
 
 	constructor(options: TelegramChannelOptions) {
 		this.options = options;
@@ -151,12 +172,15 @@ export class TelegramChannel {
 		if (options.webhookUrl !== undefined && secret === undefined) {
 			throw new Error("telegram.webhookUrl needs a webhook secret: set GBOT_TELEGRAM_SECRET");
 		}
+		if (options.polling === true && options.webhookUrl !== undefined) {
+			throw new Error("telegram: use polling or webhookUrl, not both");
+		}
 		if (options.webhookUrl !== undefined && !options.webhookUrl.startsWith("https://")) {
 			throw new Error("telegram.webhookUrl must be an https:// URL");
 		}
 		this.secret = secret;
 		this.webhook =
-			secret === undefined
+			secret === undefined || options.polling === true
 				? undefined
 				: {
 						path: options.path ?? "/v1/telegram/webhook",
@@ -249,8 +273,8 @@ export class TelegramChannel {
 	}
 
 	/**
-	 * Register `webhookUrl` with Telegram, when it is set, and with `groups`, learn the bot's username. `gbot serve`
-	 * calls this at start.
+	 * Register `webhookUrl` with Telegram, when it is set, or with `polling`, remove the bot's webhook and start asking
+	 * for updates; with `groups`, learn the bot's username. `gbot serve` calls this at start.
 	 */
 	async register(): Promise<void> {
 		if (this.options.groups === true && this.username === undefined) {
@@ -262,6 +286,10 @@ export class TelegramChannel {
 					`telegram: getMe failed, so group mentions are not recognized: ${(error as Error).message}`,
 				);
 			}
+		}
+		if (this.options.polling === true) {
+			this.polling ??= this.poll();
+			return;
 		}
 		if (this.options.webhookUrl === undefined) return;
 		await this.call("setWebhook", {
@@ -456,17 +484,90 @@ export class TelegramChannel {
 		return status;
 	}
 
-	/** Wait for the messages being sent, and stop listening. */
+	/** Stop polling, wait for the messages being sent, and stop listening. */
 	async close(): Promise<void> {
+		this.stopPolling.abort();
+		await this.polling;
 		for (const stop of this.unsubscribe) stop();
 		await Promise.allSettled([...this.sends]);
 	}
 
-	private async call(method: string, body: Record<string, unknown>): Promise<unknown> {
+	/**
+	 * The polling loop: ask Telegram for the updates after the last one taken, handle each in order, and confirm it by
+	 * asking from the next. An update that could not be stored stops the batch, so Telegram gives it again; one taken
+	 * twice is dropped as a repeat, as with the webhook.
+	 */
+	private async poll(): Promise<void> {
+		const signal = this.stopPolling.signal;
+		const retry = this.options.pollRetryMs ?? POLL_RETRY_MS;
+		const wait = (ms: number) =>
+			new Promise<void>((done) => {
+				const timer = setTimeout(done, ms);
+				signal.addEventListener(
+					"abort",
+					() => {
+						clearTimeout(timer);
+						done();
+					},
+					{ once: true },
+				);
+			});
+		let failures = 0;
+		let offset: number | undefined;
+		try {
+			// A bot with a webhook cannot be polled; updates it holds stay and come with the first poll.
+			await this.call("deleteWebhook", { drop_pending_updates: false }, signal);
+		} catch (error) {
+			if (!signal.aborted) this.options.onLog?.(`telegram: deleteWebhook failed: ${(error as Error).message}`);
+		}
+		this.options.onLog?.("telegram: polling for updates");
+		while (!signal.aborted) {
+			let updates: TelegramUpdate[];
+			try {
+				const result = await this.call(
+					"getUpdates",
+					{
+						...(offset === undefined ? {} : { offset }),
+						timeout: this.options.pollSeconds ?? 30,
+						allowed_updates: ["message", "callback_query"],
+					},
+					signal,
+				);
+				updates = Array.isArray(result) ? (result as TelegramUpdate[]) : [];
+				failures = 0;
+			} catch (error) {
+				if (signal.aborted) break;
+				const delay = retry[Math.min(failures, retry.length - 1)] ?? 60_000;
+				failures++;
+				this.options.onLog?.(
+					`telegram: getUpdates failed, trying again in ${delay / 1000} s: ${(error as Error).message}`,
+				);
+				await wait(delay);
+				continue;
+			}
+			for (const update of updates) {
+				if (signal.aborted || typeof update?.update_id !== "number") break;
+				const handled = await this.handle(update);
+				if (handled.status === 503) {
+					this.options.onLog?.(`telegram: update ${update.update_id} not taken, trying again: ${handled.text}`);
+					await wait(retry[0] ?? 1_000);
+					break;
+				}
+				offset = update.update_id + 1;
+			}
+		}
+	}
+
+	private async call(method: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
 		// The token is in the URL: never put the URL in an error.
 		const response = await (this.options.fetch ?? fetch)(
 			`${this.options.apiBase ?? (process.env.TELEGRAM_API_BASE || "https://api.telegram.org")}/bot${this.token}/${method}`,
-			{ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) },
+			{
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(body),
+				...(signal === undefined ? {} : { signal }),
+			},
 		);
 		if (!response.ok) {
 			const answer = (await response.text()).slice(0, 500).replaceAll(this.token, "<token>");
@@ -509,37 +610,48 @@ export class TelegramChannel {
 		} catch (error) {
 			return reply(response, 400, `not a Telegram update: ${(error as Error).message}`);
 		}
+		const handled = await this.handle(update);
+		reply(response, handled.status, handled.text);
+	}
+
+	/** Take one update, from the webhook or a poll: a rating, an approval answer, or a message. */
+	private async handle(update: TelegramUpdate): Promise<Handled> {
 		let rated: string | undefined;
 		try {
 			rated = await this.rate(update);
 		} catch (error) {
-			return reply(response, 503, `could not take the rating: ${(error as Error).message}`);
+			return { status: 503, text: `could not take the rating: ${(error as Error).message}` };
 		}
 		if (rated !== undefined) {
 			this.options.onLog?.(`telegram: feedback ${rated}`);
-			return reply(response, 200, "ok");
+			return { status: 200, text: "ok" };
 		}
 		let answered: string | undefined;
 		try {
 			answered = await this.answer(update);
 		} catch (error) {
-			return reply(response, 503, `could not take the answer: ${(error as Error).message}`);
+			return { status: 503, text: `could not take the answer: ${(error as Error).message}` };
 		}
 		if (answered !== undefined) {
 			this.options.onLog?.(`telegram: approval ${answered}`);
-			return reply(response, 200, "ok");
+			return { status: 200, text: "ok" };
 		}
-		const result = this.receive(update);
+		let result: { id: string } | { dropped: string };
+		try {
+			result = this.receive(update);
+		} catch (error) {
+			return { status: 503, text: `could not take the message: ${(error as Error).message}` };
+		}
 		if ("dropped" in result) {
 			this.options.onLog?.(`telegram: dropped: ${result.dropped}`);
 			// 200, or Telegram would deliver it again.
-			return reply(response, 200, "dropped");
+			return { status: 200, text: "dropped" };
 		}
 		// Answer only once the message is stored: until then a failure gets Telegram to deliver the update again, and
 		// a delivery of a stored update is dropped as a repeat.
 		const stored = await this.stored(result.id);
-		if (stored?.status === "unanswered") return reply(response, 503, stored.reason);
-		reply(response, 200, "ok");
+		if (stored?.status === "unanswered") return { status: 503, text: stored.reason };
+		return { status: 200, text: "ok" };
 	}
 }
 
