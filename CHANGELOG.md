@@ -16,8 +16,8 @@ version. Merging a version bump to main tags it and publishes the release (`.git
   darwin-x64 and linux-arm64), and `scripts/release.ts` includes them (`--no-ergo` leaves them out).
 - **`ergo setup` is a configurator.** Nine steps: the API key (checked against Anthropic), the model (Sonnet 5.5 by
   default, Haiku 5.5 or Opus 5.5), dashboard access, time zone, dashboard token, Telegram (the bot checked, the owner
-  found from a first message to the bot), email (a mailbox, its IMAP and SMTP logins checked, allowed senders, a test
-  email), Honeycomb telemetry (the key checked) and, on Linux x86_64, the microVM and its desktop. It ends with
+  found from a first message to the bot), email (a mailbox, its service recognized from the address or the domain's MX records, so a Google Workspace
+  domain gets Gmail's servers; its IMAP and SMTP logins checked, allowed senders, a test email), Honeycomb telemetry (the key checked) and, on Linux x86_64, the microVM and its desktop. It ends with
   `ergo doctor`, which now also checks the Telegram bot and the mailbox. Ergo's default model is now Sonnet 5.5.
 - **`ergo update` and `ergo guide`.** `ergo update <file, folder or URL>` installs a newer release beside the current
   one, checked against `SHA256SUMS`, switches to it and restarts Ergo, keeping settings and storage;
