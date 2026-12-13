@@ -9,6 +9,7 @@
 		"examples/*/src",
 		"examples/*/gbot.config.ts",
 		"agents/*/src",
+		"agents/*/site/src",
 		"agents/*/gbot.config.ts",
 		"test",
 		"scripts",
