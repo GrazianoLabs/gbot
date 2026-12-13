@@ -6,6 +6,8 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+## 0.5.0 (2026-12-13)
+
 - **Which computer Ergo uses, with examples.** `ergo status` has a `computer` line: local, microVM sandbox, or microVM
   with the desktop. The user guide's "Ergo's computer" (and the manual's) shows how to tell which one Ergo uses, and
   has a worked example for each: cloning a repository and running its tests in the microVM, and filling in a web form
