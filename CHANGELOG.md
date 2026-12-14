@@ -6,6 +6,8 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+## 0.5.2 (2026-12-14)
+
 - **One-click approvals.** `gbot attach` (and so `ergo chat`) answers the oldest request waiting with one key: `y`
   approves, `n` denies, `t` approves for this task, `a` always allows the tool, and `Y` approves every request
   waiting; the request shows the keys it takes. `gbot chat` takes a line of just `y`, `n`, `t` or `a`. The dashboard's
@@ -29,6 +31,13 @@ version. Merging a version bump to main tags it and publishes the release (`.git
   again.
   Removing a server forgets its always-allowed tools. The user guide's "Answering approvals" and MCP sections explain
   it all.
+- **Ergo on a model server of your own.** Ergo no longer needs an Anthropic key: `ergo setup` asks at step 1 whether
+  the model is Claude or a server that speaks the OpenAI Chat Completions API (llama.cpp, vLLM, Ollama, LM Studio),
+  checks the server's `/models`, and offers its models. New settings `GBOT_MODEL_URL`, `GBOT_MODEL_KEY`,
+  `GBOT_MODEL_CONTEXT`, `GBOT_MODEL_MAX_TOKENS` and `GBOT_MODEL_IMAGES`; side jobs run on the same model, so nothing
+  goes to Anthropic. `ergo doctor` checks the server instead of the key, `ergo status` names it, and setup offers the
+  desktop only for a model that reads images. The user guide's "Your own model server instead of Claude" covers what
+  the model needs (tool calling, 32k context).
 
 ## 0.5.1 (2026-12-13)
 

@@ -56,14 +56,14 @@ itself.
 
 ### Installing a release
 
-A gbot release (version 0.5.1 here) is these files:
+A gbot release (version 0.5.2 here) is these files:
 
 | File | What it is |
 | --- | --- |
-| `gbot-sdk-0.5.1.tgz`, `gbot-computer-0.5.1.tgz`, `gbot-server-0.5.1.tgz` | The three packages, compiled to JavaScript with type declarations. `@gbot/server` has the `gbot` command |
-| `gbot-firecracker-0.5.1.tar.gz` | `setup.sh` and the desktop image's files, to prepare a Linux host with KVM for [the microVM computer](#the-microvm-computer). Unpack it on that host; where this manual says `infra/firecracker/setup.sh`, run `gbot-firecracker-0.5.1/setup.sh` |
-| `gbot-docs-0.5.1.tar.gz` | This manual and the architecture |
-| `gbot-skill-0.5.1.tar.gz` | `build-gbot-agent/`, a skill that teaches Claude Code (or another coding agent that reads `SKILL.md` skills) to build agents in your project; see [A skill for coding agents](#a-skill-for-coding-agents) |
+| `gbot-sdk-0.5.2.tgz`, `gbot-computer-0.5.2.tgz`, `gbot-server-0.5.2.tgz` | The three packages, compiled to JavaScript with type declarations. `@gbot/server` has the `gbot` command |
+| `gbot-firecracker-0.5.2.tar.gz` | `setup.sh` and the desktop image's files, to prepare a Linux host with KVM for [the microVM computer](#the-microvm-computer). Unpack it on that host; where this manual says `infra/firecracker/setup.sh`, run `gbot-firecracker-0.5.2/setup.sh` |
+| `gbot-docs-0.5.2.tar.gz` | This manual and the architecture |
+| `gbot-skill-0.5.2.tar.gz` | `build-gbot-agent/`, a skill that teaches Claude Code (or another coding agent that reads `SKILL.md` skills) to build agents in your project; see [A skill for coding agents](#a-skill-for-coding-agents) |
 | `SHA256SUMS` | Their checksums |
 
 The packages are not on a registry: your project installs them from the files. Start a project, put the three
@@ -71,14 +71,14 @@ package files in its `vendor/` directory, write the [starter agent](#starter-age
 
 ```bash
 mkdir -p my-agent/vendor && cd my-agent
-cp ~/Downloads/gbot-{sdk,computer,server}-0.5.1.tgz vendor/
+cp ~/Downloads/gbot-{sdk,computer,server}-0.5.2.tgz vendor/
 npm install
 npx gbot --version
 ```
 
 Commit `vendor/` with your project, or keep the files somewhere your builds can reach and point the `file:` entries
-there. With pnpm, also add `"pnpm": { "overrides": { "@gbot/sdk": "file:vendor/gbot-sdk-0.5.1.tgz", "@gbot/computer":
-"file:vendor/gbot-computer-0.5.1.tgz" } }` to `package.json`, so the server package finds its siblings in `vendor/`
+there. With pnpm, also add `"pnpm": { "overrides": { "@gbot/sdk": "file:vendor/gbot-sdk-0.5.2.tgz", "@gbot/computer":
+"file:vendor/gbot-computer-0.5.2.tgz" } }` to `package.json`, so the server package finds its siblings in `vendor/`
 too; npm does that by itself.
 
 To upgrade, replace the three files, change the version in `package.json`, and run `npm install` again. Read the new
@@ -107,9 +107,9 @@ end, and an eval suite. It runs offline on a scripted model, so you can check th
 	"dependencies": {
 		"@earendil-works/pi-ai": "1.7.0",
 		"@earendil-works/pi-durable": "1.7.0",
-		"@gbot/computer": "file:vendor/gbot-computer-0.5.1.tgz",
-		"@gbot/sdk": "file:vendor/gbot-sdk-0.5.1.tgz",
-		"@gbot/server": "file:vendor/gbot-server-0.5.1.tgz",
+		"@gbot/computer": "file:vendor/gbot-computer-0.5.2.tgz",
+		"@gbot/sdk": "file:vendor/gbot-sdk-0.5.2.tgz",
+		"@gbot/server": "file:vendor/gbot-server-0.5.2.tgz",
 		"typebox": "1.3.27"
 	}
 }
@@ -309,7 +309,7 @@ change things behind [approvals](#approvals); add [routines](#routines), [memory
 
 ### A skill for coding agents
 
-`gbot-skill-0.5.1.tar.gz` holds `build-gbot-agent/`, a [Claude Code](https://claude.com/claude-code) skill for a
+`gbot-skill-0.5.2.tar.gz` holds `build-gbot-agent/`, a [Claude Code](https://claude.com/claude-code) skill for a
 project that installed the release. With it, a coding agent builds gbot agents the way this manual describes: it reads
 the install, asks for what it is missing (purpose, users, tools, approvals, routines, eval cases), starts from the
 starter agent, makes it run offline on a scripted model, writes its eval suite, then runs it live. The folder carries
@@ -320,7 +320,7 @@ Unpack it into the project's `.claude/skills/`, from the project's root:
 
 ```bash
 mkdir -p .claude/skills
-tar -xzf ~/Downloads/gbot-skill-0.5.1.tar.gz -C .claude/skills
+tar -xzf ~/Downloads/gbot-skill-0.5.2.tar.gz -C .claude/skills
 ```
 
 Commit `.claude/skills/build-gbot-agent` with the project, so everyone who works on it has the skill. Claude Code uses
@@ -644,7 +644,7 @@ gbot chat src/agent.ts --faux                  # offline echo model
 gbot chat src/agent.ts --data /var/lib/gbot    # storage directory (default .data)
 gbot chat --faux                               # no module: gbot.config.ts's agent, model and computer
 gbot --help                                    # usage
-gbot --version                                 # the version, such as gbot 0.5.1
+gbot --version                                 # the version, such as gbot 0.5.2
 ```
 
 The module exports an agent made with `defineAgent()`, as its default export or as `agent`:
