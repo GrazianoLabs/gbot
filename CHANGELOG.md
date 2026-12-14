@@ -6,6 +6,8 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+## 0.5.2 (2026-12-14)
+
 - **One-click approvals.** `gbot attach` (and so `ergo chat`) answers the oldest request waiting with one key: `y`
   approves, `n` denies, `t` approves for this task, `a` always allows the tool, and `Y` approves every request
   waiting; the request shows the keys it takes. `gbot chat` takes a line of just `y`, `n`, `t` or `a`. The dashboard's
