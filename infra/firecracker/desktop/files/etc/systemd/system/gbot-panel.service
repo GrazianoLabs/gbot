@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 [Unit]
 Description=gbot desktop: panel with launchers, windows and a clock (Tint2)
 BindsTo=gbot-display.service

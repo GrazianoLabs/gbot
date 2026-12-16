@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 [Unit]
 Description=gbot desktop: proxy from port 9223 to Chrome's DevTools on 127.0.0.1:9222
 Requires=gbot-cdp.socket

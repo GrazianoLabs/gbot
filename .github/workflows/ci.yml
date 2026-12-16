@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 name: CI
 
 on:
@@ -9,9 +11,10 @@ jobs:
   check:
     runs-on: ubuntu-latest
     services:
-      # For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set.
+      # For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set. The official image,
+      # from AWS's public mirror of Docker Hub: Docker Hub refused anonymous pulls from the runner (December 2026).
       postgres:
-        image: postgres:16
+        image: public.ecr.aws/docker/library/postgres:16
         env:
           POSTGRES_PASSWORD: postgres
         ports:

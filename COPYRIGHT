@@ -1,1 +1,9 @@
 Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
+This software, gbot and Ergo, including its source code, documentation, examples, scripts and images, is the property
+of Graziano Labs Corp., Palo Alto, California. No part of it may be copied, modified or distributed except as
+Graziano Labs Corp. allows in writing.
+
+The third-party packages it depends on, such as pi-durable and pi-ai, keep their own licenses, found in each package.
+training/python/chat_template.qwen3.5.jinja is Unsloth's chat template for Qwen3.5, copied unchanged; it is not
+covered by this notice and keeps its authors' license.

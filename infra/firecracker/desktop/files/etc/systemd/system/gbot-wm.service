@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+
 [Unit]
 Description=gbot desktop: window manager (Openbox)
 BindsTo=gbot-display.service

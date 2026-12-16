@@ -17,10 +17,17 @@ const repo = join(import.meta.dirname, "..");
 const COPYRIGHT = "Copyright (c) 2026 Graziano Labs Corp. All rights reserved.";
 const DOCS = ["README.md", "PROGRAMMERS_MANUAL.md", "ARCHITECTURE.md", "CHANGELOG.md", "../CHANGELOG.md"];
 
-/** Source files: code in a language with comments, and the extensionless scripts of the desktop image. */
+/**
+ * Source files: code in a language with comments, the extensionless scripts of the desktop image, and the hand-written
+ * config files that take comments (CI workflows, systemd units, the workspace, Firecracker versions, the Worker).
+ * Not the lockfile, .nvmrc, the .env.example that setup copies into the owner's settings, or third-party files, which
+ * keep their own copyright: the only one is Unsloth's Qwen3.5 chat template (training/python/chat_template.qwen3.5.jinja).
+ */
 function isSource(path: string): boolean {
 	return (
-		/\.(ts|js|mjs|py|sh|html)$/.test(path) ||
+		/\.(ts|js|mjs|py|sh|html|yml|service|socket|desktop|jsonc)$/.test(path) ||
+		/(^|\/)\.gitignore$/.test(path) ||
+		["pnpm-workspace.yaml", "infra/firecracker/versions.env"].includes(path) ||
 		/^infra\/firecracker\/(gbot-jail|desktop\/files\/usr\/local\/(bin|lib)\/.+)$/.test(path)
 	);
 }
