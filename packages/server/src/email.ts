@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The email channel, through Twilio SendGrid: Inbound Parse posts each email to a webhook, and the Mail Send API sends
 // the agent's answers. Or through a mailbox of the agent's own: gbot reads it over IMAP and sends over SMTP

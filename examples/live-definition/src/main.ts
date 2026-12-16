@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Changing an agent while it runs. A care desk starts on the instructions in its config. `PUT /v1/definition` gives
 // it new instructions, with a label of the caller's own, and then another model, without a restart: the next message

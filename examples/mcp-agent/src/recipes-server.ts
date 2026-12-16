@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // A small MCP server: `find_recipe` (read-only) and `add_to_shopping_list` (a write). `node src/recipes-server.ts`
 // serves it over stdio, as gbot runs a host server from `command`; `startHttpServer()` serves it over Streamable HTTP,

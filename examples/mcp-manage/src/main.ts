@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // MCP servers added while the agent runs. With `manageMcp: true`, the owner adds a server through the API (the
 // dashboard's MCP tab and `ergo mcp add` use the same route): gbot checks it, keeps it in the storage with its

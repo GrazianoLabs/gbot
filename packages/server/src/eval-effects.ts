@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Side effects an eval can count: a tool calls `recordEffect(key)` when it does something that must happen once, such
 // as sending an invoice. In an eval sample the key is appended to the sample's ledger, which survives a killed

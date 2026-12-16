@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // An agent with a tool the owner must approve: publish_post asks the owner first, every time.
 import { defineTool } from "@earendil-works/pi-durable";

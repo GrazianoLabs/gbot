@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // An eval suite for a small shop assistant: four cases, graded on the answer, the tool calls, a JSON schema, a file
 // the agent wrote (by a Python grader), and a budget. `gbot eval run src/suite.ts` runs it; main.ts runs it from code.

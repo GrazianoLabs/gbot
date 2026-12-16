@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // `gbot serve` as a library: one agent, its router, the HTTP and WebSocket API, and optionally the live view.
 import { readFileSync, unlinkSync, writeFileSync } from "node:fs";

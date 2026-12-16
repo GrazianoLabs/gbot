@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The people an agent serves. Each user has a role (owner, member or guest) and the addresses that identify them on
 // each channel: email addresses, Telegram user IDs, an API token. Each user talks to the agent in a conversation of

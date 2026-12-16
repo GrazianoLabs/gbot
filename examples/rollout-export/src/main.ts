@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Rollout export, offline. The owner sends two messages, one by email; the agent logs what it does. Then the agent's
 // turns are exported as NeMo Gym rollout JSONL, once in full and once with email bodies dropped, and the first line

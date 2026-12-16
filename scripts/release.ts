@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Build the library release: what a project that uses gbot needs, without the examples or the training code.
 //
@@ -21,6 +21,8 @@ import { fileURLToPath } from "node:url";
 
 const repo = resolve(import.meta.dirname, "..");
 export const PACKAGES = ["sdk", "computer", "server"] as const;
+/** The license and the notice, which go with every file of the release. */
+const LEGAL = ["LICENSE", "NOTICE"] as const;
 
 /** Sections of a doc between these markers are about the repository (examples, its tooling) and left out. */
 const REPO_ONLY = /<!-- repo-only -->[\s\S]*?<!-- \/repo-only -->\n?/g;
@@ -94,7 +96,7 @@ export async function writeLibrarySkill(dir: string): Promise<string> {
 		await mkdir(join(skill, "template", path, ".."), { recursive: true });
 		await writeFile(join(skill, "template", path), text);
 	}
-	await cp(join(repo, "COPYRIGHT"), join(skill, "COPYRIGHT"));
+	for (const file of LEGAL) await cp(join(repo, file), join(skill, file));
 	return skill;
 }
 
@@ -122,7 +124,6 @@ async function main(): Promise<void> {
 	const out = resolve(args[0] ?? join(repo, "release"));
 	await rm(out, { recursive: true, force: true });
 	await mkdir(out, { recursive: true });
-	const copyright = join(repo, "COPYRIGHT");
 	const tsc = join(repo, "node_modules", ".bin", "tsc");
 
 	// The packages: compiled, because Node does not strip types from files under node_modules.
@@ -131,11 +132,11 @@ async function main(): Promise<void> {
 		await rm(join(dir, "dist"), { recursive: true, force: true });
 		run(tsc, ["-p", join(dir, "tsconfig.build.json")]);
 		await fixDeclarations(join(dir, "dist"));
-		await cp(copyright, join(dir, "COPYRIGHT"));
+		for (const file of LEGAL) await cp(join(repo, file), join(dir, file));
 		try {
 			run("pnpm", ["pack", "--pack-destination", out], dir);
 		} finally {
-			await rm(join(dir, "COPYRIGHT"), { force: true });
+			for (const file of LEGAL) await rm(join(dir, file), { force: true });
 		}
 	}
 
@@ -144,7 +145,7 @@ async function main(): Promise<void> {
 		// The microVM host's setup scripts and the desktop image's files.
 		const firecracker = join(stage, `gbot-firecracker-${version}`);
 		await cp(join(repo, "infra", "firecracker"), firecracker, { recursive: true });
-		await cp(copyright, join(firecracker, "COPYRIGHT"));
+		for (const file of LEGAL) await cp(join(repo, file), join(firecracker, file));
 		await tarball(stage, `gbot-firecracker-${version}`, out);
 
 		// The programming docs.
@@ -162,7 +163,7 @@ async function main(): Promise<void> {
 			const doc = libraryDoc(text, names).replaceAll("](../CHANGELOG.md", "](CHANGELOG.md");
 			await writeFile(join(docs, name), doc);
 		}
-		await cp(copyright, join(docs, "COPYRIGHT"));
+		for (const file of LEGAL) await cp(join(repo, file), join(docs, file));
 		await tarball(stage, `gbot-docs-${version}`, out);
 
 		// The Claude Code skill. Its folder has no version in its name: it unpacks straight into .claude/skills/.

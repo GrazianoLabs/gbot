@@ -4,14 +4,15 @@
 	"private": true,
 	"type": "module",
 	"description": "Define gbot agents: model, instructions, tools, and routines, compiled to pi-durable agent choices",
-	"license": "SEE LICENSE IN COPYRIGHT",
+	"license": "Apache-2.0",
 	"author": "Graziano Labs Corp.",
 	"exports": {
 		".": "./src/index.ts"
 	},
 	"files": [
 		"dist",
-		"COPYRIGHT"
+		"LICENSE",
+		"NOTICE"
 	],
 	"publishConfig": {
 		"exports": {

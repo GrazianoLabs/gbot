@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Sampling settings. A care desk is defined with `sampling: { temperature: 0, maxTokens: 400 }`: gbot sends the
 // settings with every model request, they are part of the definition's revision, and each turn's rollout says which

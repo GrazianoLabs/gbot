@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // An eval suite on clean machines: the bug fix from bugfix-agent, and a small script, graded by checking the machine
 // itself after the agent is done. Each sample gets its own copy of a machine prepared once per run. With GBOT_FC=1

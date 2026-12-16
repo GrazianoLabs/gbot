@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The tap devices that `infra/firecracker/setup.sh network` makes, and which microVM holds which.
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";

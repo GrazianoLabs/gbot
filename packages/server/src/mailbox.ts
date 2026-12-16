@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // A mailbox for the email channel, instead of SendGrid: gbot reads the agent's own mailbox over IMAP and sends over
 // SMTP, so nothing has to reach the server from the internet. See "Email from a mailbox" in docs/PROGRAMMERS_MANUAL.md.

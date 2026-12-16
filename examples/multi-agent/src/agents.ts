@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Two agents for one server: a personal assistant and a researcher. Each has its own storage, routines and channels.
 import { defineAgent } from "@gbot/sdk";

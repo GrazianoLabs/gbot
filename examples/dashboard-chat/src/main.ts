@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The dashboard's chat shows what the agent saw: an agent with a `screenshot` tool looks at a status board (a picture
 // this program draws: four services, one of them red) and answers in markdown. The program reads the transcript as the

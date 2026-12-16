@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // `gbot attach` and the live WebSocket frames it reads, against a real server with a scripted model.
 import { mkdtemp, rm } from "node:fs/promises";

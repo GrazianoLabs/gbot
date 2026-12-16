@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The library release: every source file carries the copyright line, the manual's starter agent is the skill's tested
 // template, and the docs bundle has nothing that points into the rest of the repository. With GBOT_RELEASE_TEST=1 it
@@ -14,7 +14,7 @@ import { libraryDoc, PACKAGES, starterFiles, writeLibrarySkill } from "../script
 
 const run = promisify(execFile);
 const repo = join(import.meta.dirname, "..");
-const COPYRIGHT = "Copyright (c) 2026 Graziano Labs Corp. All rights reserved.";
+const COPYRIGHT = "Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0";
 const DOCS = ["README.md", "PROGRAMMERS_MANUAL.md", "ARCHITECTURE.md", "CHANGELOG.md", "../CHANGELOG.md"];
 
 /**

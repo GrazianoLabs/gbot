@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The SQL database behind a storage gbot opened. pi-durable's storage has no delete, so erasure removes rows through
 // the database itself; this is where it finds it.

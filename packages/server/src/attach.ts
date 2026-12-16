@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // `gbot attach`: a terminal client for a running gbot server. It shows the agent's conversation as it happens (the
 // answer as it streams, each tool call and its result, requests waiting for approval) and lets you steer it: a message

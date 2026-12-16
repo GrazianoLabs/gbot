@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The config `gbot eval sweep` reads to reach the local models: the llama.cpp server on the GPU machine, which serves
 // one of them at a time: a base model (qwen3.5-9b, nemotron-3-nano-4b) or a fine-tune (qwen3.5-9b-r1,

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Durability evals: run each sample in a child process and SIGKILL it at random points (right after a storage commit
 // or a recorded side effect), restart it on the same storage until it finishes, then grade as usual, with

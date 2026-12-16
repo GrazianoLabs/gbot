@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Evaluate an agent in a simulated world (src/suite.ts): a weekly routine over eight days of fake time, an email the
 // owner approves after a simulated user gives the address, and one the owner's policy denies; two samples each.

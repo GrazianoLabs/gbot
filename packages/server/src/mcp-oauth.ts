@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // OAuth sign-in for remote MCP servers (refreshingToken() in oauth.ts is the hand-made alternative). gbot is the OAuth client: it finds the server's authorization server, registers
 // itself there when the server allows it (dynamic client registration), and keeps each user's tokens, encrypted with

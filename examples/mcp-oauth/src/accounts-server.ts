@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // An MCP server behind OAuth 2.1, with its own authorization server, as a hosted MCP server such as Linear's has:
 // discovery, dynamic client registration, the authorization code flow with PKCE, and refresh. `whoami` says whose

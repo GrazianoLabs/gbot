@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Subscriber care for an IPTV service, end to end. The CRM (customer info, billing, entitlements) is an MCP server
 // over HTTP. Two subscribers talk to the care agent through the operator's app, each with an API token and a

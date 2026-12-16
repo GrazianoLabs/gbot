@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // A local stand-in for the Anthropic Messages API, so tests can run pi-ai's real Anthropic adapter: it records each
 // request body and streams back scripted responses as server-sent events.

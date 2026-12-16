@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Routines: prompts the agent runs on a cron schedule, once at a set time, or after every so many of the owner's
 // messages. A timed routine is a durable pi-durable task that sleeps until its next run, so it survives restarts and

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Gate an agent on a baseline, and compare variants (src/suite.ts): run the suite and compare it with the committed
 // baseline.json, then run the `default` and `terse` variants side by side and gate `terse` too, which fails. Live

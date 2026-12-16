@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The config `gbot serve` reads from this directory. Paths are relative to this file.
 import { defineConfig } from "@gbot/server";

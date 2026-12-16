@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The HTTP and WebSocket API of `gbot serve`. See "The gbot server" in docs/PROGRAMMERS_MANUAL.md.
 import { randomBytes, timingSafeEqual } from "node:crypto";

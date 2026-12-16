@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Memory across restarts, offline. In the first run the owner tells the agent about themselves; it saves a profile,
 // logs the day and keeps a note. The server stops. In the second run, on the same storage, the profile is in the

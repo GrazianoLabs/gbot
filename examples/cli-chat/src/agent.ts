@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // An agent module for the gbot CLI: `gbot chat <this file>` hosts the default export.
 import { defineAgent } from "@gbot/sdk";

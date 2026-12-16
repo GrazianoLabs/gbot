@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // An MCP server on the agent's own machine. With `runOn: "computer"`, gbot starts the server's `command` inside the
 // machine over SSH at its first call, runs its `install` once (the machine's disk keeps what it installed), and gives

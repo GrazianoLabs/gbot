@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Everything an agent's computer offers through milestone 3, on one machine: a shell and files (pi-durable's coding
 // tools), Claude's browser use and computer use on the same Chrome, a live view of the screen, and snapshot on idle.

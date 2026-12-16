@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // An operations assistant whose tool returns long logs. gbot keeps its context in bounds: output over 8 KB goes to a
 // file (the model reads it with `output_read`), and long conversations are summarized at 70% of the window.

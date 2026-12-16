@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Erasing a customer's conversation. A care desk serves two customers, Ann and Bob, each in a conversation of their
 // own; both tell it a card number. `DELETE /v1/users/ann/conversation` erases Ann's: the report counts what went, her

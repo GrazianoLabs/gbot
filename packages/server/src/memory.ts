@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Layered memory: what the agent keeps between conversations. A core profile and the last few days' logs are in every
 // prompt, a scratchpad holds notes that expire, long-term notes are searched with SQLite full-text search, and

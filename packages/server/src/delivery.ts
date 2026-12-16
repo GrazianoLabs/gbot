@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Durable delivery of what the email and Telegram channels send: each reply or notification is a pi-durable task, so it
 // is sent after a restart and retried after a failed send. See "Delivery" in docs/PROGRAMMERS_MANUAL.md.

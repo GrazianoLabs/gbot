@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Live activity of one conversation, for clients that watch an agent work: `gbot attach` and any WebSocket client of
 // `/v1/events?live=1`. pi-durable keeps a live document per conversation (`pi.live`: the run, the partial answer as it

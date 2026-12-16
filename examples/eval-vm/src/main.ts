@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Evaluate an agent on clean machines (src/suite.ts): two cases, two samples each, every sample on its own copy of a
 // machine prepared once, graded by commands run on that machine after the agent is done.

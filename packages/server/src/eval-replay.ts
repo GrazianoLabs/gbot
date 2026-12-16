@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Replay live traffic: the owners' messages from an agent's live turns, as eval cases that other models answer again.
 // Run on several teacher models with k samples each, the replays multiply a few dozen live requests into enough

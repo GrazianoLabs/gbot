@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The audit trail of one agent: who changed what about it, and when. Each event is an entry in a conversation of
 // its own, which nothing else writes to and erasure never touches, and carries the hash of the event before it, so a

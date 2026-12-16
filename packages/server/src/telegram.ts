@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The Telegram channel: Telegram posts each update for the bot to a webhook, or gbot asks for them (long polling), and
 // the Bot API sends the agent's answers. See "Telegram" in docs/PROGRAMMERS_MANUAL.md.

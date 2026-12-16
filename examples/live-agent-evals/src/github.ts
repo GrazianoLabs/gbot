@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // A stand-in for GitHub's MCP server in read-only mode (toolsets repos, issues and pull_requests), with one made-up
 // repository. The tools have the names gbot gives the live server's tools (`mcp__github__<tool>`), so what the model

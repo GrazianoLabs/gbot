@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Evaluate a support agent with an LLM judge and a NeMo Gym verifier (src/suite.ts): three customer emails, two
 // samples each. This starts gym/server.py, a resources server in Python, and grades each reply with its /verify too;

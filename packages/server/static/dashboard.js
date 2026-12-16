@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The gbot dashboard: one page over the server's HTTP and WebSocket API. It keeps the token in this tab (or, when
 // asked, in localStorage), and every number on it comes from a `/v1/agents/<name>/...` route. Text from the agent and

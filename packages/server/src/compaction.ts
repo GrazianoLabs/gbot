@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Context management: when the agent's context fills up, older turns are summarized (by Haiku unless the config names
 // another model) and the last turns stay word for word; long tool output goes to a file, and the model gets a preview

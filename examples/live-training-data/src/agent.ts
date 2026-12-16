@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // A shop's assistant on Claude, whose live turns become training data for an open-weights model.
 import { defineAgent } from "@gbot/sdk";

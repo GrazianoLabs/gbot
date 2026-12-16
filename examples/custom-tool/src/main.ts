@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Give an agent its own tool. Each tool call runs as a durable task: its intent is stored before `execute()` runs.
 // Uses Anthropic when ANTHROPIC_API_KEY is set, otherwise a faux model scripted to call the tool once. The storage is

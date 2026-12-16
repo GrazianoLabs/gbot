@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Postgres storage against a real database, when GBOT_TEST_POSTGRES_URL names one; skipped otherwise,
 // including in CI. The conformance suite is pi-durable's own, the one its SQLite and memory storages pass.

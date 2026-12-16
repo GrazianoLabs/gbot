@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The email channel on a mailbox of its own: mail read over IMAP (a fake client), answers sent over SMTP (a real SMTP
 // server on localhost), the sender checked against the mail server's Authentication-Results.

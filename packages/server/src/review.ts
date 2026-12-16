@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Shell-command auto-review: each `bash` call, and each call of a tool marked with `requireReview()`, is checked before
 // it runs. Static rules allow plainly read-only commands and deny plainly dangerous ones; a small model reviews the

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Graders that ask someone else: an LLM judge that scores a sample against a rubric, and a NeMo Gym resources server's
 // `/verify`. See "Judges and Gym verifiers" in docs/PROGRAMMERS_MANUAL.md.

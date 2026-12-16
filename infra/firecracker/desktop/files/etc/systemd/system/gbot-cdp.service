@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+# Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 
 [Unit]
 Description=gbot desktop: proxy from port 9223 to Chrome's DevTools on 127.0.0.1:9222

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // MCP tools, offline. A recipes MCP server runs over HTTP with a bearer token, as a remote server would. The agent gets
 // its tools as mcp__recipes__*: it looks up a recipe (read-only, so it runs at once) and adds the ingredients to the

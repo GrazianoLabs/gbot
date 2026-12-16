@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // A small assistant whose turns are exported as NeMo Gym rollouts.
 import { defineAgent } from "@gbot/sdk";

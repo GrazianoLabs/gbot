@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // An eval suite graded by others: an LLM judge scores a support agent's replies against a rubric (Claude Sonnet 5.5
 // by default), and a NeMo Gym resources server's /verify (gym/server.py, Python) checks that each reply quotes the

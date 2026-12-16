@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+# Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 
 """Render gbot's SFT export into prompt/completion rows for training an open-weights model.
 

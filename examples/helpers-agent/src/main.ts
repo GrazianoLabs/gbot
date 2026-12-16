@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Helpers: the agent delegates to sub-agents with its `helper` tool. Asked about two things, it starts two helpers in
 // the background (one from the config's `researcher` profile, one `general`) and answers at once; each helper's answer

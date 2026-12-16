@@ -1,5 +1,5 @@
 #!/bin/sh
-# Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+# Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 #
 # Opens Chrome for Testing on the desktop as the agent user: gbot-chrome [URL...]
 # Run as root, as the agent's bash tool is, it starts Chrome as a systemd service of its own and returns at once, so

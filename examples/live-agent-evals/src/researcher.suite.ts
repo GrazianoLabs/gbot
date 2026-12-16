@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // An eval suite for researcher, the live agent from multi-agent: careful answers that say how sure they are, short
 // enough to read on a phone, including a question nobody can answer, a false premise, a follow-up and an email. It

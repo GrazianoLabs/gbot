@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // A real computer use agent: Claude works a desktop the way a person does, by looking at screenshots and using the
 // mouse and keyboard, with no shell and no browser API. The task: open Chrome from the panel and fill in a sign-up

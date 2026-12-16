@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The config for running this agent for real: `pnpm --filter @gbot/example-approval-agent serve`. Approval requests
 // go to the owner on Telegram (with Approve and Deny buttons); set it up as in the manual's "Telegram" section.

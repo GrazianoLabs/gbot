@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // A durable reminder that survives a server restart. The first server schedules it and stops before it is due; a second
 // server opens the same storage and the stored sleep wakes the task. No model is called.

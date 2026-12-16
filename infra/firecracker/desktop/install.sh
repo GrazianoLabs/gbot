@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+# Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 #
 # Runs as root inside the build VM that `setup.sh desktop` boots on a copy of the tools image. setup.sh copies this
 # directory to /var/tmp/gbot-desktop, with Chrome for Testing's chrome-linux64.zip next to this script.

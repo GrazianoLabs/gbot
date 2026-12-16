@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // A durability eval: a billing agent with two tools that must act once. `send_invoice` is marked replay-safe but is
 // not: run again after a crash, it sends a second invoice. `charge` is safe to replay because it checks the ledger by

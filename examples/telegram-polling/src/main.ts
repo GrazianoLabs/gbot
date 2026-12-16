@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Telegram without a webhook, offline: with `telegram.polling`, the server asks the Bot API for updates
 // (`getUpdates`) instead of waiting for Telegram to post them, so it needs no public URL, tunnel or secret. This

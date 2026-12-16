@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // What both suites share: graders for the format the live agents promise, and the scripted model that plays an agent
 // offline, one step per request.

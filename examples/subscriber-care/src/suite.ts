@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The care agent's eval suite, in a simulated world with the CRM's real MCP server. Each sample starts from the same
 // CRM data (the case's setup resets it), so samples run one at a time. The cases check the fixes, the credit policy

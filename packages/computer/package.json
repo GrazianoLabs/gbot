@@ -4,14 +4,15 @@
 	"private": true,
 	"type": "module",
 	"description": "The agent's computer: execution environments that tools reach through pi-durable's ExecutionEnv",
-	"license": "SEE LICENSE IN COPYRIGHT",
+	"license": "Apache-2.0",
 	"author": "Graziano Labs Corp.",
 	"exports": {
 		".": "./src/index.ts"
 	},
 	"files": [
 		"dist",
-		"COPYRIGHT"
+		"LICENSE",
+		"NOTICE"
 	],
 	"publishConfig": {
 		"exports": {

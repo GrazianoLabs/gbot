@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Erasure: remove one user's conversation from an agent's storage, on request or after it has been idle for a set
 // number of days. pi-durable keeps every entry and has no delete, so the rows are removed beneath it, in the SQL

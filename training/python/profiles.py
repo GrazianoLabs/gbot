@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+# Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 
 """What the trainer needs to know about a model family, in one place: prep.py and train.py take --profile.
 

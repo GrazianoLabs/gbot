@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Replaying live traffic to teacher models. A shop's assistant answers its owner three times on Claude Haiku 5.5; the
 // owner says nothing about the answers. `replaySuite()` turns those live requests into eval cases, and the run answers

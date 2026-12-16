@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Two small suites for the sweep: shop hours, and arithmetic. Both run on whatever model a variant names.
 import { defineAgent } from "@gbot/sdk";

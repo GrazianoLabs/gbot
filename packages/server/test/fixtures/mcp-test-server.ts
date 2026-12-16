@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // A small MCP server for the tests and the mcp-agent example: `lookup` (read-only), `create_note` (a write), and
 // `inject` (output that tries to give orders). `node mcp-test-server.ts` serves it over stdio; `startHttpServer()`

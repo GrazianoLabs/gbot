@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // A cap on what one turn may do. A turn is the work from an input to its answer: a model request, the tools it calls,
 // the next request, and so on. Nothing in pi-durable bounds that loop, so a model that keeps calling tools keeps

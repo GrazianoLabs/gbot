@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The NeMo Gym agent endpoint: `POST /v1/agents/<name>/gym/run` takes a Gym input line, runs it as an eval case on a
 // fresh copy of the agent in a simulated world, and answers with the rollout and its reward, so NeMo Gym can drive a

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The config for running the care agent for real. Start the CRM first (`pnpm crm`, with CRM_TOKEN set), then
 // `pnpm serve`. Subscribers talk to the agent through the operator's app, each with an API token of their own; the

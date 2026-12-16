@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Telemetry, cost and the daily budget, offline. The program plays an OTLP collector (what Honeycomb receives) and
 // prints the spans gbot sends it, reads Prometheus metrics from GET /metrics and the agent's spending from

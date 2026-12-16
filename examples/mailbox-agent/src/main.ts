@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Email from a mailbox of the agent's own, offline: the server reads mail over IMAP (here a fake IMAP client holding
 // three messages) and answers over SMTP (here a real SMTP server on localhost that prints what it gets). No webhook,

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Shell-command auto-review. A scripted agent runs five commands on its computer, and each is reviewed before it
 // runs: `ls` passes the static read-only rule, `cat .env` hits a deny rule, the reviewer allows `touch` and denies a

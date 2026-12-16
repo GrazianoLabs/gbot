@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // A cap on what one turn may do. The agent has a `drawer` tool that always says to look in the next drawer, so a
 // model that trusts it would open drawers forever. `limits: { maxSteps: 3 }` lets a turn make three model requests:

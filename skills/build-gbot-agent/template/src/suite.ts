@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The agent's eval suite. `npm run eval:faux` runs it offline on fauxModels(); `npm run eval` runs it on Claude.
 import type { Context } from "@earendil-works/pi-ai";

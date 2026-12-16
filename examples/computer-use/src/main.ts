@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Let an agent see a screen and work it with the mouse and keyboard: Claude's computer use, through gbot's ComputerUse
 // extension, which runs each action on the agent's computer.

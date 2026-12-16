@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Markdown for the dashboard's chat: the subset models write (headings, paragraphs, bold, italic, strikethrough,
 // inline code, code blocks, lists, quotes, rules, tables and links). `parse` turns text into a small tree and `render`

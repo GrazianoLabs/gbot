@@ -5,7 +5,7 @@ shown, so a killed process resumes where it stopped. An agent gets a model, tool
 channels (HTTP, email, Telegram), an evaluation harness, and a computer of its own (a local directory, or a Firecracker
 microVM on a Linux host with KVM).
 
-Copyright (c) 2026 Graziano Labs Corp. All rights reserved. See `COPYRIGHT`.
+Copyright (c) 2026 Graziano Labs Corp. Licensed under the Apache License, Version 2.0: see `LICENSE` and `NOTICE`.
 
 ## What is in this release
 

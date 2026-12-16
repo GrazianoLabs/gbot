@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The milestone 4 server: the two live agents, mail-assistant (from examples/email-agent) and researcher (from
 // examples/multi-agent), on one server behind a Cloudflare Tunnel. `gbot serve` in this directory (`gbot serve --faux`

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Secrets kept out of the agent's context. The program runs a small API that wants a bearer token, and gives the
 // agent that token as the secret `api`, read from EXAMPLE_API_TOKEN. A scripted agent uses it twice by placeholder:

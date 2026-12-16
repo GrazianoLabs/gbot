@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // What each agent spends: tokens and dollars per day and model, kept in the agent's storage, and an optional daily
 // budget. Over budget, the agent takes no background work (routines, background messages) until the next day, keeps

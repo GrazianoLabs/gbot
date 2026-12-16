@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // A real research agent: Claude browses the web with Chrome on its own desktop VM, through browser use, and writes
 // what it found to a file on that machine with the coding tools. The task: find Firecracker's newest release on

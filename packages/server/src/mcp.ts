@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // MCP servers as the agent's tools. gbot is the MCP client: each tool of a configured server becomes a durable tool
 // named `mcp__<server>__<tool>`. Servers are remote (Streamable HTTP) or, when the config gives a `command`, programs

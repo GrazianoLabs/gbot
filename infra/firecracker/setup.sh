@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+# Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 #
 # Prepare a Linux host with KVM (such as nucbox) to run gbot's Firecracker microVMs, then boot one to prove it works.
 # Run it as your normal user; it calls sudo only for the network step. See "On a new machine" in docs/PROGRAMMERS_MANUAL.md, section 10.

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Vela TV's subscriber care agent. Its CRM tools come from the CRM's MCP server (mcp__crm__*), named in the config;
 // the credit policy is a skill in skills/credit-policy.md.

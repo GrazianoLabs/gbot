@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Training data for an open-weights model from gbot's eval rollouts. An eval suite runs four samples of one case on
 // the open model and two on Claude; each sample's rollout carries its reward. The export then keeps only what the open

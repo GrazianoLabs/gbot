@@ -1,0 +1,8 @@
+gbot
+Copyright (c) 2026 Graziano Labs Corp.
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The third-party packages it depends on, such as pi-durable and pi-ai, keep their own licenses, found in each package.
+training/python/chat_template.qwen3.5.jinja is Unsloth's chat template for Qwen3.5, copied unchanged; it keeps its
+authors' copyright and license.

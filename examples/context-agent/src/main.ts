@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Context management, offline. The agent fetches a 600-line log: the model sees only its start and end, finds the
 // error with output_read, and answers. Then the owner tells it about the servers, one long message at a time, until

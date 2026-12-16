@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // `gbot serve` in this directory runs the on-call agent; `gbot attach` in another terminal follows it.
 import { defineConfig } from "@gbot/server";

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // MCP servers added while the agent runs (`manageMcp`): the list in the storage, its encrypted secrets, the API that
 // edits it and restarts the server in place, and where OAuth sign-ins come back to without a public URL.

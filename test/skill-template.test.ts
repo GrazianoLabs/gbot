@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The build-gbot-agent skill's template must run as the skill says: copied to examples/<name>, it answers offline and
 // its eval suite passes on its scripted model. The copy borrows approval-agent's node_modules, which has the same

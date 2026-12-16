@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // MCP servers the owner adds and removes while the agent runs, through the API, the dashboard or a command such as
 // `ergo mcp`, kept in the agent's storage next to the servers its config names. The list is a JSON file in the format

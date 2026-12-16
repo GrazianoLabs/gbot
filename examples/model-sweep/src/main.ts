@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Comparing a fine-tuned model with the model it started from, and with Claude, on several suites at once.
 // `runSweep()` runs two suites on three models, two samples each, writes one report, and gates the fine-tuned model:

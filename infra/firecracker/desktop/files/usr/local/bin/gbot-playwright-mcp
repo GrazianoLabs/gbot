@@ -1,5 +1,5 @@
 #!/bin/sh
-# Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+# Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 #
 # Playwright's MCP server, over stdio, driving the desktop's Chrome, which `gbot view` shows: gbot-playwright-mcp [ARG...]
 # It opens Chrome with gbot-chrome if it is not open, waits for its DevTools on 127.0.0.1:9222, and connects there.

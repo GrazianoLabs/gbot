@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Feedback on the agent's live turns: the owner's thumbs up or down (Telegram buttons, an email reply of +1 or -1,
 // `POST /v1/feedback`, `/good` and `/bad` in `gbot chat`), implicit signals (an approval granted or denied, a next

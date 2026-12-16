@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Reinforcement learning with verifiable rewards (RLVR), planned offline. An eval suite runs four samples of an open
 // model (scripted here) on a task that needs a tool; its graders give each sample a reward. Grouped by request, the

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Training data from live traffic. A shop's assistant runs on Claude and answers its owner four times: the owner rates
 // one answer, corrects another, and says nothing about the rest. The export then shows each step of turning that

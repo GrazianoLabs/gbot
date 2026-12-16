@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Watch the agent's screen from a browser while it works: startViewServer() serves a page that shows a VNC server's
 // screen through noVNC. Viewers only watch: the server drops their mouse and keyboard unless you pass

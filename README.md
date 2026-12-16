@@ -277,3 +277,8 @@ To host an agent inside your own program instead, open it with `AgentHost.open()
 `startGbot()`; see the [Programmer's Manual](docs/PROGRAMMERS_MANUAL.md#5-hosting-an-agent).
 
 pi-durable, pi-ai and chord are pinned to exact versions because their APIs change without notice.
+
+## License
+
+gbot is licensed under the [Apache License, Version 2.0](LICENSE). Copyright (c) 2026 Graziano Labs Corp.; see
+[NOTICE](NOTICE) for third-party files.

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // One agent definition on several model providers. A server built from the config gets every provider gbot supports
 // (Anthropic, OpenAI, Google, OpenRouter) and the OpenAI-compatible servers listed under `providers`, such as vLLM,

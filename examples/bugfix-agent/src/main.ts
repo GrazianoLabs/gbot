@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // A real coding agent: Claude gets a small project whose tests fail, on a Firecracker microVM of its own, and has to
 // find the bug, fix it, prove the fix with the tests and commit it. Nothing tells it where the bug is. Afterwards this

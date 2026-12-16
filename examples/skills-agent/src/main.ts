@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Skills by domain, offline. The agent has four skills in three directories (finance, travel, writing): two are
 // folders in Claude Code's layout, a SKILL.md with the files it needs, and two are single files. The owner sends an

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The models of an agent's side jobs: helpers, compaction summaries, auto-review and the online feedback judge. Each
 // runs on Claude Haiku 5.5 by default; the config's `models` map picks others, and a job whose Claude default has no

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // OAuth sign-in to an MCP server, per user. The accounts server wants an OAuth token; gbot registers itself with the
 // server's authorization server, and each user signs in in their own browser. Marco, the owner, signs in from the

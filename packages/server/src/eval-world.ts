@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The simulated world of an eval sample: the agent hosted as `gbot serve` hosts it (routines, approvals, send_email,
 // memory, ...), on a clock the runner moves, with SendGrid and Telegram replaced by fakes that record what was sent,

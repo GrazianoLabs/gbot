@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // A small MCP server over stdio: `forecast` (read-only). It wants WEATHER_KEY in its environment, as a real server
 // wants its API key, and refuses to start without it.

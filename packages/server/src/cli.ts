@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // gbot command line.
 //

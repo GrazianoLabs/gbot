@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Keep an agent in Postgres instead of a SQLite file. With GBOT_DATABASE_URL set (a `postgres://` URL) the server keeps
 // the agent in the schema `gbot_example_pg_notes`; a second server is refused while the first holds it, and after a

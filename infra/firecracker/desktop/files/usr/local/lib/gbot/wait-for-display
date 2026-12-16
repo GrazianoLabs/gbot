@@ -1,5 +1,5 @@
 #!/bin/sh
-# Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+# Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 #
 # Waits up to 10 s for the X server on $DISPLAY (default :0) to accept clients.
 display=${DISPLAY:-:0}

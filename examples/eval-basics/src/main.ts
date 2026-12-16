@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Evaluate an agent: run the shop assistant's suite (src/suite.ts) twice per case, each sample on a fresh storage and
 // working directory, grade it, and print the report; then write the suite as NeMo Gym JSONL and read it back.

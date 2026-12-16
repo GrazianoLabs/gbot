@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The offline model for main.ts and the eval suite: it works a case the way Claude does, one step per request, from
 // what the conversation holds so far. It verifies first, diagnoses from the CRM, fixes or escalates, follows the

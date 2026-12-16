@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // My agent: an order desk that looks orders up and never guesses. Tools that change things outside gbot go behind
 // requireApproval() (the manual's section 7, Approvals).

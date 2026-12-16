@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // One server, two agents: `gbot serve` in this directory (`gbot serve --faux` for echo models, offline). Over HTTP each
 // agent answers under /v1/agents/<name>/. With SENDGRID_API_KEY set, both also take email, behind a Cloudflare Tunnel:

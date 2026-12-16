@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // An eval suite for mail-assistant, the live agent from email-agent: emails it answers with a reply body, chat
 // messages it answers briefly, a fact it keeps in memory, a reminder it schedules, and an email it has no tool to send.

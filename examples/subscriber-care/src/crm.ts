@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The CRM of Vela TV, a made-up IPTV service: subscribers, their devices, invoices and entitlements, and what care
 // may do to them. crm-server.ts serves it over MCP. The CRM enforces its own rules, whatever the agent asks:

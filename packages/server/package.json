@@ -4,14 +4,15 @@
 	"private": true,
 	"type": "module",
 	"description": "The gbot server: hosts each agent on its own pi-durable Harness, with channels, routines, memory, and context",
-	"license": "SEE LICENSE IN COPYRIGHT",
+	"license": "Apache-2.0",
 	"author": "Graziano Labs Corp.",
 	"exports": {
 		".": "./src/index.ts"
 	},
 	"files": [
 		"dist",
-		"COPYRIGHT",
+		"LICENSE",
+		"NOTICE",
 		"static"
 	],
 	"publishConfig": {

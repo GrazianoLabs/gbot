@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The config for running this agent for real: `pnpm --filter @gbot/example-context-agent serve`.
 import { defineConfig } from "@gbot/server";

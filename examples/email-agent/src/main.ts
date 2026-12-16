@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The email channel end to end, offline: this program plays both SendGrid (a fake Mail Send API that prints what it
 // is asked to send) and the owner (it posts emails to the server's Inbound Parse webhook, the way SendGrid does).

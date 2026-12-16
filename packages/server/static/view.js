@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The live view page: asks the server whether its token is good and whether viewers may take control, then shows
 // the screen with noVNC, reconnecting whenever the connection drops (for example while the VM restarts).

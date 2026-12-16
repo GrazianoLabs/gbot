@@ -3,7 +3,7 @@ name: build-gbot-agent
 description: Build an agent on gbot in a project that installed the gbot release from its tarballs (@gbot/sdk, @gbot/server, @gbot/computer). Use when asked to create, scaffold, test, evaluate or deploy a gbot agent (defineAgent, gbot.config.ts, gbot serve, gbot chat, gbot attach, gbot eval), or to add tools, approvals, memory, routines, MCP servers, users, channels (HTTP, email, Telegram) or a Firecracker computer to one.
 ---
 
-<!-- Copyright (c) 2026 Graziano Labs Corp. All rights reserved. -->
+<!-- Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0 -->
 
 # Build an agent on gbot
 

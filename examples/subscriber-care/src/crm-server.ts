@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The CRM's MCP server, over Streamable HTTP with a bearer token, as a CRM vendor's endpoint would be. Lookups are
 // marked read-only; the four tools that change the account are not. `node src/crm-server.ts` serves it on

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The config for running this agent for real: `pnpm --filter @gbot/example-feedback-agent serve`. Rate its answers
 // with the Telegram buttons, a +1 or -1 email reply, or `POST /v1/feedback`; then

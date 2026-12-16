@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Graders for eval suites: each scores one sample of a case from 0 to 1 with a reason. See "Evaluating agents" in
 // docs/PROGRAMMERS_MANUAL.md.

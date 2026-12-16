@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // An on-call agent with one slow tool, so there is something to watch: each check takes a few seconds, prints progress
 // as it goes, and stops early when the call is interrupted.

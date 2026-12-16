@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // An assistant that emails other people for the owner with its send_email tool (the config's `email.send` turns it
 // on). Allowlisted addresses go out at once; anyone else waits for the owner's approval.

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // One fine-tuning round, planned offline. An eval suite runs four samples of an open model (scripted here); the turns
 // that scored well become SFT data in the chat shape the trainer's prep step reads (a system message first, a

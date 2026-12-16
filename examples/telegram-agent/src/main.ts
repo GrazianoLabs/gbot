@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The Telegram channel end to end, offline: this program plays both Telegram's Bot API (a fake that prints each
 // message the bot sends) and the owner (it posts updates to the server's webhook, the way Telegram does).

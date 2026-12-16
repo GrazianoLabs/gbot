@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Approval gates end to end, offline. The owner asks for two posts over the HTTP API. Each publish_post call waits
 // for the owner: the first request goes to Telegram (this program plays the Bot API) and the owner taps Approve; the

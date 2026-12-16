@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Routines: a morning briefing from the config, and a reminder the agent schedules itself with its `schedule` tool.
 // The server runs on a clock this program moves, so a day passes in a second: the briefing runs at 08:00, the server

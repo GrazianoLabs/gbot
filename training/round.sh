@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+# Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 #
 # One fine-tuning round of an open-weights model (Qwen3.5 9B by default) on gbot's training data, on the GPU machine:
 # run it there (GBOT_TRAIN_HOST=local, from a gbot checkout), or from another machine over ssh, when it copies gbot's

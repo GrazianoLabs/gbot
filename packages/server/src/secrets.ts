@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Secrets kept out of the agent's context. The config names each secret and the environment variable that holds it;
 // the agent uses it by placeholder (`$GBOT_SECRET_GITHUB`) in the tools allowed to, and never sees the value: shell

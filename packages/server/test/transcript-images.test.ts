@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from "vitest";
 import { conversationTranscript, TRANSCRIPT_IMAGES } from "../src/index.ts";

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Feedback and online evaluation, offline. The owner asks a shop's assistant three things: they rate the first answer
 // with a thumbs up over HTTP, and correct the second ("No, ..."), which counts as an implicit thumbs down. The online

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Telemetry: one adapter for pi-telemetry's contracts that pi-durable, pi-ai and gbot record into. Spans go to an
 // OpenTelemetry collector over OTLP/HTTP (JSON), such as Honeycomb, when one is configured. Metrics are aggregated in

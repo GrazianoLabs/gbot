@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Users at run time. A help desk in front of the agent makes a user for each customer as they arrive:
 // `PUT /v1/users/<name>` gives the customer a conversation of their own, a role and a daily budget, kept in the

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Postgres storage: pi-durable's SQL storage on a Postgres database instead of a SQLite file. pi-durable's
 // `SqliteStorage` talks to a small async database facade; this module implements that facade over one `pg` connection

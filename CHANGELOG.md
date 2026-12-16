@@ -6,6 +6,11 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+- **Apache 2.0.** gbot is open source under the Apache License, Version 2.0: `LICENSE` and `NOTICE` replace
+  `COPYRIGHT` in the repository and in every release file, each source file's header reads
+  `Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0`, and the packages' `license` is
+  `Apache-2.0`.
+
 - **Ergo moved to its own repository.** `agents/ergo`, its release script (`scripts/ergo-release.ts`), its download
   site and its tests now live in a separate repository, with their history, and use gbot's packages from a pinned
   submodule. gbot's releases no longer carry the Ergo tarballs, `scripts/release.ts` no longer takes `--no-ergo`, and

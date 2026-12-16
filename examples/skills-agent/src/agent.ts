@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // An office assistant with a library of skills, each for one domain. Only the skills' names and descriptions are in
 // its prompt; it loads a skill's instructions, and the files that come with it, when a task calls for one.

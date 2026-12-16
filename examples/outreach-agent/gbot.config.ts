@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // The config for running this agent for real: `pnpm --filter @gbot/example-outreach-agent serve`, with SendGrid set
 // up as in the manual's "Email" section. Secrets come from the environment.

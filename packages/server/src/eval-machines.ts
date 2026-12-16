@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
+// Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // Clean computers for eval suites: a machine is prepared once per run, and each sample gets a copy of it, so no
 // sample sees another's files. See "Clean computers" in docs/PROGRAMMERS_MANUAL.md.
