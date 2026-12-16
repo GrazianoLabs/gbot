@@ -14,33 +14,12 @@ importers:
       '@types/node':
         specifier: 22.19.19
         version: 22.19.19
-      marked:
-        specifier: 18.0.11
-        version: 18.0.11
       typescript:
         specifier: 7.0.2
         version: 7.0.2
       vitest:
         specifier: 4.1.12
         version: 4.1.12(@types/node@22.19.19)(vite@8.3.5(@types/node@22.19.19))
-
-  agents/ergo:
-    dependencies:
-      '@earendil-works/pi-ai':
-        specifier: 1.7.0
-        version: 1.7.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.22.1)(zod@4.6.7)
-      '@earendil-works/pi-durable':
-        specifier: 1.7.0
-        version: 1.7.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.22.1)(zod@4.6.7)
-      '@gbot/computer':
-        specifier: workspace:*
-        version: link:../../packages/computer
-      '@gbot/sdk':
-        specifier: workspace:*
-        version: link:../../packages/sdk
-      '@gbot/server':
-        specifier: workspace:*
-        version: link:../../packages/server
 
   examples/approval-agent:
     dependencies:

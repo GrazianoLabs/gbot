@@ -409,32 +409,6 @@ In the repository, the platforms also decide which examples and tests run:
 | Linux or macOS | `pnpm check`; every example without `GBOT_FC`, using `localComputer()` or `testVm()`; `gbot chat`; `gbot serve` with `computer: "local"`; `gbot attach`; `gbot view` pointed at a VNC server it can reach; the tunnel, email and Telegram. CI runs on Linux |
 | Linux x86_64 with KVM | `infra/firecracker/setup.sh`, `firecrackerComputer()`, the examples with `GBOT_FC=1`, and the `GBOT_FC_TEST=1` tests. Not macOS, WSL 1 or a container; see [On a new machine](#on-a-new-machine) |
 
-### Ready-made agents
-
-`agents/` holds complete agents to run as they are or start from, outside the examples. Each is a workspace package
-with its own `gbot.config.ts` and README, and an offline run that `test/examples.test.ts` checks.
-
-| Agent | What it is |
-| --- | --- |
-| [ergo](../agents/ergo/README.md) | Ergo, a personal agent that runs in the background and gets better at its owner's work: memory, routines it schedules itself, skills it writes, edits in place and deletes with the owner's approval (a `review` after every 10 messages and a nightly `learn` routine), every version kept, work on a computer of its own, Telegram and email, and the [dashboard](#the-dashboard) |
-
-```bash
-pnpm --filter @gbot/ergo start                           # one day, offline, on a scripted model
-cd agents/ergo && ANTHROPIC_API_KEY=sk-... pnpm serve    # for real; open http://127.0.0.1:8080/dashboard
-agents/ergo/install.sh                                   # install it: ergo setup, then ergo start, status, chat, ...
-```
-
-Ergo's [user manual](../agents/ergo/USER_MANUAL.md) takes its owner through installation, the settings in `.env`,
-Telegram, email, the microVM computer and running it as a service.
-
-Ergo also ships on its own, for people with no checkout: `node scripts/ergo-release.ts` (and the release workflow,
-through `scripts/release.ts`) builds `ergo-<version>-darwin-arm64.tar.gz` and `ergo-<version>-linux-x64.tar.gz`. Each
-holds Ergo compiled to JavaScript with its packages, a pinned Node.js, `install.sh`, the `ergo` command and the
-[user guide](../agents/ergo/USER_GUIDE.md) (`ergo guide` opens it); `--org "<name>"` writes the guide for an
-organization, and `--platform all` adds darwin-x64 and linux-arm64. Installed, `ergo setup` is a configurator that
-checks each setting live (the key, the Telegram bot, the mailbox, Honeycomb), and `ergo update` installs a newer
-release beside the current one, keeping settings and storage (`--rollback` goes back).
-
 ### Building agents with Claude Code
 
 The repository is also a [Claude Code](https://claude.com/claude-code) plugin, named `gbot`, for developers who build
@@ -1211,8 +1185,7 @@ link keeps its address only when it is `http`, `https` or `mailto`, and opens in
 `GET /v1/transcript?images=1`; the newest 20 are kept, and only PNG, JPEG, GIF and WebP. Reach it from other machines as you reach the API, behind a tunnel or on a trusted
 network: see [Reaching the server from the internet](#reaching-the-server-from-the-internet-cloudflare-tunnel).
 
-Example: [ergo](../agents/ergo/README.md), the personal agent, approves the skill it writes through the API,
-as the dashboard's Approve button does. [dashboard-chat](../examples/dashboard-chat/src/main.ts) reads the transcript
+Example: [dashboard-chat](../examples/dashboard-chat/src/main.ts) reads the transcript
 with its screenshot as the chat does; `node src/main.ts --stay` in `examples/dashboard-chat` keeps the server up and
 prints the dashboard's address.
 
@@ -1638,7 +1611,6 @@ does.
 
 Example: [routines](../examples/routines/src/main.ts) runs a weekday briefing and an agent-scheduled reminder on a
 clock it moves by hand, stops the server for two days, and shows that only the latest missed briefing runs.
-[ergo](../agents/ergo/src/main.ts) runs a turn routine after two messages that saves a skill.
 
 ### Reaching the server from the internet: Cloudflare Tunnel
 
@@ -2714,11 +2686,8 @@ pinned and has gone N days without being loaded or written is archived, at start
 its history kept, the day's log says so, and the owner restores it like any deleted skill (which starts its count
 again). Skills from the config's directories are never archived. Off unless set.
 
-<!-- repo-only -->
-To have the agent learn on its own, give it routines that review its work and change its skills:
-[ergo](../agents/ergo/gbot.config.ts) has a `review` [turn routine](#routines) after every 10 of the owner's
-messages and a nightly `learn` routine.
-<!-- /repo-only -->
+To have the agent learn on its own, give it routines that review its work and change its skills: a `review`
+[turn routine](#routines) after every 10 of the owner's messages, and a nightly `learn` routine.
 
 The owner reads and edits memory through the API (`GET /v1/memory`, `PUT /v1/memory/profile`,
 `GET /v1/memory/search?q=`, `GET /v1/memory/notes/:id`, `GET` and `DELETE /v1/memory/skills/:name`, a skill's

@@ -92,8 +92,6 @@ and desktop-agent).
 | [cli-chat](cli-chat/src/agent.ts) | An agent module for the `gbot chat` CLI | `pnpm --filter @gbot/example-cli-chat start` (or `start:faux` offline) |
 
 `test/examples.test.ts` runs every example in CI (cli-chat and `gbot serve` with `--faux`) and checks its output, so
-an example that stops working fails the build. The same file runs the ready-made agents under [agents/](../agents), such as
-[ergo](../agents/ergo/README.md), a personal agent with routines it schedules itself, skills it
-writes and the dashboard (`pnpm --filter @gbot/ergo start`). The Firecracker paths (`GBOT_FC=1`) need a host prepared as in
+an example that stops working fails the build. The Firecracker paths (`GBOT_FC=1`) need a host prepared as in
 [Setting up the Firecracker host](../docs/PROGRAMMERS_MANUAL.md#setting-up-the-firecracker-host). When you add an example, add a row here, a case there, and a section in the
 [Programmer's Manual](../docs/PROGRAMMERS_MANUAL.md).

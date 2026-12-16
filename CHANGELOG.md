@@ -6,6 +6,12 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+- **Ergo moved to its own repository.** `agents/ergo`, its release script (`scripts/ergo-release.ts`), its download
+  site and its tests now live in a separate repository, with their history, and use gbot's packages from a pinned
+  submodule. gbot's releases no longer carry the Ergo tarballs, `scripts/release.ts` no longer takes `--no-ergo`, and
+  the workspace no longer has `agents/`. Installed Ergo releases are unaffected; an Ergo run from a gbot checkout
+  (`~/gbot/agents/ergo`) moves to a checkout of the Ergo repository, as its user manual describes.
+
 - **Copyright.** `COPYRIGHT` states the terms in full, and the copyright line now also heads the CI workflows,
   systemd units, desktop entry, workspace file, Firecracker versions and the download site's Worker config;
   `test/release.test.ts` checks them.

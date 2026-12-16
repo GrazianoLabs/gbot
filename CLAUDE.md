@@ -2,6 +2,8 @@
 
 gbot is a TypeScript server for durable, always-on agents built on pi-durable. Design: `docs/ARCHITECTURE.md`.
 User guide: `docs/PROGRAMMERS_MANUAL.md`.
+Ergo, the self-improving agent built on gbot, lives in its own repository (github.com/marcoeg/ergo), which pins gbot as a
+submodule; a change to a library API Ergo uses needs a matching Ergo pull request after this one merges.
 
 ## Rules
 
@@ -17,12 +19,11 @@ User guide: `docs/PROGRAMMERS_MANUAL.md`.
 - Every source file (`.ts`, `.js`, `.mjs`, `.py`, `.sh`, `.html`, the desktop image's scripts, and config files that
   take comments: `.yml`, `.service`, `.socket`, `.desktop`, `.jsonc`, `.gitignore`, `pnpm-workspace.yaml`,
   `versions.env`) starts with the comment `Copyright (c) 2026 Graziano Labs Corp. All rights reserved.` (after a
-  shebang); `test/release.test.ts` checks it. Not `agents/ergo/.env.example` (setup copies it into the owner's
-  settings), and never a third-party file, which keeps its own copyright (today only Unsloth's Qwen3.5 chat template);
-  name such files in `COPYRIGHT`.
+  shebang); `test/release.test.ts` checks it. Never a third-party file, which keeps its own copyright (today only
+  Unsloth's Qwen3.5 chat template); name such files in `COPYRIGHT`.
 - A release also ships the library alone (`node scripts/release.ts`: compiled package tarballs, Firecracker setup,
   docs bundle). The docs bundle drops `<!-- repo-only -->` ... `<!-- /repo-only -->` blocks, `Example:` paragraphs
-  and links outside the bundled docs: wrap new manual text about examples, Ergo, training scripts or the checkout in
+  and links outside the bundled docs: wrap new manual text about examples, training scripts or the checkout in
   those markers. The manual's "Starter agent" is the skill's `template/` verbatim; a release updates the version in
   the manual's "Installing a release", the starter's `package.json` and `docs/LIBRARY.md`.
 - `skills/build-gbot-agent/` is the Claude Code skill outside developers use to build agents on gbot, shipped as the

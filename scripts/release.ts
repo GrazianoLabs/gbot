@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Graziano Labs Corp. All rights reserved.
 //
-// Build the library release: what a project that uses gbot needs, without the examples, Ergo or the training code.
+// Build the library release: what a project that uses gbot needs, without the examples or the training code.
 //
 //   node scripts/release.ts [<out-dir>]        (default: release/)
 //
@@ -10,8 +10,6 @@
 //   gbot-docs-<v>.tar.gz                                           the programming docs (docs/LIBRARY.md is its README)
 //   gbot-skill-<v>.tar.gz                                          build-gbot-agent/, the Claude Code skill for a project
 //                                                                  that installed the release (docs/library-skill)
-//   ergo-<v>-<platform>.tar.gz                                     Ergo, ready to install, with its own Node
-//                                                                  (scripts/ergo-release.ts; --no-ergo leaves it out)
 //   SHA256SUMS
 // .github/workflows/release.yml runs it and attaches the files to the GitHub release.
 import { execFileSync } from "node:child_process";
@@ -20,12 +18,11 @@ import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildErgo } from "./ergo-release.ts";
 
 const repo = resolve(import.meta.dirname, "..");
 export const PACKAGES = ["sdk", "computer", "server"] as const;
 
-/** Sections of a doc between these markers are about the repository (examples, Ergo, its tooling) and left out. */
+/** Sections of a doc between these markers are about the repository (examples, its tooling) and left out. */
 const REPO_ONLY = /<!-- repo-only -->[\s\S]*?<!-- \/repo-only -->\n?/g;
 
 /** GitHub's anchor for a heading. */
@@ -122,8 +119,7 @@ async function tarball(stage: string, name: string, out: string): Promise<void> 
 async function main(): Promise<void> {
 	const { version } = JSON.parse(await readFile(join(repo, "package.json"), "utf8")) as { version: string };
 	const args = process.argv.slice(2);
-	const ergo = !args.includes("--no-ergo");
-	const out = resolve(args.filter((arg) => arg !== "--no-ergo")[0] ?? join(repo, "release"));
+	const out = resolve(args[0] ?? join(repo, "release"));
 	await rm(out, { recursive: true, force: true });
 	await mkdir(out, { recursive: true });
 	const copyright = join(repo, "COPYRIGHT");
@@ -176,8 +172,6 @@ async function main(): Promise<void> {
 	} finally {
 		await rm(stage, { recursive: true, force: true });
 	}
-
-	if (ergo) await buildErgo(out);
 
 	const sums: string[] = [];
 	for (const file of (await readdir(out)).sort()) {

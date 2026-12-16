@@ -129,10 +129,10 @@ allow its tool, `Y` approve all), Ctrl+D leaves while the agent keeps running. F
 the same; see "Attaching to a running agent" in the manual and `examples/attach-agent`.
 
 `gbot serve` also serves a web dashboard at `/dashboard` on the same port (it asks for the token): chat, approvals,
-routines, skills, memory and spending. For a complete agent that schedules its own routines and writes, improves and
-deletes its own skills (`skill_save`, `skill_edit`, `skill_delete`, every version kept; a `review` routine with
-`everyTurns` and a nightly `learn` routine; `memory.archiveSkillsAfterDays` archives skills left unused unless the
-owner pins them), start from `agents/ergo`.
+routines, skills, memory and spending. An agent that schedules its own routines and writes, improves and deletes its
+own skills uses `skill_save`, `skill_edit` and `skill_delete` (every version kept), a `review` routine with
+`everyTurns` and a nightly `learn` routine, and `memory.archiveSkillsAfterDays` to archive skills left unused unless
+the owner pins them; see "Routines" and "Memory" in the manual.
 
 Default to Claude Haiku 5.5 (`claude-haiku-5-5`), and let `GBOT_MODEL` pick Sonnet 5.5 (`claude-sonnet-5-5`). Do
 not default an agent or example to an Opus model: it costs more and is not needed. Other providers (OpenAI, xAI,

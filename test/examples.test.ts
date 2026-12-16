@@ -1279,34 +1279,3 @@ describe("examples", () => {
 		expect(await step("--wake")).toContain("server 2 found no reminder waiting");
 	});
 });
-
-describe("ready-made agents", () => {
-	it("ergo writes a skill after two messages, edits it in place at night, and serves the dashboard", async () => {
-		const { stdout: out } = await run(process.execPath, ["src/main.ts"], {
-			cwd: join(root, "..", "agents", "ergo"),
-			env: offlineEnv(),
-			timeout: 90_000,
-		});
-		expect(out).toContain('dashboard: 200 "gbot dashboard"');
-		expect(out).toContain("agent: Done: morning-briefing runs on weekdays at 08:00 UTC.");
-		expect(out).toContain("Done\n- Shipped the dashboard.\n- Fixed two bugs in routines.\n\nNext\n- Skills.");
-		expect(out).toMatch(/dashboard: approve skill_save \([A-Z0-9]{4}\)\nowner hears: Saved skill weekly-status\./);
-		expect(out.indexOf("owner hears: Saved skill weekly-status.")).toBeLessThan(out.indexOf("owner: From now on"));
-		expect(out).toMatch(/dashboard: approve skill_edit \([A-Z0-9]{4}\)/);
-		expect(out).toContain("owner hears: Tonight's review: Edited skill weekly-status. Next now comes first.");
-		expect(out).toContain("owner hears: Good morning. Nothing is due today");
-		expect(out).toContain(
-			"routines: learn (config) next 2026-03-03T23:30:00.000Z, morning-briefing (agent) next " +
-				"2026-03-04T08:00:00.000Z, review (config) every 2 messages, 1 to go",
-		);
-		expect(out).toContain(
-			"skills: scheduling (config, loaded 0x), skill-writing (config, loaded 1x), weekly-status (agent, loaded 0x, pinned)",
-		);
-		expect(out).toContain("weekly-status now: 2. Write `Weekly status`, then a `Next` list and a `Done` list");
-		expect(out).toContain(
-			"weekly-status before: 2. Write `Weekly status`, then a `Done` list and a `Next` list, one line per item, " +
-				"in the owner's words. (1 earlier version)",
-		);
-		expect(out).toContain("approvals: skill_edit approved, skill_save approved");
-	});
-});
