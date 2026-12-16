@@ -6,6 +6,10 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+- **Copyright.** `COPYRIGHT` states the terms in full, and the copyright line now also heads the CI workflows,
+  systemd units, desktop entry, workspace file, Firecracker versions and the download site's Worker config;
+  `test/release.test.ts` checks them.
+
 ## 0.5.2 (2026-12-14)
 
 - **One-click approvals.** `gbot attach` (and so `ergo chat`) answers the oldest request waiting with one key: `y`
