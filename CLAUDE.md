@@ -17,8 +17,9 @@ User guide: `docs/PROGRAMMERS_MANUAL.md`.
 - Every source file (`.ts`, `.js`, `.mjs`, `.py`, `.sh`, `.html`, the desktop image's scripts, and config files that
   take comments: `.yml`, `.service`, `.socket`, `.desktop`, `.jsonc`, `.gitignore`, `pnpm-workspace.yaml`,
   `versions.env`) starts with the comment `Copyright (c) 2026 Graziano Labs Corp. All rights reserved.` (after a
-  shebang); `test/release.test.ts` checks it. Not `agents/ergo/.env.example`: setup copies it into the owner's
-  settings.
+  shebang); `test/release.test.ts` checks it. Not `agents/ergo/.env.example` (setup copies it into the owner's
+  settings), and never a third-party file, which keeps its own copyright (today only Unsloth's Qwen3.5 chat template);
+  name such files in `COPYRIGHT`.
 - A release also ships the library alone (`node scripts/release.ts`: compiled package tarballs, Firecracker setup,
   docs bundle). The docs bundle drops `<!-- repo-only -->` ... `<!-- /repo-only -->` blocks, `Example:` paragraphs
   and links outside the bundled docs: wrap new manual text about examples, Ergo, training scripts or the checkout in

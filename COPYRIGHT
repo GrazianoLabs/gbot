@@ -5,3 +5,5 @@ of Graziano Labs Corp., Palo Alto, California. No part of it may be copied, modi
 Graziano Labs Corp. allows in writing.
 
 The third-party packages it depends on, such as pi-durable and pi-ai, keep their own licenses, found in each package.
+training/python/chat_template.qwen3.5.jinja is Unsloth's chat template for Qwen3.5, copied unchanged; it is not
+covered by this notice and keeps its authors' license.

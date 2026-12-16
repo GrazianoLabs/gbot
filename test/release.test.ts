@@ -20,8 +20,8 @@ const DOCS = ["README.md", "PROGRAMMERS_MANUAL.md", "ARCHITECTURE.md", "CHANGELO
 /**
  * Source files: code in a language with comments, the extensionless scripts of the desktop image, and the hand-written
  * config files that take comments (CI workflows, systemd units, the workspace, Firecracker versions, the Worker).
- * Not the lockfile, .nvmrc, the .env.example that setup copies into the owner's settings, or the vendored Qwen chat
- * template.
+ * Not the lockfile, .nvmrc, the .env.example that setup copies into the owner's settings, or third-party files, which
+ * keep their own copyright: the only one is Unsloth's Qwen3.5 chat template (training/python/chat_template.qwen3.5.jinja).
  */
 function isSource(path: string): boolean {
 	return (
