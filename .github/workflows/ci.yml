@@ -11,28 +11,29 @@ jobs:
   check:
     runs-on: ubuntu-latest
     services:
- For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set.# For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set.
- For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set.postgres:
- For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set.  image: public.ecr.aws/docker/library/postgres:16
- For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set.  env:
- For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set.    POSTGRES_PASSWORD: postgres
- For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set.  ports:
- For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set.    - 5432:5432
- For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set.  options: >-
- For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set.    --health-cmd pg_isready
- For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set.    --health-interval 5s
- For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set.    --health-timeout 5s
- For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set.    --health-retries 10
+      # For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set. The official image,
+      # from AWS's public mirror of Docker Hub: Docker Hub refused anonymous pulls from the runner (December 2026).
+      postgres:
+        image: public.ecr.aws/docker/library/postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
- For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set.GBOT_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/postgres
+      GBOT_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/postgres
     steps:
- For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set.- uses: actions/checkout@v4
- For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set.- uses: pnpm/action-setup@v4
- For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set.- uses: actions/setup-node@v4
- For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set.  with:
- For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set.    node-version-file: .nvmrc
- For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set.    cache: pnpm
- For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set.- run: pnpm install --frozen-lockfile
- For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set.- run: pnpm lint
- For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set.- run: pnpm typecheck
- For the Postgres storage tests; they are skipped where GBOT_TEST_POSTGRES_URL is not set.- run: pnpm test
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
