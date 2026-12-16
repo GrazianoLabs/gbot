@@ -2100,7 +2100,8 @@ the agent behaves the same either way and the same conformance tests pass on bot
 - `gbot chat` and `gbot export` with `--config` read the agent from Postgres too.
 
 There is no migration from an existing SQLite file: a new schema starts a new agent. The test suite runs the
-Postgres tests when `GBOT_TEST_POSTGRES_URL` names a database (CI runs a Postgres service), and skips them otherwise.
+Postgres tests when `GBOT_TEST_POSTGRES_URL` names a database, and skips them otherwise. CI does not set it, so run
+them yourself against a database after a storage change.
 
 The [postgres-agent](../examples/postgres-agent/src/main.ts) example asks a question, shows a second open refused,
 restarts the server and finds the conversation; with `GBOT_DATABASE_URL` unset it runs the same steps on SQLite.
