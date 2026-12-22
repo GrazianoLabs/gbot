@@ -3108,6 +3108,51 @@ In your own program, `gbotModels({ providers, refs, onLog })` builds the same ca
 runs the same check. A program that hands `startGbot()` its own `models` skips the check. `gbot eval run --model`
 takes `<provider>/<id>`, such as `--model openai/gpt-5.4-mini`, or a bare Claude ID.
 
+### OpenRouter routing
+
+OpenRouter reaches hundreds of models with one key, and each request can say where it may run. A `providers` entry
+with an `openrouter` field is OpenRouter with settings, under a name of your own; models are then
+`<name>/<OpenRouter model ID>`. Different names give different tiers, such as a private one for sensitive data and a
+light one for background jobs:
+
+```typescript
+export default defineConfig({
+	providers: {
+		"openrouter-private": { openrouter: { routing: { zdr: true, data_collection: "deny" } } },
+		"openrouter-fast": { openrouter: { routing: { sort: "throughput" } } },
+		"openrouter-light": {
+			openrouter: { autoRouter: { allowedModels: ["google/gemini-3*-flash*", "openai/gpt-6-luna"], costTier: "low" } },
+		},
+	},
+	agent,
+	model: { provider: "openrouter-private", modelId: "google/gemini-3.7-flash" },
+	models: { compaction: { provider: "openrouter-light", modelId: "openrouter/auto" } },
+});
+```
+
+| Setting | Sent as | What it does |
+| --- | --- | --- |
+| `routing` | `provider` | OpenRouter's provider routing: `zdr: true` (only endpoints with zero data retention), `data_collection: "deny"`, `sort` (`price`, `throughput` or `latency`), `only`, `ignore`, `order`, `allow_fallbacks`, `require_parameters`, `quantizations`, `max_price`, `preferred_min_throughput`, `preferred_max_latency` |
+| `autoRouter` | the `auto-router` plugin | For `openrouter/auto` (and `openrouter/auto-beta`): `allowedModels` and `excludedModels` take patterns such as `google/*`; `costTier` is `low`, `medium`, `high`, `xhigh` or `max` |
+| `fallbacks` | `models` | Model IDs to try in order when the chosen one fails |
+| `baseUrl` | | Another OpenRouter address, such as `https://eu.openrouter.ai/api/v1` for in-region routing |
+
+All entries use `OPENROUTER_API_KEY`. Settings on the OpenRouter account or on the key (guardrails: zero data
+retention per model group, budgets, allowed models) can only make a request stricter, so put the rules that must hold
+there, and use these settings to choose within them.
+
+Every OpenRouter model, on the built-in `openrouter` provider too, also takes OpenRouter's routing variants:
+`:nitro` (the fastest provider, which may bill at a priority rate), `:floor` (the cheapest) and `:exacto` (the
+providers best at tool calls), as in `openai/gpt-6-luna:nitro`. A request is priced by the model that answered it, so
+a router such as `openrouter/auto`, whose catalog price is 0, and a fallback model count against the budget at the
+price of the model that did the work. Through OpenRouter, Claude runs with zero data retention only on Amazon Bedrock
+and Google Vertex, and the Auto Router does not run on the EU address.
+
+<!-- repo-only -->
+Example: [openrouter-routing](../examples/openrouter-routing/src/main.ts) runs one agent on three OpenRouter tiers
+against a stand-in for OpenRouter and prints what each request carried and what it cost.
+<!-- /repo-only -->
+
 ### A model per job
 
 Besides the agent's own turns, four jobs call a model. Each runs on Claude Haiku 5.5 when the server has it and its
@@ -4637,6 +4682,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `resolveJobModels`, `JOBS`, `DEFAULT_JOB_MODELS` | `(models, agentModel, configured?) => Promise<Record<Job, ModelRef>>` | The model each side job runs on ([A model per job](#a-model-per-job)) |
 | `gbotModels`, `checkModels`, `configuredModels` | `({ providers?, refs?, onLog? }) => Promise<Models>`; `(models, uses) => Promise<void>`; `(config) => Promise<Models>` | The models a config runs on, and the start-up check of each agent's model and key ([Model providers](#model-providers)) |
 | `compatibleProvider`, `parseModelRef`, `TESTED_PROVIDERS` | | A pi-ai provider for one OpenAI-compatible server; `provider/id` to a model reference; the tested providers and their key variables |
+| `openRouterProvider`, `isOpenRouterSettings`, `baseModelId`, `OPENROUTER_VARIANTS`, `AUTO_ROUTER_COST_TIERS` | `(id?, settings?) => Provider` | OpenRouter under a name, with `OpenRouterSettings` sent on every request; whether a `providers` entry is one; a model ID without `:nitro`, `:floor` or `:exacto` ([OpenRouter routing](#openrouter-routing)) |
 | `echoModels`, `anthropicModels` | `() => { models, model }`; `() => Models` | The offline echo model of `--faux`; Claude from `ANTHROPIC_API_KEY` |
 | `AgentHostOptions.extensions` | `Extension[]` | Extra extensions installed and selected next to the agent's own |
 | `AgentHostOptions.now`, `.setTimer` | pi-durable `HarnessOptions` | A fake clock for tests; `startGbot()` takes them too |

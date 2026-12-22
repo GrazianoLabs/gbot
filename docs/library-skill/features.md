@@ -63,6 +63,7 @@ For each thing an agent may need: the section of [PROGRAMMERS_MANUAL.md](PROGRAM
 | MCP servers the owner adds while the agent runs (API, dashboard) | Adding servers while the agent runs | `manageMcp: true` |
 | An MCP server inside the agent's computer | On the agent's machine | `mcp` |
 | OpenAI, Grok, OpenRouter or your own server | 9. Models, Model providers | `model` |
+| OpenRouter tiers: zero data retention, Auto Router, provider sort, fallbacks | 9. Models, OpenRouter routing | `providers.<name>.openrouter` |
 | A different model for compaction, review or helpers | A model per job | `compaction.model`, `review.model`, `helpers` |
 
 ## The agent's computer

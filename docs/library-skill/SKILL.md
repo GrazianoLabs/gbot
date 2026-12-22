@@ -157,7 +157,8 @@ keeps running. From a program, `AttachClient` from `@gbot/server` does the same.
 
 Default to Claude Haiku 5.5 (`claude-haiku-5-5`), and let `GBOT_MODEL` pick Sonnet 5.5 (`claude-sonnet-5-5`). Do not
 default an agent to an Opus model: it costs more and is not needed. Other providers (OpenAI, xAI, OpenRouter, an
-OpenAI-compatible server of your own) are config fields; see "9. Models".
+OpenAI-compatible server of your own) are config fields; see "9. Models". For OpenRouter tiers (zero data retention, the Auto Router, a fast
+provider), see "OpenRouter routing" there.
 
 To run it around the clock, follow "Running gbot on a server" in the manual (systemd user services, a Cloudflare
 Tunnel for email and Telegram webhooks). A machine nothing can reach from the internet, such as a laptop, needs no
