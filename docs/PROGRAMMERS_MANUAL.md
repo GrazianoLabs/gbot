@@ -3143,9 +3143,12 @@ there, and use these settings to choose within them.
 
 Every OpenRouter model, on the built-in `openrouter` provider too, also takes OpenRouter's routing variants:
 `:nitro` (the fastest provider, which may bill at a priority rate), `:floor` (the cheapest) and `:exacto` (the
-providers best at tool calls), as in `openai/gpt-6-luna:nitro`. A request is priced by the model that answered it, so
-a router such as `openrouter/auto`, whose catalog price is 0, and a fallback model count against the budget at the
-price of the model that did the work. Through OpenRouter, Claude runs with zero data retention only on Amazon Bedrock
+providers best at tool calls), as in `openai/gpt-6-luna:nitro`. An explicit Auto Router allowlist must contain at least one pattern.
+Fallback models must be concrete IDs matching the configured inclusions and exclusions, even with a variant suffix.
+Use separate providers for explicit model selection and restricted Auto routing. The Auto list only constrains
+Auto and fallbacks. Valid reported charges take priority over estimates. The final message's `usage.cost.source`
+is `provider`, `catalog` or `unknown`. When available, `estimatedUsd` gives a separate estimate for the responding
+model. An unknown charge triggers a warning and means the budget total is incomplete. Through OpenRouter, Claude runs with zero data retention only on Amazon Bedrock
 and Google Vertex, and the Auto Router does not run on the EU address.
 
 <!-- repo-only -->

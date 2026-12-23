@@ -17,6 +17,46 @@ import { calculateCost, type Provider } from "@earendil-works/pi-ai/models";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 
+import { Type } from "typebox";
+import { Value } from "typebox/value";
+
+const label = Type.String({ pattern: "^\\S+$" });
+const strings = Type.Array(label, { minItems: 1 });
+const metric = Type.Number({ minimum: 0 });
+const optional = Type.Optional;
+const strict = { additionalProperties: false };
+const threshold = Type.Union([
+	metric,
+	Type.Object({ p50: optional(metric), p75: optional(metric), p90: optional(metric), p99: optional(metric) }, strict),
+]);
+const price = optional(Type.Union([metric, Type.String({ pattern: "^[0-9]+([.][0-9]+)?$" })]));
+const sortBy = Type.Union([Type.Literal("price"), Type.Literal("throughput"), Type.Literal("latency")]);
+const routingSchema = Type.Object(
+	{
+		zdr: optional(Type.Boolean()),
+		require_parameters: optional(Type.Boolean()),
+		allow_fallbacks: optional(Type.Boolean()),
+		enforce_distillable_text: optional(Type.Boolean()),
+		data_collection: optional(Type.Union([Type.Literal("deny"), Type.Literal("allow")])),
+		only: optional(strings),
+		order: optional(strings),
+		ignore: optional(Type.Array(label)),
+		quantizations: optional(strings),
+		sort: optional(
+			Type.Union([
+				sortBy,
+				Type.Object({ by: sortBy, partition: optional(Type.Union([Type.Literal("model"), Type.Null()])) }, strict),
+			]),
+		),
+		max_price: optional(
+			Type.Object({ prompt: price, completion: price, image: price, audio: price, request: price }, strict),
+		),
+		preferred_min_throughput: optional(threshold),
+		preferred_max_latency: optional(threshold),
+	},
+	strict,
+);
+
 /** The cost bands of OpenRouter's Auto Router, cheapest first. */
 export const AUTO_ROUTER_COST_TIERS = Object.freeze(["low", "medium", "high", "xhigh", "max"] as const);
 
@@ -62,28 +102,64 @@ export interface OpenRouterProviderSettings {
 
 /** Reject OpenRouter settings that would not work, with a message naming the field. */
 export function validateOpenRouter(settings: OpenRouterSettings, at: string): void {
-	if (settings === null || typeof settings !== "object") throw new TypeError(`${at} must be an object`);
-	const { routing, autoRouter, fallbacks, baseUrl } = settings;
-	if (routing !== undefined && (routing === null || typeof routing !== "object" || Array.isArray(routing))) {
-		throw new TypeError(`${at}.routing must be an object, such as { zdr: true }`);
-	}
-	if (autoRouter !== undefined) {
-		for (const field of ["allowedModels", "excludedModels"] as const) {
-			const list = autoRouter[field];
-			if (list !== undefined && (!Array.isArray(list) || list.some((each) => typeof each !== "string" || !each))) {
-				throw new TypeError(`${at}.autoRouter.${field} must list model patterns, such as "google/*"`);
-			}
-		}
+	if (
+		!Value.Check(
+			Type.Object(
+				{
+					routing: optional(routingSchema),
+					autoRouter: optional(
+						Type.Object(
+							{
+								allowedModels: optional(strings),
+								excludedModels: optional(Type.Array(label)),
+								costTier: optional(label),
+							},
+							strict,
+						),
+					),
+					fallbacks: optional(Type.Array(label)),
+					baseUrl: optional(label),
+				},
+				strict,
+			),
+			settings,
+		)
+	)
+		throw new TypeError(`${at}: invalid OpenRouter settings, routing or model list`);
+	const { autoRouter, fallbacks, baseUrl } = settings;
+	if (autoRouter) {
 		if (autoRouter.costTier !== undefined && !AUTO_ROUTER_COST_TIERS.includes(autoRouter.costTier)) {
 			throw new TypeError(`${at}.autoRouter.costTier must be one of ${AUTO_ROUTER_COST_TIERS.join(", ")}`);
 		}
 	}
-	if (fallbacks !== undefined && (!Array.isArray(fallbacks) || fallbacks.some((each) => typeof each !== "string"))) {
-		throw new TypeError(`${at}.fallbacks must list model IDs, such as "openai/gpt-6-luna"`);
+	for (const id of fallbacks ?? []) {
+		const base = baseModelId(id);
+		if (!/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(base) || base.startsWith("openrouter/") || !permitted(base, autoRouter))
+			throw new TypeError(`${at}.fallbacks: disallowed model ${id}`);
 	}
 	if (baseUrl !== undefined && (typeof baseUrl !== "string" || !/^https?:\/\//.test(baseUrl))) {
 		throw new TypeError(`${at}.baseUrl must be an http(s) URL, such as https://eu.openrouter.ai/api/v1`);
 	}
+}
+
+// Match literal model IDs and "*" wildcards without treating dots or other characters as regex syntax.
+function permitted(id: string, policy?: AutoRouterSettings) {
+	const matches = (pattern: string) => {
+		let offset = 0;
+		const parts = pattern.split("*");
+		if (parts.length === 1) return id === pattern;
+		const first = parts.shift() ?? "";
+		const last = parts.pop() ?? "";
+		if (!id.startsWith(first) || !id.endsWith(last)) return false;
+		offset = first.length;
+		for (const part of parts) {
+			const next = id.indexOf(part, offset);
+			if (next < 0) return false;
+			offset = next + part.length;
+		}
+		return offset <= id.length - last.length;
+	};
+	return (!policy?.allowedModels || policy.allowedModels.some(matches)) && !policy?.excludedModels?.some(matches);
 }
 
 /** The model ID without its routing variants: `openai/gpt-6-luna:nitro` -> `openai/gpt-6-luna`. */
@@ -92,7 +168,7 @@ export function baseModelId(id: string): string {
 	for (;;) {
 		const colon = base.lastIndexOf(":");
 		const suffix = colon < 0 ? "" : base.slice(colon + 1);
-		if (!(suffix in OPENROUTER_VARIANTS)) return base;
+		if (!Object.hasOwn(OPENROUTER_VARIANTS, suffix)) return base;
 		base = base.slice(0, colon);
 	}
 }
@@ -102,6 +178,7 @@ export function baseModelId(id: string): string {
  * `openrouter` provider, plus routing variants and pricing by the model that answered.
  */
 export function openRouterProvider(id = "openrouter", settings: OpenRouterSettings = {}): Provider {
+	validateOpenRouter(settings, id);
 	const base = openrouterProvider() as unknown as Provider;
 	const baseUrl = settings.baseUrl?.replace(/\/+$/, "");
 	const catalog = base.getModels();
@@ -122,7 +199,11 @@ export function openRouterProvider(id = "openrouter", settings: OpenRouterSettin
 		async (sent: unknown, sentModel: Model<Api>) => {
 			const replaced = await outer?.(sent, sentModel);
 			const body = (replaced ?? sent) as Record<string, unknown>;
-			if (body === null || typeof body !== "object") return replaced;
+			if (body === null || typeof body !== "object") throw new TypeError("Invalid OpenRouter payload");
+			if (settings.autoRouter) {
+				if (body.model !== model.id || body.models !== undefined)
+					throw new TypeError("Cannot override a restricted model list");
+			}
 			if (settings.routing !== undefined) {
 				const before = typeof body.provider === "object" && body.provider !== null ? body.provider : {};
 				body.provider = { ...before, ...settings.routing };
@@ -132,7 +213,7 @@ export function openRouterProvider(id = "openrouter", settings: OpenRouterSettin
 				const { allowedModels, excludedModels, costTier } = settings.autoRouter;
 				const plugins = Array.isArray(body.plugins) ? body.plugins : [];
 				body.plugins = [
-					...plugins,
+					...plugins.filter((p) => p?.id !== "auto-router" && p?.id !== "auto-beta-router"),
 					{
 						id: router === "openrouter/auto" ? "auto-router" : "auto-beta-router",
 						...(allowedModels === undefined ? {} : { allowed_models: allowedModels }),
@@ -156,7 +237,7 @@ export function openRouterProvider(id = "openrouter", settings: OpenRouterSettin
 		getModels: () => models,
 		stream: (model, context, options) =>
 			priced(
-				base.stream(model, context, {
+				base.stream({ ...model, provider: "openrouter" }, context, {
 					...options,
 					onPayload: payload(model, options?.onPayload as never),
 				} as typeof options),
@@ -165,7 +246,10 @@ export function openRouterProvider(id = "openrouter", settings: OpenRouterSettin
 			),
 		streamSimple: (model, context, options) =>
 			priced(
-				base.streamSimple(model, context, { ...options, onPayload: payload(model, options?.onPayload as never) }),
+				base.streamSimple({ ...model, provider: "openrouter" }, context, {
+					...options,
+					onPayload: payload(model, options?.onPayload as never),
+				}),
 				model,
 				byId,
 			),
@@ -185,6 +269,8 @@ function priced(
 	void (async () => {
 		try {
 			for await (const event of inner) {
+				if ("partial" in event) event.partial.provider = asked.provider;
+				if (event.type === "error") event.error.provider = asked.provider;
 				if (event.type === "done") reprice(event.message, asked, byId);
 				out.push(event);
 			}
@@ -196,11 +282,27 @@ function priced(
 	return out;
 }
 
-function reprice(message: AssistantMessage, asked: Model<Api>, byId: ReadonlyMap<string, AnyModel>): void {
-	const answered = message.responseModel;
-	if (answered === undefined || baseModelId(answered) === baseModelId(asked.id)) return;
-	const model = byId.get(answered) ?? byId.get(baseModelId(answered));
-	if (model !== undefined) message.usage.cost = calculateCost(model, message.usage);
+export function reprice(message: AssistantMessage, asked: Model<Api>, byId: ReadonlyMap<string, AnyModel>): void {
+	message.provider = asked.provider;
+	const { usage } = message;
+	const answered = baseModelId(message.responseModel ?? asked.id);
+	const model = byId.get(answered);
+	const reported = usage.cost.totalFromProvider === true;
+	const known =
+		model !== undefined &&
+		!answered.startsWith("openrouter/auto") &&
+		!answered.startsWith("~") &&
+		usage.totalTokens > 0;
+	const estimate = known ? calculateCost(model, { ...usage, cost: { ...usage.cost } }) : undefined;
+	if (!reported && estimate) usage.cost = estimate;
+	Object.assign(usage.cost, {
+		source: reported ? "provider" : estimate ? "catalog" : "unknown",
+		estimatedUsd: estimate?.total,
+	});
+	if (!reported && !estimate)
+		process.emitWarning(`Unknown OpenRouter cost for ${answered}. Budget totals are incomplete.`, {
+			code: "GBOT_UNKNOWN_COST",
+		});
 }
 
 function failed(model: Model<Api>, error: unknown): AssistantMessage {

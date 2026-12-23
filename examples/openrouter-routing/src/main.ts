@@ -60,7 +60,12 @@ const fake = createServer((request: IncomingMessage, response: ServerResponse) =
 			id: "gen-1",
 			model: answeredBy,
 			choices: [],
-			usage: { prompt_tokens: 100_000, completion_tokens: 10_000, total_tokens: 110_000 },
+			usage: {
+				...(params.model === "openrouter/auto" ? { cost: 0.012, is_byok: false } : {}),
+				prompt_tokens: 100_000,
+				completion_tokens: 10_000,
+				total_tokens: 110_000,
+			},
 		})}\n\n`;
 		response.writeHead(200, { "content-type": "text/event-stream" });
 		const last = params.messages.at(-1);
