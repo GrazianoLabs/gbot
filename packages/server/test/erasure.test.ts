@@ -86,7 +86,9 @@ describe("erasure", () => {
 		await rm(dir, { recursive: true, force: true });
 	});
 
-	async function start(options: { retention?: RetentionSettings; memory?: boolean } = {}): Promise<Gbot> {
+	async function start(
+		options: { retention?: RetentionSettings; memory?: boolean; now?: () => number } = {},
+	): Promise<Gbot> {
 		gbot = await startGbot(
 			resolveConfig(
 				{
@@ -107,7 +109,7 @@ describe("erasure", () => {
 				},
 				dir,
 			),
-			{ models: scriptedModels(), ...(options.memory ? { storage: new MemoryStorage() } : {}) },
+			{ models: scriptedModels(), now: options.now, ...(options.memory ? { storage: new MemoryStorage() } : {}) },
 		);
 		return gbot;
 	}
@@ -249,13 +251,13 @@ describe("erasure", () => {
 	});
 
 	it("erases conversations that have been idle for the retention period", async () => {
-		// About 20 ms.
-		await start({ retention: { idleDays: 20 / 86_400_000, everyMinutes: 60 } });
+		let now = Date.now();
+		await start({ now: () => now, retention: { idleDays: 20 / 86_400_000, everyMinutes: 60 } });
 		const erasure = (gbot as Gbot).erasure as Erasure;
 		await ask("ann", `my card is ${ANN_SECRET}`);
 		await ask("marco", "an owner's note");
 		expect(await erasure.sweep()).toEqual([]);
-		await new Promise((resolve) => setTimeout(resolve, 60));
+		now += 60;
 		await ask("bob", `mine is ${BOB_SECRET}`);
 		const reports = await erasure.sweep();
 		expect(reports.map((report) => [report.user, report.reason])).toEqual([["ann", "retention"]]);
@@ -264,7 +266,7 @@ describe("erasure", () => {
 		expect(disk).toContain(BOB_SECRET);
 		expect(disk).toContain("an owner's note");
 		// A conversation that is empty has nothing to erase.
-		await new Promise((resolve) => setTimeout(resolve, 60));
+		now += 60;
 		expect((await erasure.sweep()).map((report) => report.user)).toEqual(["bob"]);
 		expect(await erasure.sweep()).toEqual([]);
 	});

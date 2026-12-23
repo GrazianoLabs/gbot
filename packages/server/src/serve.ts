@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // `gbot serve` as a library: one agent, its router, the HTTP and WebSocket API, and optionally the live view.
+
 import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -29,6 +30,7 @@ import { Delivery } from "./delivery.ts";
 import { address, EmailChannel, emailWebhook } from "./email.ts";
 import { Erasure } from "./erasure.ts";
 import { Feedback } from "./feedback.ts";
+import { routeJobs } from "./generation-routing.ts";
 import { GymEndpoint } from "./gym.ts";
 import { Helpers } from "./helpers.ts";
 import { resolveJobModels } from "./jobs.ts";
@@ -385,17 +387,20 @@ async function openAgent(
 		setTimer: options.setTimer,
 		...(users === undefined ? {} : { userOf: (id: unknown) => users.userName(id) }),
 	});
+	const usage = new Usage({ budget: entry.budget, delivery, onLog });
+	const routeJob = routeJobs(models, entry.modelPolicy, () => usage.over);
 	const jobs = await resolveJobModels(models, agent.model, entry.models);
 	const reviewer =
 		entry.review === false
 			? undefined
-			: new Reviewer({ model: jobs.reviewer, ...entry.review, agent, approvals, onLog });
+			: new Reviewer({ routeJob, model: jobs.reviewer, ...entry.review, agent, approvals, onLog });
 	const helpers =
 		entry.helpers === false
 			? undefined
 			: new Helpers({
 					...entry.helpers,
 					agent: agent.name,
+					routed: !!entry.modelPolicy,
 					generalModel: jobs.helpers,
 					// Only the agent talks to its owner and keeps its schedule.
 					exclude: [outbox.extension, routines.extension],
@@ -403,7 +408,7 @@ async function openAgent(
 				});
 	const limits = entry.limits === undefined ? undefined : new Limits(entry.limits, { onLog });
 	const memory = configuredMemory(config, entry, approvals, options.now);
-	const compaction = configuredCompaction(config, entry, onLog, jobs.compaction);
+	const compaction = configuredCompaction(config, entry, onLog, jobs.compaction, routeJob);
 	if (users !== undefined) memory?.useUsers(users);
 	// Where the owner hears about approvals, a used-up budget and replies to the agent's emails.
 	const ownerEmails = users === undefined ? (entry.email?.owners ?? []) : users.users.owners.flatMap((u) => u.email);
@@ -429,7 +434,7 @@ async function openAgent(
 						return own;
 					},
 				});
-	const usage = new Usage({ budget: entry.budget, delivery, onLog });
+
 	const storage =
 		typeof options.storage === "function"
 			? await options.storage(agent.name)
@@ -437,6 +442,8 @@ async function openAgent(
 	// Read at every use: the thresholds follow the model the agent runs on now, which `redefine()` can change.
 	let running: AgentHost | undefined;
 	const host = await AgentHost.open({
+		modelPolicy: entry.modelPolicy,
+		overBudget: () => usage.over,
 		agent,
 		storage,
 		models,
@@ -510,6 +517,7 @@ async function openAgent(
 			? undefined
 			: new Feedback({
 					...entry.feedback,
+					routeJob,
 					...(entry.feedback?.judge === undefined
 						? {}
 						: { judge: { model: jobs.feedbackJudge, ...entry.feedback.judge } }),

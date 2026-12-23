@@ -18,6 +18,8 @@ export interface ModelRoute {
 	readonly minContext?: number;
 }
 export interface ModelPolicy {
+	readonly routines?: Readonly<Record<string, ModelRoute>>;
+	readonly timeoutMs?: number;
 	readonly catalog: Readonly<Record<string, ModelCandidate>>;
 	readonly openWeightsOnly?: boolean;
 	readonly requireZdr?: boolean;
@@ -29,14 +31,25 @@ export interface ModelPolicy {
 const key = (ref: ModelRef) => JSON.stringify([ref.provider, ref.modelId]);
 const refOf = ({ provider, modelId }: ModelRef): ModelRef => ({ provider, modelId });
 
-/** Resolve ordered candidates. Only the first is dispatched until durable retries are enabled. */
+/** Resolve ordered candidates. Validate each candidate before the host opens. */
 export function compilePolicy(entry: AgentConfig, providers: ProviderSettings = {}, models?: Models) {
 	const policy = entry.modelPolicy;
 	if (policy === undefined) return { entry, refs: [] as ModelRef[] };
 	const error = (detail: string) => new TypeError(`agent ${entry.agent.name} modelPolicy: ${detail}`);
 	if (!policy?.routes?.primary || !policy.catalog) throw error("catalog and primary route required");
 	for (const field of Object.keys(policy))
-		if (!["catalog", "routes", "openWeightsOnly", "localOnly", "localProviders", "requireZdr"].includes(field))
+		if (
+			![
+				"catalog",
+				"routes",
+				"routines",
+				"timeoutMs",
+				"openWeightsOnly",
+				"localOnly",
+				"localProviders",
+				"requireZdr",
+			].includes(field)
+		)
 			throw error(`unknown field ${field}`);
 	const roles = new Set<string>(["primary", ...JOBS]);
 	const refs: ModelRef[] = [];
@@ -50,7 +63,7 @@ export function compilePolicy(entry: AgentConfig, providers: ProviderSettings = 
 	if (policy.localProviders !== undefined && !Array.isArray(policy.localProviders))
 		throw error("localProviders must be a list");
 	const desktop = entry.agent.extensions?.some((e) => e.tools?.some((t) => t.name === "left_click"));
-	function route(role: Job | "primary", spec: ModelRoute): ModelRef {
+	function route(role: string, spec: ModelRoute): ModelRef {
 		if (!Array.isArray(spec?.order) || !spec.order.length) throw error(`empty route ${role}`);
 		if (spec.minContext !== undefined && (!Number.isSafeInteger(spec.minContext) || spec.minContext < 1))
 			throw error("invalid minContext");
@@ -90,7 +103,10 @@ export function compilePolicy(entry: AgentConfig, providers: ProviderSettings = 
 			if (models) {
 				const model = models.getModel(item.provider, item.modelId);
 				if (!model) throw error(`unavailable model ${alias}`);
-				if ((spec.images || (role === "primary" && desktop)) && !model.input.includes("image"))
+				if (
+					(spec.images || ((role === "primary" || role.startsWith("routine/")) && desktop)) &&
+					!model.input.includes("image")
+				)
 					throw error(`${alias} lacks image input`);
 				if (model.contextWindow < (spec.minContext ?? 0)) throw error(`${alias} has insufficient context`);
 			}
@@ -101,6 +117,20 @@ export function compilePolicy(entry: AgentConfig, providers: ProviderSettings = 
 		return candidates[0]!;
 	}
 	const primary = route("primary", policy.routes.primary);
+	if (
+		policy.timeoutMs !== undefined &&
+		(!Number.isSafeInteger(policy.timeoutMs) || policy.timeoutMs < 1 || policy.timeoutMs > 2147483647)
+	)
+		throw error("invalid timeoutMs");
+	if (
+		policy.routines !== undefined &&
+		(!policy.routines || typeof policy.routines !== "object" || Array.isArray(policy.routines))
+	)
+		throw error("invalid routines");
+	for (const [name, spec] of Object.entries(policy.routines ?? {})) {
+		if (!entry.routines?.some((r) => r.name === name)) throw error(`unknown routine ${name}`);
+		route(`routine/${name}`, spec);
+	}
 	if (
 		entry.compaction &&
 		entry.compaction.model === null &&

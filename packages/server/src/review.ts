@@ -4,6 +4,7 @@
 // it runs. Static rules allow plainly read-only commands and deny plainly dangerous ones; a small model reviews the
 // rest and answers allow, deny or ask, and "ask" goes to the owner through the approval gates. The verdict is stored
 // with the call, so a rerun after a restart never reviews it again. See "Auto-review" in docs/PROGRAMMERS_MANUAL.md.
+
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
 import {
@@ -20,6 +21,7 @@ import {
 import { type AgentDefinition, agentExtensions, approvalOf, reviewOf } from "@gbot/sdk";
 import type { AgentHost } from "./agent-host.ts";
 import { type Approvals, refused } from "./approvals.ts";
+import type { JobCompletion } from "./generation-routing.ts";
 
 export type ReviewVerdict = "allow" | "deny" | "ask";
 
@@ -45,6 +47,7 @@ export interface ReviewSettings {
 }
 
 export interface ReviewerOptions extends ReviewSettings {
+	readonly routeJob?: JobCompletion;
 	readonly agent: AgentDefinition;
 	/** Where "ask" goes. Tools these gates already gate are not reviewed: the owner sees every call anyway. */
 	readonly approvals: Approvals;
@@ -177,7 +180,7 @@ export class Reviewer {
 		tool: string,
 		args: JsonObject,
 		reason: string,
-		api: Pick<ToolExecutionApi, "models" | "env" | "conversationId">,
+		api: Pick<ToolExecutionApi, "models" | "env" | "conversationId" | "memo" | "taskId" | "now">,
 		context: Context,
 	): Promise<Review> {
 		const command = tool === "bash" && typeof args.command === "string" ? args.command : undefined;
@@ -202,7 +205,9 @@ export class Reviewer {
 		});
 		try {
 			const now = Date.now();
-			const message = await api.models.completeSimple(
+			const complete =
+				this.options.routeJob?.("reviewer", api, context) ?? api.models.completeSimple.bind(api.models);
+			const message = await complete(
 				model,
 				{
 					messages: [
@@ -213,7 +218,7 @@ export class Reviewer {
 				{ maxTokens: 300, cacheRetention: "none", signal },
 			);
 			const text = message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
-			const parsed = parseReview(text);
+			const parsed = message.stopReason === "stop" ? parseReview(text) : undefined;
 			if (parsed !== undefined) return { ...parsed, by: "model" };
 			const why = message.stopReason === "stop" ? "gave no verdict" : (message.errorMessage ?? message.stopReason);
 			return { verdict: "ask", reason: `the reviewer ${why}`, by: "error" };

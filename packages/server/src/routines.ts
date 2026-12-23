@@ -111,7 +111,10 @@ export const RoutineTask = defineTask<RoutineInput, Checkpoint, null>({
 						content: routinePrompt(task.input, at, now, skipped),
 						requestId: `routine:${task.id}:${at}`,
 						whenBusy: "followUp",
-						entry: { kind: "gbot.routine", data: { name: task.input.name, at: new Date(at).toISOString() } },
+						entry: {
+							kind: "gbot.routine",
+							data: { name: task.input.name, source: task.input.source, at: new Date(at).toISOString() },
+						},
 					},
 					context,
 				);
@@ -482,7 +485,7 @@ export class Routines {
 						`send_to_user.\n\n${input.prompt}`,
 					requestId: `routine-turns:${input.name}:${run}`,
 					whenBusy: "followUp",
-					entry: { kind: "gbot.routine", data: { name: input.name, run } },
+					entry: { kind: "gbot.routine", data: { name: input.name, source: input.source, run } },
 				},
 				context,
 			);

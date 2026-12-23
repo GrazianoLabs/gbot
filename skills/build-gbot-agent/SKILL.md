@@ -164,4 +164,4 @@ KVM and run with `GBOT_FC=1`.
   `fauxModels()`.
 - Eval results go to `.eval/` in the package, and storage to `.data/`. Neither is committed.
 
-For deployment-specific model restrictions use `modelPolicy` (manual, chapter 9). Verify licenses and endpoint capabilities before adding aliases. Only the first model of each ordered route runs.
+For deployment-specific model restrictions use `modelPolicy` (manual, chapter 9). Verify licenses and endpoint capabilities before adding aliases. Order the approved aliases by preference. Set modelPolicy.routines for named config schedules. Failover requires confirmed capacity or connection failure before output.

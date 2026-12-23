@@ -92,6 +92,79 @@ describe("routines", () => {
 
 	const morning: RoutineSpec = { name: "morning", cron: "0 8 * * *", timezone: "UTC", prompt: "Brief me." };
 
+	it("deduplicates a turn routine when the submission acknowledgement is lost", async () => {
+		const clock = fakeClock("2026-01-01T07:59:00Z");
+		const specs = [{ name: "daily", everyTurns: 1, prompt: "Summarize." }];
+		const first = await start(clock, specs);
+		const ids: string[] = [];
+		await expect(
+			first.routines.countTurn({
+				submit: async (draft, context) => {
+					ids.push(String(draft.requestId));
+					await first.host.root.submit(draft, context);
+					throw new Error("lost acknowledgement");
+				},
+			}),
+		).rejects.toThrow("lost acknowledgement");
+		await stop();
+		const reopened = await start(clock, specs);
+		await reopened.routines.countTurn({
+			submit: async (draft, context) => {
+				ids.push(String(draft.requestId));
+				return reopened.host.root.submit(draft, context);
+			},
+		});
+		expect(ids).toEqual(["routine-turns:daily:1", "routine-turns:daily:1"]);
+		await until(routineInputs, (items) => items.length > 0, "recovered input");
+		expect(await routineInputs()).toHaveLength(1);
+	});
+
+	it("routes timed and turn-count inputs independently of owner messages", async () => {
+		const clock = fakeClock("2026-01-01T07:59:00Z");
+		const ids = ["chat", "clock", "counter"];
+		const faux = fauxProvider({ provider: "faux", models: ids.map((id) => ({ id })) });
+		const calls: string[] = [];
+		faux.setResponses(
+			ids.concat("chat", "chat").map(() => (_ctx, opts, _state, model) => {
+				calls.push(model.id);
+				return fauxAssistantMessage(String(opts?.maxRetries));
+			}),
+		);
+		const models = createModels();
+		models.setProvider(faux.provider);
+		gbot = await startGbot(
+			resolveConfig({
+				agent,
+				storage: dir,
+				http: { listen: "127.0.0.1:0", token: TOKEN },
+				routines: [morning, { name: "review", everyTurns: 2, prompt: "Review." }],
+				modelPolicy: {
+					catalog: Object.fromEntries(ids.map((modelId) => [modelId, { provider: "faux", modelId }])),
+					routes: { primary: { order: ["chat"] } },
+					routines: { morning: { order: ["clock"] }, review: { order: ["counter"] } },
+				},
+			}),
+			{ models, now: clock.now, setTimer: clock.setTimer },
+		);
+		clock.set("2026-01-01T08:00:01Z");
+		await until(
+			async () => calls,
+			(x) => x.length >= 1,
+			"timer",
+		);
+		const ask = async () => gbot!.router.wait(gbot!.router.accept({ channel: "http", text: 'Routine "review"' }));
+		await ask();
+		await ask();
+		await until(
+			async () => calls,
+			(x) => x.length >= 4,
+			"counter",
+		);
+		await ask();
+		expect(calls).toEqual(["clock", "chat", "chat", "counter", "chat"]);
+		expect(gbot.host.agent.model.modelId).toBe("chat");
+	});
+
 	it("runs a config routine when it is due, as a background input", async () => {
 		const clock = fakeClock("2026-01-01T07:59:00Z");
 		await start(clock, [morning]);

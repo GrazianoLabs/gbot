@@ -5,12 +5,15 @@
 // message that reads like a correction), and an opt-in nightly judge of a sample of the day's turns. They are kept in
 // the agent's storage, keyed by the turn they judge, and the rollout export turns them into each turn's `reward`. See
 // "Feedback and online evaluation" in docs/PROGRAMMERS_MANUAL.md.
+
 import { createHash } from "node:crypto";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
 import type { Models } from "@earendil-works/pi-ai/models";
 import { defineDoc, type ModelRef } from "@earendil-works/pi-durable";
 import type { AgentHost } from "./agent-host.ts";
 import type { ApprovalRequest } from "./approvals.ts";
+import type { JobCompletion } from "./generation-routing.ts";
 import { type Criterion, judgeRollout } from "./judges.ts";
 import { exportRollouts, type Rollout } from "./rollouts.ts";
 import type { MessageRouter } from "./router.ts";
@@ -46,6 +49,7 @@ export type TurnFeedback = {
 };
 
 type Store = {
+	attempts?: Record<string, Record<string, JsonValue>>;
 	turns: Record<string, TurnFeedback>;
 	/** Days the online judge has done, `YYYY-MM-DD`, newest last. */
 	judged: string[];
@@ -99,6 +103,7 @@ export interface FeedbackSettings {
 }
 
 export interface FeedbackOptions extends FeedbackSettings {
+	readonly routeJob?: JobCompletion;
 	/** The agent's name, for the online judge's rollouts. */
 	readonly agent: string;
 	/** The models the online judge uses. */
@@ -350,8 +355,31 @@ export class Feedback {
 			const ref = { entry: rollout.gbot.input_entry_id };
 			if (judged.has(refKey(ref)) || !sampled(rollout, sample)) continue;
 			if (this.overBudget()) break;
+			// The nightly judge has no pi-durable task. Use a first-write journal per input.
+			const id = `judge/${ref.entry}`;
+			const complete = this.options.routeJob?.(
+				"feedbackJudge",
+				{
+					taskId: id,
+					now: () => this.now(),
+					memo: (async (key: string, ...rest: unknown[]) => {
+						if (rest.length === 1)
+							return (await host.harness.snapshot(FeedbackDoc, context))?.attempts?.[id]?.[key];
+						return host.root.commit(async (tx) => {
+							const doc = await tx.doc(FeedbackDoc);
+							doc.attempts ??= {};
+							doc.attempts[id] ??= {};
+							const journal = doc.attempts[id];
+							journal[key] ??= rest[0] as JsonValue;
+							return JSON.parse(JSON.stringify(journal[key]));
+						}, context);
+					}) as import("@earendil-works/pi-durable").HookApi["memo"],
+				},
+				context,
+			);
 			const verdict = await judgeRollout(rollout, settings.rubric ?? DEFAULT_ONLINE_RUBRIC, models, {
 				model: settings.model ?? DEFAULT_ONLINE_JUDGE_MODEL,
+				complete,
 			});
 			costUsd += verdict.costUsd;
 			this.options.budget?.charge(verdict.costUsd, verdict.model);
@@ -360,6 +388,11 @@ export class Feedback {
 				{ score: verdict.score, kind: "judge", source: "judge", note: verdict.reason },
 				context,
 			);
+			if (complete)
+				await host.root.commit(async (tx) => {
+					const doc = await tx.doc(FeedbackDoc);
+					if (doc.attempts) delete doc.attempts[id];
+				}, context);
 			count++;
 		}
 		await host.root.commit(async (tx) => {

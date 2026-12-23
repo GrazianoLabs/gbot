@@ -84,6 +84,7 @@ import { firecrackerMachine } from "./eval-machines.ts";
 import { replaySuite } from "./eval-replay.ts";
 import { runSweep } from "./eval-sweep.ts";
 import { DEFAULT_ONLINE_RUBRIC, Feedback, type TurnRef, thumbs } from "./feedback.ts";
+import { routeJobs } from "./generation-routing.ts";
 import { Helpers } from "./helpers.ts";
 import { DEFAULT_JUDGE_MODEL, judgeUnrated } from "./judges.ts";
 import { compilePolicy, scopedModels } from "./model-policy.ts";
@@ -368,10 +369,12 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 		tools: [...(entry.approvals?.tools ?? []), ...(mcp?.gated ?? [])],
 		alwaysAsk: [...(entry.approvals?.alwaysAsk ?? []), ...(mcp?.destructive ?? [])],
 	});
+	const routeJob = routeJobs(activeModels, entry.modelPolicy);
 	const reviewer =
 		entry.review === false
 			? undefined
 			: new Reviewer({
+					routeJob,
 					model: jobs?.reviewer,
 					...entry.review,
 					agent,
@@ -381,12 +384,13 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 	// With email.send, the agent keeps its send_email tool here; what it sends goes out when the server runs again.
 	const delivery = new Delivery();
 	const memory = configuredMemory(config, entry, approvals);
-	const compaction = configuredCompaction(config, entry, undefined, jobs?.compaction);
+	const compaction = configuredCompaction(config, entry, undefined, jobs?.compaction, routeJob);
 	const outbox = new Outbox();
 	const helpers =
 		entry.helpers === false
 			? undefined
 			: new Helpers({
+					routed: !!entry.modelPolicy,
 					generalModel: jobs?.helpers,
 					...entry.helpers,
 					agent: agent.name,
@@ -401,6 +405,7 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 			? undefined
 			: new SendEmail({ ...entry.email.send, owner: address(owner), delivery, approvals });
 	const host = await AgentHost.open({
+		modelPolicy: entry.modelPolicy,
 		agent,
 		storage: await openAgentStorage(config, agent.name),
 		models: activeModels,
