@@ -338,6 +338,7 @@ export {
 	type Skill,
 	type SkillVersion,
 } from "./memory.ts";
+export type { ModelCandidate, ModelPolicy, ModelRoute } from "./model-policy.ts";
 export { type RefreshingTokenOptions, refreshingToken } from "./oauth.ts";
 export {
 	AUTO_ROUTER_COST_TIERS,

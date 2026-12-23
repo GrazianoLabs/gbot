@@ -56,6 +56,8 @@ For each thing an agent may need: the section of [PROGRAMMERS_MANUAL.md](PROGRAM
 
 ## MCP and models
 
+For approved aliases and capability checks see chapter 9, Model policy (`modelPolicy`).
+
 | Need | Manual section | Config fields or exports |
 | --- | --- | --- |
 | MCP servers over HTTP or stdio | MCP servers | `mcp` |

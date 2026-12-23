@@ -86,6 +86,7 @@ import { runSweep } from "./eval-sweep.ts";
 import { DEFAULT_ONLINE_RUBRIC, Feedback, type TurnRef, thumbs } from "./feedback.ts";
 import { Helpers } from "./helpers.ts";
 import { DEFAULT_JUDGE_MODEL, judgeUnrated } from "./judges.ts";
+import { compilePolicy, scopedModels } from "./model-policy.ts";
 import { checkModels, gbotModels, parseModelRef } from "./providers.ts";
 import { Reviewer } from "./review.ts";
 import {
@@ -263,8 +264,11 @@ async function models(config: ResolvedConfig, values: Values): Promise<{ config:
 		const echo = echoModels();
 		const faux =
 			config.agents === undefined
-				? { ...config, model: echo.model }
-				: { ...config, agents: config.agents.map((entry) => ({ ...entry, model: echo.model })) };
+				? { ...config, modelPolicy: undefined, model: echo.model }
+				: {
+						...config,
+						agents: config.agents.map((entry) => ({ ...entry, modelPolicy: undefined, model: echo.model })),
+					};
 		return { config: faux, models: echo.models };
 	}
 	try {
@@ -346,8 +350,10 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 	if (values.agent === undefined && entries.length > 1) {
 		console.error(`gbot: the config has several agents; talking to ${entry.agent.name} (--agent <name> picks one)`);
 	}
-	const agent = configuredAgent(entry);
-
+	const compiled = compilePolicy(entry, config.providers, chosen.models);
+	const activeModels = scopedModels(chosen.models, compiled.refs);
+	const jobs = entry.modelPolicy ? compiled.entry.models : undefined;
+	const agent = configuredAgent(compiled.entry);
 	await mkdir(config.storage, { recursive: true });
 	const storagePath = agentStorageName(config, agent.name);
 	const env = configuredComputer(config, entry);
@@ -365,16 +371,27 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 	const reviewer =
 		entry.review === false
 			? undefined
-			: new Reviewer({ ...entry.review, agent, approvals, onLog: (line) => console.error(`gbot: ${line}`) });
+			: new Reviewer({
+					model: jobs?.reviewer,
+					...entry.review,
+					agent,
+					approvals,
+					onLog: (line) => console.error(`gbot: ${line}`),
+				});
 	// With email.send, the agent keeps its send_email tool here; what it sends goes out when the server runs again.
 	const delivery = new Delivery();
 	const memory = configuredMemory(config, entry, approvals);
-	const compaction = configuredCompaction(config, entry);
+	const compaction = configuredCompaction(config, entry, undefined, jobs?.compaction);
 	const outbox = new Outbox();
 	const helpers =
 		entry.helpers === false
 			? undefined
-			: new Helpers({ ...entry.helpers, agent: agent.name, exclude: [outbox.extension, routines.extension] });
+			: new Helpers({
+					generalModel: jobs?.helpers,
+					...entry.helpers,
+					agent: agent.name,
+					exclude: [outbox.extension, routines.extension],
+				});
 	const owner =
 		entry.users === undefined
 			? entry.email?.owners?.[0]
@@ -386,9 +403,9 @@ async function chat(modulePath: string | undefined, values: Values): Promise<num
 	const host = await AgentHost.open({
 		agent,
 		storage: await openAgentStorage(config, agent.name),
-		models: chosen.models,
+		models: activeModels,
 		env,
-		settings: { compaction: compaction?.settings(agent.model, chosen.models) ?? { enabled: false } },
+		settings: { compaction: compaction?.settings(agent.model, activeModels) ?? { enabled: false } },
 		// Deliveries the server stored wait here for their channel, and go out when the server runs again.
 		extensions: [
 			outbox.extension,
@@ -636,12 +653,17 @@ async function exportJudge(values: Values) {
 	const config = existsSync(configFile) ? await loadConfig(configFile) : undefined;
 	const entries = config === undefined ? [] : agentConfigs(config);
 	const entry = values.agent === undefined ? entries[0] : entries.find((e) => e.agent.name === values.agent);
+	const policyJudge = entry?.modelPolicy
+		? compilePolicy(entry, config?.providers).entry.models?.feedbackJudge
+		: undefined;
 	const feedback = entry?.feedback;
 	const settings = feedback === false || feedback === undefined ? undefined : feedback.judge;
 	const model =
 		values["judge-model"] !== undefined
 			? parseModelRef(values["judge-model"])
-			: (settings?.model ?? DEFAULT_JUDGE_MODEL);
+			: (settings?.model ?? policyJudge ?? DEFAULT_JUDGE_MODEL);
+	if (policyJudge && (model.modelId !== policyJudge.modelId || model.provider !== policyJudge.provider))
+		throw new Error("Judge override conflicts with modelPolicy");
 	const models = await gbotModels({
 		providers: config?.providers,
 		refs: [model],
@@ -967,11 +989,13 @@ async function evalCommand(sub: string | undefined, target: string | undefined, 
 		fauxModels?: () => { models: Models; model?: { provider: string; modelId: string } };
 	};
 	let replayRefs: ModelRef[] | undefined;
+	let replayScope: ModelRef[] = [];
 	if (sub === "replay") {
 		const replay = await replayFromValues(values);
 		if (typeof replay === "number") return replay;
 		module = { default: replay.suite };
 		replayRefs = replay.refs;
+		replayScope = replay.scope;
 	} else module = (await import(pathToFileURL(resolve(target as string)).href)) as typeof module;
 	const suite = module.default ?? module.suite;
 	if (suite === undefined || typeof suite.name !== "string" || !Array.isArray(suite.cases)) {
@@ -991,7 +1015,7 @@ async function evalCommand(sub: string | undefined, target: string | undefined, 
 	};
 	let chosen: { models: Models; model?: { provider: string; modelId: string } };
 	if (values.faux) chosen = module.fauxModels?.() ?? echoModels();
-	else if (values.model !== undefined) {
+	else if (values.model !== undefined && !replayScope.length) {
 		// `--model provider/id`, or a bare Claude model ID.
 		const model = parseModelRef(values.model);
 		// Your own servers come from the `providers` of the config file, when there is one.
@@ -1006,6 +1030,8 @@ async function evalCommand(sub: string | undefined, target: string | undefined, 
 		const providers = existsSync(configFile) ? (await loadConfig(configFile)).providers : undefined;
 		const refs = [
 			...replayRefs,
+			...replayScope,
+			...(values.model ? [parseModelRef(values.model)] : []),
 			...(values.variants ?? "")
 				.split(",")
 				.map((name) => name.trim())
@@ -1013,12 +1039,15 @@ async function evalCommand(sub: string | undefined, target: string | undefined, 
 				.map((name) => resolveVariant(suite, name).model)
 				.filter((ref): ref is ModelRef => ref !== undefined),
 		];
-		const models = await gbotModels({ providers, refs, onLog: (line) => console.error(`gbot: ${line}`) });
+		const models = scopedModels(
+			await gbotModels({ providers, refs, onLog: (line) => console.error(`gbot: ${line}`) }),
+			replayScope,
+		);
 		await checkModels(
 			models,
 			refs.map((ref) => ({ where: "--variants", ref })),
 		);
-		chosen = { models };
+		chosen = { models, ...(values.model ? { model: parseModelRef(values.model) } : {}) };
 	} else if (!process.env.ANTHROPIC_API_KEY) {
 		console.error("ANTHROPIC_API_KEY is not set. Set it, pass --model <provider>/<id>, or pass --faux.");
 		return 2;
@@ -1071,7 +1100,9 @@ async function evalCommand(sub: string | undefined, target: string | undefined, 
  * The suite `gbot eval replay` runs: the agent's live turns from the server or its storage (`--since`, `--until`,
  * `--user`), as cases for the config's agent, with the models it needs.
  */
-async function replayFromValues(values: Values): Promise<{ suite: Suite; refs: ModelRef[] } | number> {
+async function replayFromValues(
+	values: Values,
+): Promise<{ suite: Suite; refs: ModelRef[]; scope: ModelRef[] } | number> {
 	const configFile = resolve(values.config ?? CONFIG_FILE);
 	const config = await loadConfig(configFile);
 	const entries = agentConfigs(config);
@@ -1080,6 +1111,8 @@ async function replayFromValues(values: Values): Promise<{ suite: Suite; refs: M
 		console.error(`gbot: the config has no agent ${values.agent ?? ""}`);
 		return 2;
 	}
+	const compiled = compilePolicy(entry, config.providers);
+	const policyJudge = entry.modelPolicy ? compiled.entry.models?.feedbackJudge : undefined;
 	const machine = values.machine;
 	if (machine !== undefined && machine !== "local" && machine !== "firecracker")
 		throw new Error(`--machine is local or firecracker, not ${machine}`);
@@ -1101,9 +1134,11 @@ async function replayFromValues(values: Values): Promise<{ suite: Suite; refs: M
 	const judgeModel =
 		values["judge-model"] !== undefined
 			? parseModelRef(values["judge-model"])
-			: (feedback?.model ?? DEFAULT_JUDGE_MODEL);
+			: (feedback?.model ?? policyJudge ?? DEFAULT_JUDGE_MODEL);
+	if (policyJudge && (judgeModel.modelId !== policyJudge.modelId || judgeModel.provider !== policyJudge.provider))
+		throw new Error("Judge override conflicts with modelPolicy");
 	const agent = configuredAgent(entry);
-	const { agent: _agent, computer: _computer, model: _model, ...settings } = entry;
+	const { agent: _agent, computer: _computer, model: _model, modelPolicy: _policy, ...settings } = compiled.entry;
 	const suite = replaySuite(loaded.rollouts, {
 		agent,
 		judgeModel,
@@ -1114,7 +1149,7 @@ async function replayFromValues(values: Values): Promise<{ suite: Suite; refs: M
 		...(machine === "firecracker" ? { machine: firecrackerMachine() } : {}),
 	});
 	console.error(`gbot: replaying ${suite.cases.length} live turns of ${loaded.name} from ${loaded.source}`);
-	return { suite, refs: [agent.model, judgeModel] };
+	return { suite, refs: [agent.model, judgeModel], scope: compiled.refs };
 }
 
 async function sweepCommand(modules: readonly string[], values: Values): Promise<number> {
@@ -1141,11 +1176,13 @@ async function sweepCommand(modules: readonly string[], values: Values): Promise
 		fauxModels ??= module.fauxModels;
 	}
 	const refs: ModelRef[] = [];
+	let replayScope: ModelRef[] = [];
 	if (values.replay === true) {
 		const replay = await replayFromValues(values);
 		if (typeof replay === "number") return replay;
 		suites.push(replay.suite);
-		refs.push(replay.refs[1] as ModelRef);
+		replayScope = replay.scope;
+		refs.push(replay.refs[1] as ModelRef, ...replayScope);
 	}
 	let gate: { baseline: string; candidate: string; maxDrop?: number } | undefined;
 	if (values.gate !== undefined) {
@@ -1174,7 +1211,10 @@ async function sweepCommand(modules: readonly string[], values: Values): Promise
 				if (ref !== undefined) refs.push(ref);
 			}
 		}
-		models = await gbotModels({ providers, refs, onLog: (line) => console.error(`gbot: ${line}`) });
+		models = scopedModels(
+			await gbotModels({ providers, refs, onLog: (line) => console.error(`gbot: ${line}`) }),
+			replayScope,
+		);
 		await checkModels(
 			models,
 			refs.map((ref) => ({ where: "--variants", ref })),

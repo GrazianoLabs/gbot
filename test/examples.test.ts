@@ -76,6 +76,7 @@ describe("examples", () => {
 			GEMINI_API_KEY: "",
 			GBOT_COMPAT_URL: undefined,
 		});
+		expect(out).toContain("policy: local calculator");
 		expect(out).toContain("local (local/qwen3-14b): 2 + 3 = 5");
 		expect(out).toContain("server got /v1/chat/completions model=qwen3-14b");
 		expect(out).toContain("local usage today: 2 requests, 240 input tokens");

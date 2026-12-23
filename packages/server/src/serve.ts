@@ -38,6 +38,7 @@ import type { Mcp } from "./mcp.ts";
 import { oauthWebhook } from "./mcp-oauth.ts";
 import type { ManagedMcp } from "./mcp-servers.ts";
 import type { Memory } from "./memory.ts";
+import { compilePolicy, scopedModels } from "./model-policy.ts";
 import { agentSchema, openPostgres } from "./postgres.ts";
 import { checkModels, gbotModels, type ModelUse } from "./providers.ts";
 import { Reviewer } from "./review.ts";
@@ -207,6 +208,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 	}
 	await mkdir(config.storage, { recursive: true });
 	const models = options.models ?? (await configuredModels(config, options.onLog));
+	const prepared = entries.map((entry) => compilePolicy(entry, config.providers, models));
 	const telemetry =
 		options.telemetry ??
 		new GbotTelemetry({
@@ -237,7 +239,8 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 		}
 	};
 	try {
-		for (const entry of entries) opened.push(await openAgent(config, entry, models, options, telemetry));
+		for (const { entry, refs } of prepared)
+			opened.push(await openAgent(config, entry, scopedModels(models, refs), options, telemetry));
 		const webhooks: Webhook[] = [];
 		const mail = opened.flatMap((agent) => (agent.email === undefined ? [] : [agent.email]));
 		const secrets = [...new Set(mail.flatMap((channel) => channel.inboundSecret ?? []))];
@@ -656,10 +659,14 @@ function localRoots(config: ResolvedConfig, agent: string, user: string, perUser
  * any agent opens, when an agent's model does not exist or its provider has no key.
  */
 export async function configuredModels(config: GbotConfig, onLog?: (line: string) => void): Promise<Models> {
-	const uses = agentConfigs(config).flatMap(modelUses);
+	const uses = agentConfigs(config).flatMap((entry) => {
+		const compiled = compilePolicy(entry, config.providers);
+		return [...modelUses(compiled.entry), ...compiled.refs.map((ref) => ({ where: "modelPolicy", ref }))];
+	});
 	const models = await gbotModels({ providers: config.providers, refs: uses.map((use) => use.ref), onLog });
 	await checkModels(models, uses);
-	for (const entry of agentConfigs(config)) checkComputerUse(models, entry);
+	for (const entry of agentConfigs(config))
+		checkComputerUse(models, compilePolicy(entry, config.providers, models).entry);
 	return models;
 }
 

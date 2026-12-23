@@ -19,6 +19,7 @@ import { Mcp, type McpComputer, type McpOptions, type McpServerSettings } from "
 import { OAUTH_CALLBACK_PATH, OAuthStore } from "./mcp-oauth.ts";
 import { ManagedMcp, managedMcpFile } from "./mcp-servers.ts";
 import { Memory, type MemoryOptions, type MemorySettings } from "./memory.ts";
+import { compilePolicy, type ModelPolicy } from "./model-policy.ts";
 import { type ProviderSettings, validateProviders } from "./providers.ts";
 import type { ReviewSettings } from "./review.ts";
 import { type RoutineSpec, routineInput } from "./routines.ts";
@@ -53,6 +54,8 @@ export interface AgentConfig {
 	 * agent's own model when Haiku has no key. A job's own setting, such as `review.model`, wins over this.
 	 */
 	readonly models?: JobModels;
+	/** Ordered, approved inference routes. Replaces model and models when present. */
+	readonly modelPolicy?: ModelPolicy;
 	/** The agent's computer. Default `"local"`: a directory per conversation under `<storage>/computer`. */
 	readonly computer?: ComputerSetting;
 	/**
@@ -279,6 +282,7 @@ export function agentConfigs(config: GbotConfig): readonly AgentConfig[] {
 		agent,
 		model,
 		models,
+		modelPolicy,
 		computer,
 		computerPerUser,
 		router,
@@ -306,6 +310,7 @@ export function agentConfigs(config: GbotConfig): readonly AgentConfig[] {
 			agent,
 			model,
 			models,
+			modelPolicy,
 			computer,
 			computerPerUser,
 			router,
@@ -477,7 +482,11 @@ export function oauthBase(config: ResolvedConfig): string {
 
 /** The agent as configured: its model replaced by `model` when set. */
 export function configuredAgent(config: AgentConfig): AgentDefinition {
-	return config.model === undefined ? config.agent : Object.freeze({ ...config.agent, model: config.model });
+	const policy = config.modelPolicy;
+	const alias = policy?.routes.primary.order[0];
+	const selected = alias === undefined ? undefined : policy?.catalog[alias];
+	const model = selected ? { provider: selected.provider, modelId: selected.modelId } : config.model;
+	return model === undefined ? config.agent : Object.freeze({ ...config.agent, model });
 }
 
 /**
@@ -507,6 +516,7 @@ function validate(config: GbotConfig, where: string): void {
 				"agent",
 				"model",
 				"models",
+				"modelPolicy",
 				"computer",
 				"computerPerUser",
 				"router",
@@ -547,6 +557,7 @@ function validate(config: GbotConfig, where: string): void {
 	for (const entry of agentConfigs(config)) {
 		const label = config.agents === undefined ? where : `${where}: agent ${entry?.agent?.name ?? "?"}`;
 		validateAgent(entry, label);
+		compilePolicy(entry, config.providers);
 		if (names.has(entry.agent.name)) throw new TypeError(`${where}: two agents are named ${entry.agent.name}`);
 		names.add(entry.agent.name);
 		const from = entry.email?.from?.trim().toLowerCase();
