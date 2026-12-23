@@ -173,6 +173,24 @@ export function baseModelId(id: string): string {
 	}
 }
 
+// pi-ai 1.7.0 predates this model. Prefer its native entry when the SDK catches up.
+// Snapshot of openrouter.ai/api/v1/models, 2026-12-23. Prices are USD per million tokens.
+// No separate cache prices were published, so estimate cached input at the input rate.
+const qwen4: Model<"openai-completions"> = {
+	type: "chat",
+	id: "qwen/qwen4-35b-a3b",
+	name: "Qwen: Qwen4 35B A3B",
+	api: "openai-completions",
+	baseUrl: "https://openrouter.ai/api/v1",
+	provider: "openrouter",
+	reasoning: true,
+	input: ["text", "image"],
+	cost: { input: 0.02, output: 0.15, cacheRead: 0.02, cacheWrite: 0.02 },
+	contextWindow: 1_048_576,
+	maxTokens: 65_536,
+	compat: { thinkingFormat: "openrouter", supportsStrictMode: true, sendSessionAffinityHeaders: true },
+};
+
 /**
  * OpenRouter as a pi-ai provider under `id`, with `settings` sent on every request. With no settings it is the plain
  * `openrouter` provider, plus routing variants and pricing by the model that answered.
@@ -181,7 +199,8 @@ export function openRouterProvider(id = "openrouter", settings: OpenRouterSettin
 	validateOpenRouter(settings, id);
 	const base = openrouterProvider() as unknown as Provider;
 	const baseUrl = settings.baseUrl?.replace(/\/+$/, "");
-	const catalog = base.getModels();
+	const catalog = [...base.getModels()];
+	if (!catalog.some((model) => model.id === qwen4.id)) catalog.push(qwen4);
 	const byId = new Map(catalog.map((model) => [model.id, model]));
 	const models: Model<Api>[] = [];
 	for (const model of catalog) {
