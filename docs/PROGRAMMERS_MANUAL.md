@@ -3152,14 +3152,50 @@ is `provider`, `catalog` or `unknown`. When available, `estimatedUsd` gives a se
 model. An unknown charge triggers a warning and means the budget total is incomplete. Through OpenRouter, Claude runs with zero data retention only on Amazon Bedrock
 and Google Vertex, and the Auto Router does not run on the EU address.
 
-Select Qwen4 35B A3B with `model: { provider: "openrouter", modelId: "qwen/qwen4-35b-a3b" }`
-or use the same ID with a named OpenRouter provider for enforced routing settings. The catalog
-supports text, images and tool calls. Individual endpoints may have smaller context limits.
-Catalog prices are estimates. OpenRouter's reported cost takes priority.
+#### Qwen4 35B A3B with strict routing
+
+Use the catalog ID `qwen/qwen4-35b-a3b`. The built-in provider accepts this ID. For strict routing,
+define a named provider and point your existing agent at it. Supply `OPENROUTER_API_KEY` through the environment.
+
+```typescript
+export default defineConfig({
+  agent,
+  model: { provider: "openrouter-strict", modelId: "qwen/qwen4-35b-a3b" },
+  providers: {
+    "openrouter-strict": {
+      openrouter: {
+        routing: {
+          zdr: true,
+          data_collection: "deny",
+          require_parameters: true,
+          allow_fallbacks: false,
+        },
+      },
+    },
+  },
+});
+```
+
+This requests zero data retention, denies data collection and requires endpoints to support
+the request parameters. OpenRouter provider fallback is disabled. A gbot model policy can
+separately specify alternate models. This example selects just one. If no eligible endpoint
+can serve the request, check account permissions and endpoint availability before retrying.
+Catalog prices are estimates. Reported charges take priority.
 
 <!-- repo-only -->
-Example: [openrouter-routing](../examples/openrouter-routing/src/main.ts) runs one agent on four OpenRouter tiers
-against a stand-in for OpenRouter and prints what each request carried and what it cost.
+From the repository root, run the [calculator example](../examples/openrouter-routing/src/main.ts).
+It uses a local stand-in even when a key is present. Check the printed model ID and all four
+routing fields. The offline answer should be `2 + 3 = 5` after one call to the local add tool.
+
+```bash
+pnpm --filter @gbot/example-openrouter-routing start --qwen4
+# Billable. First supply OPENROUTER_API_KEY through your secret manager.
+pnpm --filter @gbot/example-openrouter-routing start --qwen4 --live
+```
+
+Omitting `--qwen4` runs all four agents, including Auto Router, which has an allowlist
+and no explicit ZDR requirement in this example. Use `--qwen4` for a strict single-model test.
+The example removes temporary agent storage on exit.
 <!-- /repo-only -->
 
 ### Model policy

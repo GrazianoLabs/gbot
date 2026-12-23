@@ -6,6 +6,9 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+- Run the OpenRouter example offline by default, even when a key is set. Select the strict Qwen4 route
+  with `--qwen4` and explicitly add `--live` for billable requests.
+
 - Add `qwen/qwen4-35b-a3b` to the built-in and named OpenRouter catalogs, including routing variants.
 
 - The offline routines example recognizes completed tool calls after a memory update on restart and sends the reminder once.

@@ -1,14 +1,14 @@
 // Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
-// OpenRouter with routing: four tiers of one agent, each on a `providers` entry that is OpenRouter with settings.
+// OpenRouter with routing: four calculator agents, each on a `providers` entry that is OpenRouter with settings.
 //   - `openrouter-private` sends `provider: { zdr: true, data_collection: "deny" }`: only endpoints that keep no data.
 //   - `openrouter-light` runs `openrouter/auto`, the Auto Router, limited to a list of cheap models. The request is
 //     priced by the model the router picked, so it counts against the budget.
-//   - the Qwen4 tier calls Qwen4 35B A3B with zero data retention.
+//   - the Qwen4 tier requires ZDR and parameter support, denies data collection and disables provider fallback.
 //   - the fast tier asks for `openai/gpt-6-luna:nitro`, a routing variant: the fastest provider of that model.
 //
-// Offline, the program plays OpenRouter itself and prints what each request carried. With OPENROUTER_API_KEY set,
-// the same agents ask the real OpenRouter.
+// Run offline by default, even with a key in the environment. Use --qwen4 for just the strict route.
+// Add --live with OPENROUTER_API_KEY to send the selected synthetic requests to OpenRouter.
 
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -87,7 +87,10 @@ const fake = createServer((request: IncomingMessage, response: ServerResponse) =
 	});
 });
 
-const live = Boolean(process.env.OPENROUTER_API_KEY);
+const flags = process.argv.slice(2);
+if (flags.some((flag) => flag !== "--live" && flag !== "--qwen4")) throw new Error("Use --qwen4 and/or --live");
+const live = flags.includes("--live");
+if (live && !process.env.OPENROUTER_API_KEY?.trim()) throw new Error("--live requires OPENROUTER_API_KEY");
 let baseUrl: string | undefined;
 if (!live) {
 	await new Promise<void>((done) => fake.listen(0, "127.0.0.1", done));
@@ -97,7 +100,7 @@ if (!live) {
 const at = baseUrl === undefined ? {} : { baseUrl };
 
 const agents: AgentConfig[] = [
-	{ agent: calculator("qwen4"), model: { provider: "openrouter-private", modelId: "qwen/qwen4-35b-a3b" } },
+	{ agent: calculator("qwen4"), model: { provider: "openrouter-strict", modelId: "qwen/qwen4-35b-a3b" } },
 	{ agent: calculator("private"), model: { provider: "openrouter-private", modelId: "google/gemini-3.7-flash" } },
 	{ agent: calculator("light"), model: { provider: "openrouter-light", modelId: "openrouter/auto" } },
 	{ agent: calculator("fast"), model: { provider: "openrouter-private", modelId: "openai/gpt-6-luna:nitro" } },
@@ -109,6 +112,12 @@ const gbot = await startGbot(
 		storage,
 		http: { listen: "127.0.0.1:0" },
 		providers: {
+			"openrouter-strict": {
+				openrouter: {
+					...at,
+					routing: { zdr: true, data_collection: "deny", require_parameters: true, allow_fallbacks: false },
+				},
+			},
 			"openrouter-private": { openrouter: { ...at, routing: { zdr: true, data_collection: "deny" } } },
 			"openrouter-light": {
 				openrouter: {
@@ -117,7 +126,7 @@ const gbot = await startGbot(
 				},
 			},
 		},
-		agents,
+		agents: flags.includes("--qwen4") ? agents.filter((entry) => entry.agent.name === "qwen4") : agents,
 	}),
 	{ onLog: (line) => console.log(line) },
 );
