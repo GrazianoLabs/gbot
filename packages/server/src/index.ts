@@ -340,6 +340,15 @@ export {
 } from "./memory.ts";
 export { type RefreshingTokenOptions, refreshingToken } from "./oauth.ts";
 export {
+	AUTO_ROUTER_COST_TIERS,
+	type AutoRouterSettings,
+	baseModelId,
+	OPENROUTER_VARIANTS,
+	type OpenRouterProviderSettings,
+	type OpenRouterSettings,
+	openRouterProvider,
+} from "./openrouter.ts";
+export {
 	agentSchema,
 	expand,
 	openPostgres,
@@ -353,6 +362,7 @@ export {
 	checkModels,
 	compatibleProvider,
 	gbotModels,
+	isOpenRouterSettings,
 	type ModelUse,
 	type ProviderSettings,
 	parseModelRef,

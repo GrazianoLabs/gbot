@@ -6,6 +6,15 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+- **OpenRouter routing.** A `providers` entry can be OpenRouter with settings, under a name of your own:
+  `providers: { "openrouter-zdr": { openrouter: { routing: { zdr: true } } } }`, then
+  `model: { provider: "openrouter-zdr", modelId: "google/gemini-3.7-flash" }`. Settings: `routing` (OpenRouter's
+  `provider` object: zero data retention, `data_collection`, `sort`, `only`, `max_price` and the rest), `autoRouter`
+  (`allowedModels`, `excludedModels`, `costTier` for `openrouter/auto`), `fallbacks` and `baseUrl` (such as the EU
+  endpoint). Every OpenRouter model, on the built-in `openrouter` provider too, also takes the routing variants
+  `:nitro`, `:floor` and `:exacto`, and a request is priced by the model that answered it, so `openrouter/auto` and
+  fallbacks count against the budget (they counted $0 before). New example `openrouter-routing`.
+  Validate routing and fallback restrictions before sending. Prefer reported costs, retain estimates and flag unknown charges.
 - **Apache 2.0.** gbot is open source under the Apache License, Version 2.0: `LICENSE` and `NOTICE` replace
   `COPYRIGHT` in the repository and in every release file, each source file's header reads
   `Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0`, and the packages' `license` is

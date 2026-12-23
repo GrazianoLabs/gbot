@@ -8,9 +8,9 @@ import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completio
 import { createModels, createProvider, type Models, type MutableModels } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
-import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import { xaiProvider } from "@earendil-works/pi-ai/providers/xai";
 import type { ModelRef } from "@earendil-works/pi-durable";
+import { type OpenRouterProviderSettings, openRouterProvider, validateOpenRouter } from "./openrouter.ts";
 
 /** The providers gbot registers by default and tests, with the environment variable that holds each one's key. */
 export const TESTED_PROVIDERS: Readonly<Record<string, string>> = Object.freeze({
@@ -54,7 +54,18 @@ export interface CompatibleProviderSettings {
 	readonly models: readonly CompatibleModelSettings[];
 }
 
-export type ProviderSettings = Readonly<Record<string, CompatibleProviderSettings>>;
+/**
+ * The config's `providers`: OpenAI-compatible servers (`baseUrl` and `models`), and OpenRouter with routing settings
+ * (`openrouter`) under a name of your own, such as `openrouter-zdr`.
+ */
+export type ProviderSettings = Readonly<Record<string, CompatibleProviderSettings | OpenRouterProviderSettings>>;
+
+/** Whether a `providers` entry is OpenRouter with settings rather than a server of your own. */
+export function isOpenRouterSettings(
+	settings: CompatibleProviderSettings | OpenRouterProviderSettings,
+): settings is OpenRouterProviderSettings {
+	return typeof settings === "object" && settings !== null && "openrouter" in settings;
+}
 
 const ID = /^[a-z][a-z0-9-]*$/;
 
@@ -67,6 +78,10 @@ export function validateProviders(providers: ProviderSettings, where: string): v
 		if (!ID.test(id)) throw new TypeError(`${at}: a provider's name is lower case letters, digits and dashes`);
 		if (id in TESTED_PROVIDERS || id === "faux") {
 			throw new TypeError(`${at}: ${id} is a built-in provider; give your server another name`);
+		}
+		if (isOpenRouterSettings(settings)) {
+			validateOpenRouter(settings.openrouter, `${at}.openrouter`);
+			continue;
 		}
 		if (typeof settings?.baseUrl !== "string" || !/^https?:\/\//.test(settings.baseUrl)) {
 			throw new TypeError(`${at}.baseUrl must be an http(s) URL, such as http://127.0.0.1:11434/v1`);
@@ -147,9 +162,14 @@ export async function gbotModels(
 	models.setProvider(anthropicProvider());
 	models.setProvider(openaiProvider());
 	models.setProvider(xaiProvider());
-	models.setProvider(openrouterProvider());
-	for (const [id, settings] of Object.entries(options.providers ?? {}))
-		models.setProvider(compatibleProvider(id, settings));
+	models.setProvider(openRouterProvider());
+	for (const [id, settings] of Object.entries(options.providers ?? {})) {
+		models.setProvider(
+			isOpenRouterSettings(settings)
+				? openRouterProvider(id, settings.openrouter)
+				: compatibleProvider(id, settings),
+		);
+	}
 	const missing = new Set(
 		(options.refs ?? []).map((ref) => ref.provider).filter((provider) => models.getProvider(provider) === undefined),
 	);
@@ -206,7 +226,9 @@ async function problem(models: Models, ref: ModelRef): Promise<string | undefine
 		return `${ref.provider}: ${(error as Error).message}`;
 	}
 	if (auth === undefined) {
-		const variable = TESTED_PROVIDERS[ref.provider];
+		const variable =
+			TESTED_PROVIDERS[ref.provider] ??
+			(provider.baseUrl?.includes("openrouter.ai") ? TESTED_PROVIDERS.openrouter : undefined);
 		return `${ref.provider} has no API key${variable === undefined ? "" : `: set ${variable}`}`;
 	}
 	return undefined;

@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify, stripVTControlCharacters } from "node:util";
 import { describe, expect, it } from "vitest";
+import type { CompatibleProviderSettings } from "../packages/server/src/index.ts";
 
 const run = promisify(execFile);
 const root = join(import.meta.dirname, "..", "examples");
@@ -82,6 +83,17 @@ describe("examples", () => {
 			"local jobs: helpers on local/qwen3-14b, compaction on local/qwen3-14b, reviewer on local/qwen3-14b",
 		);
 		expect(out).toContain("refused: agent typo: openai has no model gpt-9-mega; try ");
+	});
+
+	it("openrouter-routing sends zero data retention and the Auto Router's models, and preserves reported charges", async () => {
+		const out = await example("openrouter-routing", { OPENROUTER_API_KEY: "" });
+		expect(out).toContain("private (openrouter-private/google/gemini-3.7-flash): 2 + 3 = 5; spent $0.2250");
+		expect(out).toContain("light (openrouter-light/openrouter/auto): 2 + 3 = 5; spent $0.0240");
+		expect(out).toContain("fast (openrouter-private/openai/gpt-6-luna:nitro): 2 + 3 = 5; spent $0.0300");
+		expect(out).toContain('model=google/gemini-3.7-flash provider={"zdr":true,"data_collection":"deny"}');
+		expect(out).toContain(
+			'model=openrouter/auto plugins=[{"id":"auto-router","allowed_models":["google/gemini-3*-flash*","openai/gpt-6-luna"],"cost_tier":"low"}]',
+		);
 	});
 
 	it("training-export keeps the open model's turns and makes SFT examples and a DPO pair", async () => {
@@ -1032,8 +1044,9 @@ describe("examples", () => {
 	it("live-agent-evals has a sweep config that reaches the local models", async () => {
 		const { loadConfig } = await import("../packages/server/src/index.ts");
 		const config = await loadConfig(join(root, "live-agent-evals", "sweep.config.ts"));
-		expect(config.providers?.local?.baseUrl).toBe("http://192.168.1.50:8002/v1");
-		expect(config.providers?.local?.models.map((model) => model.id)).toEqual([
+		const local = config.providers?.local as CompatibleProviderSettings | undefined;
+		expect(local?.baseUrl).toBe("http://192.168.1.50:8002/v1");
+		expect(local?.models.map((model) => model.id)).toEqual([
 			"qwen3.5-9b",
 			"qwen3.5-9b-r1",
 			"nemotron-3-nano-4b",
