@@ -11,7 +11,15 @@ import type { Terminal } from "@earendil-works/pi-tui";
 import { defineAgent, requireApproval } from "@gbot/sdk";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AttachClient, type AttachEvent, type Gbot, resolveConfig, runAttach, startGbot } from "../src/index.ts";
+import {
+	AttachClient,
+	type AttachEvent,
+	AttachView,
+	type Gbot,
+	resolveConfig,
+	runAttach,
+	startGbot,
+} from "../src/index.ts";
 
 const TOKEN = "attach-keys-token-0123456789";
 let published: string[] = [];
@@ -108,13 +116,18 @@ describe("gbot attach keys", () => {
 			{ models: scripted(rounds), storage: new MemoryStorage() },
 		);
 		vi.spyOn(console, "log").mockImplementation(() => {});
+		// Server decisions can precede the terminal update. Keys act on the displayed queue.
+		const apply = AttachView.prototype.apply;
+		let visible = 0;
+		vi.spyOn(AttachView.prototype, "apply").mockImplementation(function (this: AttachView, event) {
+			apply.call(this, event);
+			visible = this.waiting.length;
+		});
 		const terminal = fakeTerminal();
+		const started = vi.spyOn(terminal, "start");
 		const done = runAttach({ url: gbot.api.url, token: TOKEN, terminal });
-		const waiting = async (count: number) =>
-			until(
-				async () => (await gbot!.approvals.list()).filter((r) => r.status === "pending").length === count,
-				`${count} requests`,
-			);
+		await until(async () => started.mock.calls.length > 0, "the terminal");
+		const waiting = async (count: number) => until(async () => visible === count, `${count} requests`);
 		return { terminal, done, waiting };
 	}
 
@@ -122,12 +135,11 @@ describe("gbot attach keys", () => {
 		const { terminal, done, waiting } = await attached([["one", "two"]]);
 		const id = gbot!.router.accept({ channel: "http", text: "Post one and two" });
 		await waiting(2);
-		// The attach client hears about both before a key can answer them.
-		await new Promise((resolve) => setTimeout(resolve, 200));
 		const [first, second] = await gbot!.approvals.list();
 		terminal.type("y");
 		await until(async () => (await gbot!.approvals.get(first!.code))?.status === "approved", "the approval");
 		expect((await gbot!.approvals.get(second!.code))?.status).toBe("pending");
+		await waiting(1);
 		terminal.type("n");
 		await gbot!.router.wait(id);
 		expect(await gbot!.approvals.get(second!.code)).toMatchObject({ status: "denied", decidedBy: "api" });
@@ -140,7 +152,6 @@ describe("gbot attach keys", () => {
 		const { terminal, done, waiting } = await attached([["one", "two"]]);
 		const id = gbot!.router.accept({ channel: "http", text: "Post one and two" });
 		await waiting(2);
-		await new Promise((resolve) => setTimeout(resolve, 200));
 		terminal.type("a");
 		await gbot!.router.wait(id);
 		expect(published.sort()).toEqual(["one", "two"]);
@@ -153,7 +164,6 @@ describe("gbot attach keys", () => {
 		const { terminal, done, waiting } = await attached([["one", "two", "three"]]);
 		const id = gbot!.router.accept({ channel: "http", text: "Post three" });
 		await waiting(3);
-		await new Promise((resolve) => setTimeout(resolve, 200));
 		terminal.type("Y");
 		await gbot!.router.wait(id);
 		expect(published.sort()).toEqual(["one", "three", "two"]);
