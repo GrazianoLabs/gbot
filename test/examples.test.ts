@@ -95,6 +95,8 @@ describe("examples", () => {
 
 	it("openrouter-routing sends zero data retention and the Auto Router's models, and preserves reported charges", async () => {
 		const out = await example("openrouter-routing", { OPENROUTER_API_KEY: "" });
+		expect(out).toContain("qwen4 (openrouter-private/qwen/qwen4-35b-a3b): 2 + 3 = 5; spent $0.0070");
+		expect(out).toContain('model=qwen/qwen4-35b-a3b provider={"zdr":true,"data_collection":"deny"}');
 		expect(out).toContain("private (openrouter-private/google/gemini-3.7-flash): 2 + 3 = 5; spent $0.2250");
 		expect(out).toContain("light (openrouter-light/openrouter/auto): 2 + 3 = 5; spent $0.0240");
 		expect(out).toContain("fast (openrouter-private/openai/gpt-6-luna:nitro): 2 + 3 = 5; spent $0.0300");

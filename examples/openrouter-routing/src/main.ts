@@ -1,9 +1,10 @@
 // Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
-// OpenRouter with routing: three tiers of one agent, each on a `providers` entry that is OpenRouter with settings.
+// OpenRouter with routing: four tiers of one agent, each on a `providers` entry that is OpenRouter with settings.
 //   - `openrouter-private` sends `provider: { zdr: true, data_collection: "deny" }`: only endpoints that keep no data.
 //   - `openrouter-light` runs `openrouter/auto`, the Auto Router, limited to a list of cheap models. The request is
 //     priced by the model the router picked, so it counts against the budget.
+//   - the Qwen4 tier calls Qwen4 35B A3B with zero data retention.
 //   - the fast tier asks for `openai/gpt-6-luna:nitro`, a routing variant: the fastest provider of that model.
 //
 // Offline, the program plays OpenRouter itself and prints what each request carried. With OPENROUTER_API_KEY set,
@@ -96,6 +97,7 @@ if (!live) {
 const at = baseUrl === undefined ? {} : { baseUrl };
 
 const agents: AgentConfig[] = [
+	{ agent: calculator("qwen4"), model: { provider: "openrouter-private", modelId: "qwen/qwen4-35b-a3b" } },
 	{ agent: calculator("private"), model: { provider: "openrouter-private", modelId: "google/gemini-3.7-flash" } },
 	{ agent: calculator("light"), model: { provider: "openrouter-light", modelId: "openrouter/auto" } },
 	{ agent: calculator("fast"), model: { provider: "openrouter-private", modelId: "openai/gpt-6-luna:nitro" } },

@@ -50,3 +50,30 @@ it("keeps reported zero, estimates separately and marks an unresolved model", ()
 		warn.mockRestore();
 	}
 });
+
+it("exposes one Qwen4 35B entry on built-in and named routers, including variants", () => {
+	const id = "qwen/qwen4-35b-a3b";
+	for (const provider of [
+		openRouterProvider(),
+		openRouterProvider("hosted", { baseUrl: "https://example.org/v1/", routing: { zdr: true } }),
+	]) {
+		const models = provider.getModels();
+		expect(models.filter((m) => m.id === id)).toHaveLength(1);
+		const base = models.find((m) => m.id === id)!;
+		expect(base).toMatchObject({
+			provider: provider.id,
+			api: "openai-completions",
+			reasoning: true,
+			input: ["text", "image"],
+			contextWindow: 1048576,
+			maxTokens: 65536,
+		});
+		if (provider.id === "hosted") expect(base.baseUrl).toBe("https://example.org/v1");
+		for (const suffix of [":exacto", ":floor", ":nitro"])
+			expect(models.find((m) => m.id === id + suffix)).toMatchObject({
+				provider: provider.id,
+				baseUrl: base.baseUrl,
+				cost: base.cost,
+			});
+	}
+});

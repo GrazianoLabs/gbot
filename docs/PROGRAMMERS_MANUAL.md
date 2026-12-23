@@ -3152,8 +3152,13 @@ is `provider`, `catalog` or `unknown`. When available, `estimatedUsd` gives a se
 model. An unknown charge triggers a warning and means the budget total is incomplete. Through OpenRouter, Claude runs with zero data retention only on Amazon Bedrock
 and Google Vertex, and the Auto Router does not run on the EU address.
 
+Select Qwen4 35B A3B with `model: { provider: "openrouter", modelId: "qwen/qwen4-35b-a3b" }`
+or use the same ID with a named OpenRouter provider for enforced routing settings. The catalog
+supports text, images and tool calls. Individual endpoints may have smaller context limits.
+Catalog prices are estimates. OpenRouter's reported cost takes priority.
+
 <!-- repo-only -->
-Example: [openrouter-routing](../examples/openrouter-routing/src/main.ts) runs one agent on three OpenRouter tiers
+Example: [openrouter-routing](../examples/openrouter-routing/src/main.ts) runs one agent on four OpenRouter tiers
 against a stand-in for OpenRouter and prints what each request carried and what it cost.
 <!-- /repo-only -->
 
