@@ -27,7 +27,8 @@ if (live) {
 	};
 	// Every turn: a user message about a reminder schedules it; a routine run tells the user; a tool result ends the turn.
 	const respond = (context: { messages: readonly { role: string; content: unknown }[] }) => {
-		const last = context.messages.at(-1);
+		// A new day can append a system memory update after a settled tool call on restart.
+		const last = context.messages.findLast((message) => message.role !== "system");
 		if (last?.role === "toolResult") return fauxAssistantMessage("Done.");
 		const text = userText(context.messages);
 		if (text.startsWith("Remind me")) {
