@@ -80,7 +80,17 @@ if (realServer === undefined) await new Promise<void>((done) => fake.listen(0, "
 const baseUrl = realServer ?? `http://127.0.0.1:${(fake.address() as AddressInfo).port}/v1`;
 const localModel = process.env.GBOT_COMPAT_MODEL ?? "qwen3-14b";
 
-const agents: AgentConfig[] = [{ agent: calculator("local"), model: { provider: "local", modelId: localModel } }];
+const agents: AgentConfig[] = [
+	{
+		agent: calculator("local"),
+		modelPolicy: {
+			localOnly: true,
+			localProviders: ["local"],
+			catalog: { calculator: { provider: "local", modelId: localModel, tools: true } },
+			routes: { primary: { order: ["calculator"], tools: true, minContext: 32_768 } },
+		},
+	},
+];
 if (process.env.ANTHROPIC_API_KEY) {
 	agents.push({ agent: calculator("claude"), model: { provider: "anthropic", modelId: "claude-haiku-5-5" } });
 }
@@ -111,7 +121,8 @@ const gbot = await startGbot(
 try {
 	for (const agent of gbot.agents) {
 		const result = await agent.host.ask("What is 2 + 3?");
-		const model = agents.find((entry) => entry.agent.name === agent.name)?.model;
+		const model = agent.host.agent.model;
+		if (agent.name === "local") console.log("policy: local calculator");
 		console.log(
 			`${agent.name} (${model?.provider}/${model?.modelId}): ${
 				result.status === "done" ? result.text : `${result.reason}${result.detail ? ` (${result.detail})` : ""}`

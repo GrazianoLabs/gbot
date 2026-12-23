@@ -158,6 +158,7 @@ import agent from "./src/agent.ts";
 
 export default defineConfig({
 	agent,
+	// For approved routes, replace model with modelPolicy (manual, chapter 9).
 	model: { provider: "anthropic", modelId: process.env.GBOT_MODEL ?? "claude-haiku-5-5" },
 	storage: ".data",
 	http: { listen: "127.0.0.1:8080", token: process.env.GBOT_TOKEN },
@@ -3154,6 +3155,44 @@ and Google Vertex, and the Auto Router does not run on the EU address.
 <!-- repo-only -->
 Example: [openrouter-routing](../examples/openrouter-routing/src/main.ts) runs one agent on three OpenRouter tiers
 against a stand-in for OpenRouter and prints what each request carried and what it cost.
+<!-- /repo-only -->
+
+### Model policy
+
+For an agent with a fixed list of approved inference targets, replace the top-level `model` and `models`
+with `modelPolicy`. The same option works inside an entry of `agents`. For example, with the `gpu` provider
+configured to serve both IDs:
+
+```typescript
+modelPolicy: {
+  localOnly: true,
+  localProviders: ["gpu"],
+  openWeightsOnly: true,
+  catalog: {
+    main: { provider: "gpu", modelId: "qwen3:14b", openWeights: true, tools: true },
+    small: { provider: "gpu", modelId: "qwen3:4b", openWeights: true },
+  },
+  routes: {
+    primary: { order: ["main"], tools: true, minContext: 32768 },
+    compaction: { order: ["small", "main"] },
+  },
+},
+```
+
+The first candidate runs. Later candidates are checked at startup and reserved for a future retry mechanism.
+Every route must have a nonempty order of distinct models. The operator verifies the weight licenses,
+tool support and which compatible endpoints are local. The server checks the actual catalog for image input
+(`images: true`) and token capacity (`minContext`). Each hosted route under `requireZdr: true` needs a named
+OpenRouter provider with both `zdr: true` and `data_collection: "deny"`. Auto routers and provider fallback
+lists are incompatible with fixed routes. Keep the registry and provider definitions under operator control.
+
+The primary route supplies missing jobs even if unrelated API keys are available. The four jobs are
+`helpers`, `compaction`, `reviewer` and `feedbackJudge`. Conflicting job overrides are rejected. Named helpers
+and runtime changes must use an approved model. These restrictions apply to model inference, not tool network
+traffic. Replay and sweeps over live turns use approved models and the configured feedback judge. The offline echo mode uses only a faux model.
+
+<!-- repo-only -->
+Example: [providers-agent](../examples/providers-agent/src/main.ts) binds its local calculator to an explicit policy.
 <!-- /repo-only -->
 
 ### A model per job

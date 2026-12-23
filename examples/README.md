@@ -29,7 +29,7 @@ and desktop-agent).
 | --- | --- | --- |
 | [hello-agent](hello-agent/src/main.ts) | Define an agent, persist it in SQLite, ask idempotently by request ID | `pnpm --filter @gbot/example-hello-agent start` |
 | [custom-tool](custom-tool/src/main.ts) | Give an agent its own tool; replay-safe tools | `pnpm --filter @gbot/example-custom-tool start` |
-| [providers-agent](providers-agent/src/main.ts) | One agent on several providers: an OpenAI-compatible server (vLLM, Ollama) offline, plus Claude, GPT and Grok when their keys are set; the start-up model check | `pnpm --filter @gbot/example-providers-agent start` |
+| [providers-agent](providers-agent/src/main.ts) | An explicit local model policy and several providers: an OpenAI-compatible server (vLLM, Ollama) offline, plus Claude, GPT and Grok when their keys are set; the start-up model check | `pnpm --filter @gbot/example-providers-agent start` |
 | [openrouter-routing](openrouter-routing/src/main.ts) | OpenRouter tiers: zero data retention, the Auto Router limited to cheap models and priced by the model it picked, a `:nitro` variant; offline against a stand-in, live with `OPENROUTER_API_KEY` | `pnpm --filter @gbot/example-openrouter-routing start` |
 | [training-export](training-export/src/main.ts) | Training data for an open-weights model: eval rollouts with rewards, Claude-written turns left out, SFT examples and DPO pairs | `pnpm --filter @gbot/example-training-export start` |
 | [live-training-data](live-training-data/src/main.ts) | Training data from live traffic: rated turns, unrated turns kept for clean signals or scored by `judgeUnrated()`, Claude-written turns only when named with `includeModels` (`claude-*`), and `trainingStats()` | `pnpm --filter @gbot/example-live-training-data start` |

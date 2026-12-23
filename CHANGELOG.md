@@ -6,6 +6,8 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+- Optional per-agent `modelPolicy` validates ordered aliases, provenance and model capabilities. Missing jobs inherit the primary model. The first candidate runs.
+
 - **OpenRouter routing.** A `providers` entry can be OpenRouter with settings, under a name of your own:
   `providers: { "openrouter-zdr": { openrouter: { routing: { zdr: true } } } }`, then
   `model: { provider: "openrouter-zdr", modelId: "google/gemini-3.7-flash" }`. Settings: `routing` (OpenRouter's

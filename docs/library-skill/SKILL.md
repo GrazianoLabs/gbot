@@ -187,3 +187,5 @@ says `infra/firecracker/setup.sh`.
 - `gbot chat --faux` and `gbot serve --faux` use an echo model; `gbot eval run --faux` uses the suite module's
   `fauxModels()`.
 - Eval results go to `.eval/` and storage to `.data/`. Neither is committed.
+
+For deployment-specific model restrictions use `modelPolicy` (manual, chapter 9). Verify licenses and endpoint capabilities before adding aliases. Only the first model of each ordered route runs.
