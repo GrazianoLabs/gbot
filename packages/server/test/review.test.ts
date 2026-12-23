@@ -90,7 +90,7 @@ describe("parseReview", () => {
 function scripted() {
 	const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }, { id: "faux-review" }] });
 	const agentScript: (string | AssistantMessage)[] = [];
-	const reviewerScript: string[] = [];
+	const reviewerScript: (string | AssistantMessage)[] = [];
 	const reviewed: string[] = [];
 	const refill = () => {
 		faux.appendResponses([
@@ -98,7 +98,8 @@ function scripted() {
 				if (model.id === "faux-review") {
 					const prompt = context.messages.at(-1) as { content: { text: string }[] };
 					reviewed.push(prompt.content[0]?.text ?? "");
-					return fauxAssistantMessage(reviewerScript.shift() ?? "no idea");
+					const reply = reviewerScript.shift() ?? "no idea";
+					return typeof reply === "string" ? fauxAssistantMessage(reply) : reply;
 				}
 				const next = agentScript.shift();
 				if (next === undefined) {
@@ -171,7 +172,7 @@ describe("auto-review on the server", () => {
 		await rm(storage, { recursive: true, force: true });
 	});
 
-	async function start(review?: ReviewSettings | false) {
+	async function start(review?: ReviewSettings | false, routed = false) {
 		const agent = defineAgent({
 			name: "worker",
 			model: { provider: "faux", modelId: "faux-1" },
@@ -184,6 +185,12 @@ describe("auto-review on the server", () => {
 				agent,
 				http: { listen: "127.0.0.1:0", token: "test-token-0123456789" },
 				router: { batchMs: 0 },
+				modelPolicy: routed
+					? {
+							catalog: { main: agent.model, review: { provider: "faux", modelId: "faux-review" } },
+							routes: { primary: { order: ["main"] }, reviewer: { order: ["review"] } },
+						}
+					: undefined,
 				review: review === false ? false : { model: { provider: "faux", modelId: "faux-review" }, ...review },
 			}),
 			{ models: script.models, onLog: (line) => logs.push(line) },
@@ -278,6 +285,24 @@ describe("auto-review on the server", () => {
 		expect(logs).toContain("review: bash ask (error: the reviewer gave no verdict)");
 	});
 
+	it("asks the owner when a truncated routed review contains a complete approval", async () => {
+		const server = await start(undefined, true);
+		script.agentScript.push(script.bash("make"));
+		script.reviewerScript.push(fauxAssistantMessage('{"verdict":"allow","reason":"safe"}', { stopReason: "length" }));
+		const asked = server.host.ask("Build it.");
+		for (let i = 0; i < 200; i++) {
+			const pending = (await server.approvals.list()).find((item) => item.status === "pending");
+			if (pending) {
+				expect(pending.reason).toContain("length");
+				await server.approvals.decide(pending.code, "deny", "api");
+				await asked;
+				expect(script.reviewed).toHaveLength(1);
+				return;
+			}
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+		throw new Error("Missing owner approval");
+	});
 	it("fails closed when the reviewer model is missing", async () => {
 		const server = await start({ model: { provider: "anthropic", modelId: "nowhere" } });
 		script.agentScript.push(script.bash("make"));

@@ -41,7 +41,7 @@ const where = defineTool({
 const agent = defineAgent({ name: "desk", model: { provider: "faux", modelId: "faux-1" }, tools: [where] });
 
 /** A model that repeats the last message and says how many it has seen; `where` makes it call the tool first. */
-function scriptedModels(): Models {
+function scriptedModels(now: () => number = Date.now): Models {
 	const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
 	const text = (content: unknown) =>
 		typeof content === "string"
@@ -62,7 +62,8 @@ function scriptedModels(): Models {
 			const value = Reflect.get(target, key);
 			if (key === "stream" || key === "streamSimple") {
 				return (...args: unknown[]) => {
-					if (faux.getPendingResponseCount() === 0) faux.appendResponses([respond]);
+					if (faux.getPendingResponseCount() === 0)
+						faux.appendResponses([(context) => ({ ...respond(context), timestamp: now() })]);
 					return (value as (...a: unknown[]) => unknown).apply(target, args);
 				};
 			}
@@ -86,7 +87,9 @@ describe("erasure", () => {
 		await rm(dir, { recursive: true, force: true });
 	});
 
-	async function start(options: { retention?: RetentionSettings; memory?: boolean } = {}): Promise<Gbot> {
+	async function start(
+		options: { retention?: RetentionSettings; memory?: boolean; now?: () => number } = {},
+	): Promise<Gbot> {
 		gbot = await startGbot(
 			resolveConfig(
 				{
@@ -107,7 +110,11 @@ describe("erasure", () => {
 				},
 				dir,
 			),
-			{ models: scriptedModels(), ...(options.memory ? { storage: new MemoryStorage() } : {}) },
+			{
+				models: scriptedModels(options.now),
+				now: options.now,
+				...(options.memory ? { storage: new MemoryStorage() } : {}),
+			},
 		);
 		return gbot;
 	}
@@ -249,13 +256,13 @@ describe("erasure", () => {
 	});
 
 	it("erases conversations that have been idle for the retention period", async () => {
-		// About 20 ms.
-		await start({ retention: { idleDays: 20 / 86_400_000, everyMinutes: 60 } });
+		let now = Date.UTC(2030, 0, 1);
+		await start({ now: () => now, retention: { idleDays: 20 / 86_400_000, everyMinutes: 60 } });
 		const erasure = (gbot as Gbot).erasure as Erasure;
 		await ask("ann", `my card is ${ANN_SECRET}`);
 		await ask("marco", "an owner's note");
 		expect(await erasure.sweep()).toEqual([]);
-		await new Promise((resolve) => setTimeout(resolve, 60));
+		now += 60;
 		await ask("bob", `mine is ${BOB_SECRET}`);
 		const reports = await erasure.sweep();
 		expect(reports.map((report) => [report.user, report.reason])).toEqual([["ann", "retention"]]);
@@ -264,7 +271,7 @@ describe("erasure", () => {
 		expect(disk).toContain(BOB_SECRET);
 		expect(disk).toContain("an owner's note");
 		// A conversation that is empty has nothing to erase.
-		await new Promise((resolve) => setTimeout(resolve, 60));
+		now += 60;
 		expect((await erasure.sweep()).map((report) => report.user)).toEqual(["bob"]);
 		expect(await erasure.sweep()).toEqual([]);
 	});

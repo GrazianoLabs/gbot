@@ -43,7 +43,9 @@ import {
 	validateDefinitionChange,
 	validateSampling,
 } from "./definition.ts";
+import { generationRouting } from "./generation-routing.ts";
 import { limitDetail, limitFor } from "./limits.ts";
+import type { ModelPolicy } from "./model-policy.ts";
 import { checkModels } from "./providers.ts";
 
 export interface AgentHostOptions {
@@ -55,6 +57,8 @@ export interface AgentHostOptions {
 	 * toolsets, through `withClientToolsets()`, which changes no other request.
 	 */
 	readonly models: Models;
+	readonly modelPolicy?: ModelPolicy;
+	readonly overBudget?: () => boolean;
 	/** The agent's computer, for example `localComputer()` from `@gbot/computer`. */
 	readonly env?: HarnessOptions["env"];
 	readonly onReport?: HarnessOptions["onReport"];
@@ -295,12 +299,15 @@ export class AgentHost {
 	}
 
 	static async open(options: AgentHostOptions, context: Context = BACKGROUND_CONTEXT): Promise<AgentHost> {
+		const models = withClientToolsets(options.models);
+		const routing = options.modelPolicy && generationRouting(models, options.modelPolicy, options.overBudget);
+		const extensions = [...(options.extensions ?? []), ...(routing ? [routing.extension] : [])];
 		const configured =
-			options.extensions === undefined || options.extensions.length === 0
+			extensions.length === 0
 				? options.agent
 				: defineAgent({
 						...options.agent,
-						extensions: [...(options.agent.extensions ?? []), ...options.extensions],
+						extensions: [...(options.agent.extensions ?? []), ...extensions],
 					});
 		if (configured.sampling !== undefined) {
 			validateSampling(configured.sampling, `agent ${configured.name}: sampling`);
@@ -314,6 +321,13 @@ export class AgentHost {
 		const settings = (): HarnessSettings => {
 			const base = (typeof given === "function" ? given() : given) ?? {};
 			const sampling = samplingOptions(live.agent.sampling);
+			// Allow one harness re-entry after a crash. The journal alone decides whether another dispatch is safe.
+			if (routing)
+				return {
+					...base,
+					retry: { enabled: true, maxRetries: 1, baseDelayMs: 100 },
+					stream: { ...base.stream, ...sampling },
+				};
 			if (Object.keys(sampling).length === 0) return base;
 			// pi-durable hands its `stream` settings to pi-ai as request options, whatever fields they have.
 			return { ...base, stream: { ...base.stream, ...sampling } };
@@ -321,7 +335,7 @@ export class AgentHost {
 		const harness = await Harness.open(
 			options.storage,
 			{
-				models: withClientToolsets(options.models),
+				models: routing?.models ?? models,
 				registry,
 				env: options.env,
 				onReport: options.onReport,

@@ -372,11 +372,13 @@ export function configuredCompaction(
 	onLog?: (line: string) => void,
 	/** The summary model when `compaction.model` is not set, from `resolveJobModels()`. */
 	summaryModel?: ModelRef,
+	routeJob?: import("./generation-routing.ts").JobCompletion,
 ): Compaction | undefined {
 	if (agentConfig.compaction === false) return undefined;
 	return new Compaction({
 		...(summaryModel === undefined ? {} : { model: summaryModel }),
 		...agentConfig.compaction,
+		routeJob,
 		outputs: join(config.storage, "outputs", agentConfig.agent.name),
 		onLog,
 	});

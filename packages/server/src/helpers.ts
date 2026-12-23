@@ -50,6 +50,7 @@ export interface HelperSettings {
 }
 
 export interface HelpersOptions extends HelperSettings {
+	readonly routed?: boolean;
 	/** The agent's name, which helpers are told. */
 	readonly agent: string;
 	/** The built-in `general` helper's model. Default Claude Haiku 5.5. */
@@ -299,6 +300,7 @@ export class Helpers {
 							content: message,
 							whenBusy: followUp ? "followUp" : "steer",
 							requestId: `helper:${reporter.id}`,
+							entry: this.options.routed ? { kind: "gbot.helper-input" } : undefined,
 						},
 						context,
 					);
@@ -504,7 +506,13 @@ export class Helpers {
 				// Foreground: deliver here and return the answer, marked as reported so no message repeats it.
 				const conversation = await host.harness.conversation(outcome.conversationId, context);
 				const submission = await conversation!.submit(
-					{ type: "input", content: text, whenBusy: "steer", requestId: `helper:${api.taskId}` },
+					{
+						type: "input",
+						content: text,
+						whenBusy: "steer",
+						requestId: `helper:${api.taskId}`,
+						entry: this.options.routed ? { kind: "gbot.helper-input" } : undefined,
+					},
 					context,
 				);
 				const settled = await submission.wait(context);

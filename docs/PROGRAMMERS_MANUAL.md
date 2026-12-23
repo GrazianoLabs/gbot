@@ -3179,7 +3179,29 @@ modelPolicy: {
 },
 ```
 
-The first candidate runs. Later candidates are checked at startup and reserved for a future retry mechanism.
+The server validates all candidates before startup. For each generation it tries each alias at most once,
+in order. The whole chain shares a two-minute deadline. Set `modelPolicy.timeoutMs` to change it. A fallback
+requires HTTP 429 or 503, or a confirmed refusal, unreachable network or temporary DNS error before a
+response. An adapter that only supplies an error string cannot establish eligibility. The server stops on
+output, tool activity in the response, reported usage, cancellation, an uncertain result or an exhausted
+daily budget before fallback. Configure provider endpoints to disable their own retries and hidden model
+substitution. The server sets the client retry limit to zero.
+
+To give a configured routine its own route, add a sibling of `routes` inside the policy, for example
+`routines: { digest: { order: ["small", "main"] } }`. Define `digest` in the agent's ordinary `routines`
+array using a timer or `everyTurns`. The stored input identifies the routine. A user typing the same
+prompt cannot select its route. Agent-created schedules and older submissions without source metadata
+use the conversation model. When routine routes are configured, a batch containing a routine and another
+input stops for separate submission. The shared agent definition stays unchanged.
+
+A generation task records its policy fingerprint, ordered provider and model IDs and an attempt claim
+before dispatch. A restart may advance past a recorded capacity failure. A changed policy, an unresolved
+claim or an already settled attempt stops replay. Check the transcript and external effects before
+resubmitting. Each tool round has its own generation task. Live helpers, reviews, compaction and the
+online feedback judge use the same fallback rules. A failed review asks the owner, and unsuccessful
+routed compaction declines the summary. The nightly judge keeps unresolved attempts with feedback
+so another pass cannot silently repeat an uncertain call. Offline evaluation uses its own execution path.
+
 Every route must have a nonempty order of distinct models. The operator verifies the weight licenses,
 tool support and which compatible endpoints are local. The server checks the actual catalog for image input
 (`images: true`) and token capacity (`minContext`). Each hosted route under `requireZdr: true` needs a named
@@ -3192,7 +3214,7 @@ and runtime changes must use an approved model. These restrictions apply to mode
 traffic. Replay and sweeps over live turns use approved models and the configured feedback judge. The offline echo mode uses only a faux model.
 
 <!-- repo-only -->
-Example: [providers-agent](../examples/providers-agent/src/main.ts) binds its local calculator to an explicit policy.
+Example: [providers-agent](../examples/providers-agent/src/main.ts) simulates capacity failures before and after a single calculator tool call.
 <!-- /repo-only -->
 
 ### A model per job

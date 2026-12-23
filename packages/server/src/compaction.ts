@@ -23,6 +23,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
 import type { AgentHost } from "./agent-host.ts";
+import type { JobCompletion } from "./generation-routing.ts";
 
 /** How the agent's context is kept in bounds. Set as `compaction` in the config; `false` turns it off. */
 export interface CompactionSettings {
@@ -49,6 +50,7 @@ export interface CompactionSettings {
 export const DEFAULT_SUMMARY_MODEL: ModelRef = { provider: "anthropic", modelId: "claude-haiku-5-5" };
 
 export interface CompactionOptions extends CompactionSettings {
+	readonly routeJob?: JobCompletion;
 	/** Where long tool output is written, one file per call. */
 	readonly outputs: string;
 	readonly onLog?: (line: string) => void;
@@ -105,8 +107,13 @@ export class Compaction {
 			hooks: [
 				hook(CompactionTask, {
 					beforeCompact: async (compaction, api, context) => {
-						const summary = await this.summarize(compaction, api.models, api.conversationId, context);
-						return summary === undefined ? undefined : { kind: "summary", summary };
+						const complete = this.options.routeJob?.("compaction", api, context);
+						const summary = await this.summarize(compaction, api.models, api.conversationId, context, complete);
+						return summary === undefined
+							? complete
+								? { kind: "decline" }
+								: undefined
+							: { kind: "summary", summary };
 					},
 				}),
 				...(offloadBytes === 0
@@ -247,6 +254,7 @@ export class Compaction {
 		models: Models,
 		conversationId: unknown,
 		context: Context,
+		complete?: Models["completeSimple"],
 	): Promise<string | undefined> {
 		const host = this.host;
 		const conversation = host?.main(conversationId);
@@ -264,12 +272,12 @@ export class Compaction {
 		const prompt = `<conversation>\n${transcriptText(compaction.messages)}\n</conversation>\n\n${SUMMARY_PROMPT}${focus}`;
 		let summary: string | undefined;
 		let used: ModelRef | undefined;
-		for (const candidate of candidates) {
+		for (const candidate of complete ? candidates.slice(0, 1) : candidates) {
 			const model = models.getModel(candidate.provider, candidate.modelId);
 			if (model === undefined) continue;
 			const now = Date.now();
 			try {
-				const message = await models.completeSimple(
+				const message = await (complete ?? models.completeSimple.bind(models))(
 					model,
 					{
 						messages: [
@@ -285,7 +293,7 @@ export class Compaction {
 					.trim();
 				if (message.stopReason === "stop" && text.length > 0) {
 					summary = text;
-					used = candidate;
+					used = { provider: message.provider, modelId: message.model };
 					break;
 				}
 				this.options.onLog?.(

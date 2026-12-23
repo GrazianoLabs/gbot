@@ -9,12 +9,12 @@ import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AgentHost } from "../src/index.ts";
-import { crashyAgent, scriptedModels } from "./fixtures/crashy-agent.ts";
+import { crashPolicy, crashyAgent, scriptedModels } from "./fixtures/crashy-agent.ts";
 
 const child = join(import.meta.dirname, "fixtures", "crash-child.ts");
 
 /** Start the child, wait until it prints `marker`, then SIGKILL it: no shutdown code runs. */
-async function killDuring(path: string, mode: "model" | "tool", marker: string): Promise<void> {
+async function killDuring(path: string, mode: "model" | "tool" | "routed" | "before", marker: string): Promise<void> {
 	const proc = spawn(process.execPath, [child, path, mode], {
 		stdio: ["ignore", "pipe", "inherit"],
 		env: { ...process.env, NODE_NO_WARNINGS: "1" },
@@ -40,6 +40,51 @@ describe("crash recovery", () => {
 	});
 	afterEach(async () => {
 		await rm(dir, { recursive: true, force: true });
+	});
+
+	it("dispatches once when killed before the routed provider claim", async () => {
+		const path = join(dir, "before.sqlite");
+		await killDuring(path, "before", "BEFORE_PROVIDER");
+		const { faux, models } = scriptedModels([fauxAssistantMessage("first dispatch")]);
+		const host = await AgentHost.open({
+			agent: crashyAgent(async () => "unused"),
+			models,
+			modelPolicy: crashPolicy,
+			storage: await openNodeSqliteStorage(path),
+		});
+		try {
+			const [input] = await host.pending();
+			expect(input?.requestId).toBe("job-1");
+			expect(await host.waitForSubmission(input!.submissionId)).toMatchObject({
+				status: "done",
+				text: "first dispatch",
+			});
+			expect(faux.state.callCount).toBe(1);
+		} finally {
+			await host.close();
+		}
+	});
+	it("stops an ambiguous routed attempt after a committed tool without replaying either", async () => {
+		const path = join(dir, "routed.sqlite");
+		await killDuring(path, "routed", "AFTER_TOOL");
+		let steps = 0;
+		const { faux, models } = scriptedModels([fauxAssistantMessage("unexpected")]);
+		const host = await AgentHost.open({
+			agent: crashyAgent(async () => String(++steps)),
+			models,
+			modelPolicy: crashPolicy,
+			storage: await openNodeSqliteStorage(path),
+		});
+		try {
+			const [input] = await host.pending();
+			expect(input?.requestId).toBe("job-1");
+			const result = await host.waitForSubmission(input!.submissionId);
+			expect(result.status).not.toBe("done");
+			expect(steps).toBe(0);
+			expect(faux.state.callCount).toBe(0);
+		} finally {
+			await host.close();
+		}
 	});
 
 	it("finishes a run whose process was killed during the model call", async () => {

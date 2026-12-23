@@ -114,11 +114,18 @@ describe("feedback", () => {
 		await rm(dir, { recursive: true, force: true });
 	});
 
-	async function start(feedback: GbotConfig["feedback"] = {}) {
+	async function start(feedback: GbotConfig["feedback"] = {}, routed = false) {
 		const chosen = models();
 		const config: GbotConfig = {
 			agent,
-			model: chosen.model,
+			...(routed
+				? {
+						modelPolicy: {
+							catalog: { main: chosen.model, judge: { provider: "anthropic", modelId: "claude-haiku-5-5" } },
+							routes: { primary: { order: ["main"] }, feedbackJudge: { order: ["judge"] } },
+						},
+					}
+				: { model: chosen.model }),
 			storage: dir,
 			http: { listen: "127.0.0.1:0", token: API_TOKEN },
 			router: { batchMs: 0 },
@@ -288,8 +295,8 @@ describe("feedback", () => {
 		expect(rollouts[1]?.reward).toBe(1);
 	});
 
-	it("judges a sample of a day's turns at night, once, and charges the budget", async () => {
-		const g = await start({ judge: { sample: 1 } });
+	it.each([false, true])("judges once and charges the budget (routed=%s)", async (routed) => {
+		const g = await start({ judge: { sample: 1 } }, routed);
 		await ask("Is it on time?");
 		await ask("Say late");
 		const day = dayOf(Date.now());

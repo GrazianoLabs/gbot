@@ -55,6 +55,7 @@ export interface Verdict {
 }
 
 export interface JudgeRolloutOptions {
+	readonly complete?: Models["completeSimple"];
 	/** Default Claude Sonnet 5.5; the online judge of `gbot serve` uses Haiku 5.5. */
 	readonly model?: ModelRef;
 	readonly context?: string;
@@ -158,12 +159,13 @@ async function askJudge(
 	ref: ModelRef,
 	transcript: string,
 	criteria: readonly Criterion[],
-	options: { readonly context?: string; readonly maxTokens?: number },
+	options: JudgeRolloutOptions,
 ): Promise<Verdict> {
 	const model = models.getModel(ref.provider, ref.modelId);
 	if (model === undefined) throw new Error(`the judge's model ${ref.provider}/${ref.modelId} is not available`);
+	let answered = `${ref.provider}/${ref.modelId}`;
 	const ask = async () => {
-		const message = await models.completeSimple(
+		const message = await (options.complete ?? models.completeSimple.bind(models))(
 			model,
 			{
 				systemPrompt: JUDGE_SYSTEM,
@@ -177,6 +179,10 @@ async function askJudge(
 			},
 			{ maxTokens: options.maxTokens ?? 2000, cacheRetention: "none" },
 		);
+		if (options.complete) {
+			if (message.stopReason !== "stop") throw new Error("Routed judge did not complete");
+			answered = `${message.provider}/${message.responseModel ?? message.model}`;
+		}
 		const text = message.content
 			.flatMap((part) => (part.type === "text" ? [part.text] : []))
 			.join("")
@@ -192,6 +198,7 @@ async function askJudge(
 		try {
 			scores = parseVerdict(reply.text, criteria);
 		} catch (error) {
+			if (options.complete) throw new Error("Invalid routed judge verdict");
 			if (attempt >= 2) {
 				const stopped = reply.stopReason === "length" ? " (the reply hit maxTokens)" : "";
 				throw new Error(`${(error as Error).message}${stopped}; the judge said: ${reply.text.slice(0, 500)}`);
@@ -205,7 +212,7 @@ async function askJudge(
 			: criteria.reduce((sum, criterion, index) => sum + (scores[index]?.score ?? 0) * (criterion.weight ?? 1), 0) /
 				total;
 	const reason = scores.map((item) => `${item.name} ${item.score}: ${item.reason}`).join("; ");
-	return { score, reason, costUsd, model: `${ref.provider}/${ref.modelId}` };
+	return { score, reason, costUsd, model: answered };
 }
 
 const JUDGE_SYSTEM =

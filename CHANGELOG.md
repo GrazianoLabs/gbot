@@ -6,7 +6,7 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
-- Optional per-agent `modelPolicy` validates ordered aliases, provenance and model capabilities. Missing jobs inherit the primary model. The first candidate runs.
+- Optional per-agent `modelPolicy` validates ordered aliases, provenance and model capabilities. Missing jobs inherit the primary model. Durable attempts support bounded failover and named timer and turn-count routes. Incomplete reviewer responses require owner approval.
 
 - **OpenRouter routing.** A `providers` entry can be OpenRouter with settings, under a name of your own:
   `providers: { "openrouter-zdr": { openrouter: { routing: { zdr: true } } } }`, then

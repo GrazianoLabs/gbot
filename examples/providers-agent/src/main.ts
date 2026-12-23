@@ -18,12 +18,16 @@ import { defineAgent } from "@gbot/sdk";
 import { type AgentConfig, gbotModels, resolveConfig, resolveJobModels, startGbot } from "@gbot/server";
 import { Type } from "typebox";
 
+let additions = 0;
 const add = defineTool({
 	name: "add",
 	description: "Add two numbers and return the sum.",
 	parameters: Type.Object({ a: Type.Number(), b: Type.Number() }),
 	replay: "safe",
-	execute: async ({ a, b }) => ({ output: [{ type: "text", text: String(a + b) }] }),
+	execute: async ({ a, b }) => {
+		additions++;
+		return { output: [{ type: "text", text: String(a + b) }] };
+	},
 });
 
 const calculator = (name: string) =>
@@ -46,6 +50,11 @@ const fake = createServer((request: IncomingMessage, response: ServerResponse) =
 	request.on("end", () => {
 		const params = JSON.parse(body) as { model: string; messages: ChatMessage[]; tools?: unknown[] };
 		requests.push(`${request.url} model=${params.model} tools=${params.tools?.length ?? 0}`);
+		if (params.model === "busy") {
+			response.writeHead(429, { "content-type": "application/json" });
+			response.end(JSON.stringify({ error: { message: "At capacity" } }));
+			return;
+		}
 		const last = params.messages.at(-1);
 		const chunk = (delta: Record<string, unknown>, finish: string | null = null) =>
 			`data: ${JSON.stringify({
@@ -86,8 +95,17 @@ const agents: AgentConfig[] = [
 		modelPolicy: {
 			localOnly: true,
 			localProviders: ["local"],
-			catalog: { calculator: { provider: "local", modelId: localModel, tools: true } },
-			routes: { primary: { order: ["calculator"], tools: true, minContext: 32_768 } },
+			catalog: {
+				busy: { provider: "local", modelId: "busy", tools: true },
+				calculator: { provider: "local", modelId: localModel, tools: true },
+			},
+			routes: {
+				primary: {
+					order: realServer === undefined ? ["busy", "calculator"] : ["calculator"],
+					tools: true,
+					minContext: 32_768,
+				},
+			},
 		},
 	},
 ];
@@ -110,7 +128,10 @@ const gbot = await startGbot(
 			local: {
 				baseUrl,
 				...(process.env.GBOT_COMPAT_KEY === undefined ? {} : { apiKey: process.env.GBOT_COMPAT_KEY }),
-				models: [{ id: localModel, contextWindow: 32_768 }],
+				models: [
+					{ id: localModel, contextWindow: 32_768 },
+					...(realServer === undefined ? [{ id: "busy", contextWindow: 32768 }] : []),
+				],
 			},
 		},
 		agents,
@@ -129,6 +150,7 @@ try {
 			}`,
 		);
 	}
+	if (!realServer) console.log(`add executions: ${additions}`);
 	for (const line of requests) console.log(`server got ${line}`);
 
 	// Side jobs (helpers, compaction, auto-review, the feedback judge) run on Claude Haiku when it has a key, else on

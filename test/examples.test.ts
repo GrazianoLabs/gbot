@@ -77,9 +77,16 @@ describe("examples", () => {
 			GBOT_COMPAT_URL: undefined,
 		});
 		expect(out).toContain("policy: local calculator");
-		expect(out).toContain("local (local/qwen3-14b): 2 + 3 = 5");
+		expect(out.match(/server got .*?model=([\w-]+)/g)?.map((line) => line.split("=")[1])).toEqual([
+			"busy",
+			"qwen3-14b",
+			"busy",
+			"qwen3-14b",
+		]);
+		expect(out).toContain("add executions: 1");
+		expect(out).toContain("local (local/busy): 2 + 3 = 5");
 		expect(out).toContain("server got /v1/chat/completions model=qwen3-14b");
-		expect(out).toContain("local usage today: 2 requests, 240 input tokens");
+		expect(out).toContain("local usage today: 4 requests, 240 input tokens");
 		expect(out).toContain(
 			"local jobs: helpers on local/qwen3-14b, compaction on local/qwen3-14b, reviewer on local/qwen3-14b",
 		);

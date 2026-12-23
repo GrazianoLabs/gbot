@@ -120,3 +120,16 @@ it("isolates two agents sharing one model catalog and rejects runtime changes to
 		await rm(dir, { recursive: true, force: true });
 	}
 });
+
+it("validates timer and turn route targets and time limits before startup", () => {
+	const entry = { agent, routines: [{ name: "digest", everyTurns: 3, prompt: "Summarize." }] };
+	const invalid: Partial<ModelPolicy>[] = [
+		{ timeoutMs: 0 },
+		{ timeoutMs: NaN },
+		{ routines: { absent: { order: ["large"] } } },
+		{ routines: { digest: { order: ["large", "unknown"] } } },
+	];
+	for (const spec of invalid) {
+		expect(() => compilePolicy({ ...entry, modelPolicy: { ...policy, ...spec } }, providers)).toThrow(/modelPolicy/);
+	}
+});

@@ -25,3 +25,8 @@ export function scriptedModels(responses: FauxResponseStep[]) {
 	models.setProvider(faux.provider);
 	return { faux, models };
 }
+
+export const crashPolicy = {
+	catalog: { only: { provider: "faux", modelId: "faux-1" } },
+	routes: { primary: { order: ["only"] } },
+};
