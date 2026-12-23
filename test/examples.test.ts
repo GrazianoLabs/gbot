@@ -95,14 +95,26 @@ describe("examples", () => {
 
 	it("openrouter-routing sends zero data retention and the Auto Router's models, and preserves reported charges", async () => {
 		const out = await example("openrouter-routing", { OPENROUTER_API_KEY: "" });
-		expect(out).toContain("qwen4 (openrouter-private/qwen/qwen4-35b-a3b): 2 + 3 = 5; spent $0.0070");
-		expect(out).toContain('model=qwen/qwen4-35b-a3b provider={"zdr":true,"data_collection":"deny"}');
+		expect(out).toContain("qwen4 (openrouter-strict/qwen/qwen4-35b-a3b): 2 + 3 = 5; spent $0.0070");
+		expect(out).toContain(
+			'model=qwen/qwen4-35b-a3b provider={"zdr":true,"data_collection":"deny","require_parameters":true,"allow_fallbacks":false}',
+		);
 		expect(out).toContain("private (openrouter-private/google/gemini-3.7-flash): 2 + 3 = 5; spent $0.2250");
 		expect(out).toContain("light (openrouter-light/openrouter/auto): 2 + 3 = 5; spent $0.0240");
 		expect(out).toContain("fast (openrouter-private/openai/gpt-6-luna:nitro): 2 + 3 = 5; spent $0.0300");
 		expect(out).toContain('model=google/gemini-3.7-flash provider={"zdr":true,"data_collection":"deny"}');
 		expect(out).toContain(
 			'model=openrouter/auto plugins=[{"id":"auto-router","allowed_models":["google/gemini-3*-flash*","openai/gpt-6-luna"],"cost_tier":"low"}]',
+		);
+	});
+
+	it("runs Qwen4 alone offline and rejects live mode without a key", async () => {
+		const options = { cwd: join(root, "openrouter-routing"), env: { ...offlineEnv(), OPENROUTER_API_KEY: "" } };
+		const { stdout } = await run(process.execPath, ["src/main.ts", "--qwen4"], options);
+		expect(stdout.match(/OpenRouter got model=/g)).toHaveLength(1);
+		expect(stdout).toContain("OpenRouter got model=qwen/qwen4-35b-a3b");
+		await expect(run(process.execPath, ["src/main.ts", "--qwen4", "--live"], options)).rejects.toThrow(
+			"--live requires OPENROUTER_API_KEY",
 		);
 	});
 
