@@ -373,12 +373,15 @@ export {
 	DEFAULT_REVIEW_MODEL,
 	DEFAULT_REVIEW_TIMEOUT_MS,
 	parseReview,
+	parseStrictReview,
 	type Review,
 	Reviewer,
 	type ReviewerOptions,
 	type ReviewSettings,
 	type ReviewVerdict,
+	reviewPayload,
 	staticReview,
+	structuredReviewer,
 } from "./review.ts";
 export {
 	approxTokens,
