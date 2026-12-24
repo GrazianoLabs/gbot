@@ -23,6 +23,8 @@ import type { SendEmail, SendEmailSettings } from "./send-email.ts";
 import type { UserConversations } from "./users.ts";
 
 export interface EmailSettings {
+	/** Optional wrapper for queued email. The task ID is stable across retries and recovery. */
+	readonly protectDelivery?: (taskId: string, email: OutboundEmail, send: () => Promise<void>) => Promise<void>;
 	/**
 	 * The agent's address, such as `bot@agent.example.com`: with SendGrid, its domain must be authenticated there;
 	 * with `imap` and `smtp`, the mailbox's own address.
@@ -143,6 +145,7 @@ const THREADS_KEPT = 1000;
  * to the first owner too.
  */
 export class EmailChannel {
+	static readonly supportsDeliveryGuard = true;
 	/** The Inbound Parse webhook for this channel alone; agents on one server share one, made by `emailWebhook()`. */
 	readonly webhook: Webhook | undefined;
 	/** The secret in the Inbound Parse URL, when this channel takes mail in. */
@@ -225,15 +228,17 @@ export class EmailChannel {
 		this.webhook = secret === undefined ? undefined : emailWebhook(secret, [this], options.onLog);
 		this.unsubscribe.push(options.router.subscribe((event) => this.onEvent(event)));
 		const delivery = options.delivery;
-		delivery?.register("email", (target, text) =>
-			this.send({
+		delivery?.register("email", (target, text, taskId) => {
+			const email: OutboundEmail = {
 				to: String(target.to),
 				subject: String(target.subject),
 				text: target.feedbackHint === 1 ? withHint(text) : text,
 				...(typeof target.inReplyTo === "string" ? { inReplyTo: target.inReplyTo } : {}),
 				...(typeof target.cc === "string" ? { cc: target.cc } : {}),
-			}),
-		);
+			};
+			const send = () => this.send(email);
+			return options.protectDelivery ? options.protectDelivery(taskId, email, send) : send();
+		});
 		// The subject is the request's own: `Approval needed [K7Q2]: <tool>`.
 		if (this.firstOwner !== undefined) options.approvals?.notifyOn("email", { to: this.firstOwner });
 		// Approvers who are not owners hear about the requests they may decide.

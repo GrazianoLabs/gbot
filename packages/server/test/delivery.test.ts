@@ -112,6 +112,31 @@ describe("durable delivery", () => {
 		fetch(`${gbot!.api.url}/v1/email/inbound/${SECRET}`, { method: "POST", body: form });
 	const delivered = () => apis.calls.filter((call) => call.status === 200);
 
+	it("provides the same trusted task ID after recovery and lets a guard stop a retry", async () => {
+		const ids: string[] = [];
+		const emailSettings = {
+			from: "bot@agent.example.com",
+			owners: [OWNER],
+			apiKey: "SG.test",
+			inboundSecret: SECRET,
+			protectDelivery: async (id: string, _mail: unknown, send: () => Promise<void>) => {
+				ids.push(id);
+				if (ids.length > 1) throw Error("uncertain");
+				await send();
+			},
+		};
+		await start([500], { email: emailSettings });
+		apis.failures.left = 1;
+		expect((await post(email("guard"))).status).toBe(200);
+		await until(() => logs.some((x) => x.includes("retrying")), "queued retry");
+		await gbot!.close();
+		gbot = undefined;
+		await start([], { email: emailSettings });
+		await until(() => ids.length === 2, "recovered task");
+		expect(ids[0]).toBeTruthy();
+		expect(ids[1]).toEqual(ids[0]);
+		expect(apis.calls).toHaveLength(1);
+	});
 	it("retries a failed reply until it is sent", async () => {
 		await start([30, 30, 30]);
 		apis.failures.left = 2;
