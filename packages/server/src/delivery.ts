@@ -43,6 +43,7 @@ export interface DeliveryResult {
 
 /** Sends one message to a target; throws when the send failed and is worth retrying. */
 export type DeliverySender = (target: DeliveryTarget, text: string) => Promise<void>;
+type RegisteredSender = (target: DeliveryTarget, text: string, taskId: string) => Promise<void>;
 
 type Checkpoint = { phase: "wait" } | { phase: "send"; text: string; answerId: EntryId | null; attempt: number };
 
@@ -65,7 +66,7 @@ export interface DeliveryOptions {
  */
 export class Delivery {
 	readonly extension: Extension;
-	private readonly senders = new Map<string, DeliverySender>();
+	private readonly senders = new Map<string, RegisteredSender>();
 	private readonly senderWaiters = new Map<string, (() => void)[]>();
 	private host?: AgentHost;
 	private readonly hostReady: Promise<AgentHost>;
@@ -123,7 +124,7 @@ export class Delivery {
 							.add(1, { channel, outcome });
 					};
 					try {
-						await send(task.input.target, checkpoint.text);
+						await send(task.input.target, checkpoint.text, String(task.id));
 					} catch (error) {
 						if (runtime.signal.aborted) throw error;
 						const reason = error instanceof Error ? error.message : String(error);
@@ -170,7 +171,7 @@ export class Delivery {
 	}
 
 	/** Let a channel's deliveries go out through `send`. */
-	register(channel: string, send: DeliverySender): void {
+	register(channel: string, send: RegisteredSender): void {
 		this.senders.set(channel, send);
 		for (const wake of this.senderWaiters.get(channel) ?? []) wake();
 		this.senderWaiters.delete(channel);
@@ -207,7 +208,7 @@ export class Delivery {
 		return outcome.status === "completed" ? outcome.result : undefined;
 	}
 
-	private sender(channel: string): Promise<DeliverySender> {
+	private sender(channel: string): Promise<RegisteredSender> {
 		const send = this.senders.get(channel);
 		if (send !== undefined) return Promise.resolve(send);
 		return new Promise((resolve) => {
