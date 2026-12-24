@@ -11,7 +11,16 @@ import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { defineAgent, requireApproval, requireReview } from "@gbot/sdk";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type Gbot, parseReview, type ReviewSettings, resolveConfig, startGbot, staticReview } from "../src/index.ts";
+import {
+	type Gbot,
+	parseReview,
+	parseStrictReview,
+	type ReviewSettings,
+	resolveConfig,
+	reviewPayload,
+	startGbot,
+	staticReview,
+} from "../src/index.ts";
 
 describe("staticReview", () => {
 	it("allows plainly read-only commands", () => {
@@ -352,4 +361,24 @@ describe("auto-review on the server", () => {
 		expect(await server.host.ask("Clean up.")).toMatchObject({ status: "done" });
 		expect(script.reviewed).toEqual([]);
 	});
+});
+
+it("constrains GLM reviews and rejects malformed verdicts without repair", () => {
+	const model = { id: "z-ai/glm-5.3", baseUrl: "https://openrouter.ai/api/v1" };
+	const payload = { provider: { zdr: true } };
+	expect(reviewPayload(payload, model)).toMatchObject({
+		...payload,
+		response_format: { type: "json_schema", json_schema: { strict: true } },
+	});
+	expect(reviewPayload(payload, { ...model, id: "other" })).toBe(payload);
+	expect(parseStrictReview('{"verdict":"deny","reason":"No consent."}')?.verdict).toBe("deny");
+	for (const raw of [
+		'{"verdict":"deny","reason":"No consent."',
+		'{"verdict":"allow"}',
+		'{"verdict":"allow","reason":" "}',
+		'{"verdict":"deny","verdict":"allow","reason":"x"}',
+		'{"verdict":"allow","reason":"ok","extra":true}',
+		'prefix {"verdict":"allow","reason":"ok"}',
+	])
+		expect(parseStrictReview(raw)).toBeUndefined();
 });

@@ -207,6 +207,7 @@ export class Reviewer {
 			const now = Date.now();
 			const complete =
 				this.options.routeJob?.("reviewer", api, context) ?? api.models.completeSimple.bind(api.models);
+			const strict = structuredReviewer(model);
 			const message = await complete(
 				model,
 				{
@@ -215,10 +216,16 @@ export class Reviewer {
 						{ role: "user", content: [{ type: "text", text: prompt }], timestamp: now },
 					],
 				},
-				{ maxTokens: 300, cacheRetention: "none", signal },
+				{
+					maxTokens: strict ? 2048 : 300,
+					cacheRetention: "none",
+					signal,
+					...(strict ? { onPayload: reviewPayload } : {}),
+				},
 			);
 			const text = message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
-			const parsed = message.stopReason === "stop" ? parseReview(text) : undefined;
+			const parsed =
+				message.stopReason === "stop" ? (strict ? parseStrictReview(text) : parseReview(text)) : undefined;
 			if (parsed !== undefined) return { ...parsed, by: "model" };
 			const why = message.stopReason === "stop" ? "gave no verdict" : (message.errorMessage ?? message.stopReason);
 			return { verdict: "ask", reason: `the reviewer ${why}`, by: "error" };
@@ -238,6 +245,51 @@ export class Reviewer {
 			if (text !== "") return text.length > 2_000 ? `${text.slice(0, 2_000)}...` : text;
 		}
 		return "";
+	}
+}
+
+/** Opt in only on the qualified OpenRouter model. Preserve routing and all other payload fields. */
+export function structuredReviewer(model: { id: string; baseUrl: string }) {
+	return model.id === "z-ai/glm-5.3" && model.baseUrl === "https://openrouter.ai/api/v1";
+}
+export function reviewPayload(payload: unknown, model: { id: string; baseUrl: string }) {
+	if (!structuredReviewer(model)) return payload;
+	if (!payload || typeof payload !== "object") throw Error("Missing reviewer payload");
+	return {
+		...payload,
+		response_format: {
+			type: "json_schema",
+			json_schema: {
+				name: "command_review",
+				strict: true,
+				schema: {
+					type: "object",
+					additionalProperties: false,
+					required: ["verdict", "reason"],
+					properties: { verdict: { type: "string", enum: ["allow", "deny", "ask"] }, reason: { type: "string" } },
+				},
+			},
+		},
+	};
+}
+
+/** Reject incomplete or ambiguous responses. Never repair an authorization decision. */
+export function parseStrictReview(text: string): { verdict: ReviewVerdict; reason: string } | undefined {
+	try {
+		const v = JSON.parse(text);
+		if (
+			!v ||
+			typeof v !== "object" ||
+			Object.keys(v).length !== 2 ||
+			text.match(/"(?:\\.|[^"\\])*"\s*:/g)?.length !== 2
+		)
+			return;
+		if (!Object.hasOwn(v, "verdict") || !Object.hasOwn(v, "reason") || !["allow", "deny", "ask"].includes(v.verdict))
+			return;
+		if (typeof v.reason !== "string" || !v.reason.trim() || v.reason.length > 1000) return;
+		return { verdict: v.verdict, reason: v.reason.trim().slice(0, 300) };
+	} catch {
+		return undefined;
 	}
 }
 
