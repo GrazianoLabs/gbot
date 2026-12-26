@@ -1350,7 +1350,8 @@ gbot attach        # reads http.listen from gbot.config.ts; the token from GBOT_
 ```
 
 Type a message and press Enter. Esc interrupts a running turn, a key answers the oldest approval request (`y` approves, `n` denies), and
-Ctrl+D leaves; the server and the agent keep running. With the echo model there is not much to watch; the
+Ctrl+D leaves; the server and the agent keep running. Tool calls are hidden unless you start it with
+`gbot attach --activity` or type `/activity`. With the echo model there is not much to watch; the
 [attach-agent](../examples/attach-agent/src/main.ts) example has a slow tool, so you can see calls as they run.
 
 ### Check it in one go

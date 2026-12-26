@@ -4,7 +4,8 @@
 // answer as it streams, each tool call and its result, requests waiting for approval) and lets you steer it: a message
 // sent while the agent works joins the running turn, Esc interrupts it, and one key answers a request waiting for
 // approval: y approves, n denies, t allows its tool for this task, a always allows it, Y approves every request
-// waiting.
+// waiting. A spinner on the status line turns while the agent works. Tool calls and their results show with
+// `activity` on (`--activity`, or /activity while attached).
 // Closing it changes nothing on the server: the agent keeps running. See "Attaching to a running agent" in
 // docs/PROGRAMMERS_MANUAL.md.
 import {
@@ -18,7 +19,7 @@ import {
 	TuiMainScreen,
 } from "@earendil-works/pi-tui";
 import { AttachClient, type AttachOptions } from "./attach-client.ts";
-import { AttachView, colors } from "./attach-view.ts";
+import { AttachView, colors, SPINNER_MS } from "./attach-view.ts";
 
 const SELECT_THEME: SelectListTheme = {
 	selectedPrefix: colors.cyan,
@@ -38,6 +39,7 @@ With requests waiting for approval and nothing typed, one key answers the first 
   Y  approve every request waiting
 /approve <code>, /deny <code>, /task <code>, /always <code>   answer a request by its code
 /approvals                      list the requests waiting
+/activity [on|off]              show or hide tool calls, their results and other background activity
 /quit (or Ctrl+D on an empty line)   leave; the agent keeps running`;
 
 export interface AttachAppOptions extends AttachOptions {
@@ -45,20 +47,38 @@ export interface AttachAppOptions extends AttachOptions {
 	readonly history?: number;
 	/** Default: this process's terminal. */
 	readonly terminal?: Terminal;
+	/** Show tool calls, their results and other background activity. Default false; /activity toggles it. */
+	readonly activity?: boolean;
 }
 
 /** Run the attach client until the user leaves. Resolves with the exit code. */
 export async function runAttach(options: AttachAppOptions): Promise<number> {
 	const client = new AttachClient(options);
-	const view = new AttachView(`gbot attach · ${client.options.url}${options.agent ? ` · ${options.agent}` : ""}`);
+	const view = new AttachView(`gbot attach · ${client.options.url}${options.agent ? ` · ${options.agent}` : ""}`, {
+		activity: options.activity ?? false,
+	});
 	// Built now, started once connected: events render as they arrive.
 	const tui = new TuiMainScreen(options.terminal ?? new ProcessTerminal());
 	const editor = new Editor(tui, EDITOR_THEME, { paddingX: 1 });
 	tui.addChild(view.root);
 	tui.addChild(editor);
 	tui.setFocus(editor);
+	// The spinner turns only while the agent works and waits for no one, so an idle screen stays still.
+	let spinner: ReturnType<typeof setInterval> | undefined;
+	const animate = () => {
+		if (view.spinning && spinner === undefined) {
+			spinner = setInterval(() => {
+				view.spin();
+				tui.requestRender();
+			}, SPINNER_MS);
+		} else if (!view.spinning && spinner !== undefined) {
+			clearInterval(spinner);
+			spinner = undefined;
+		}
+	};
 	const unsubscribe = client.on((event) => {
 		view.apply(event);
+		animate();
 		tui.requestRender();
 	});
 
@@ -83,6 +103,7 @@ export async function runAttach(options: AttachAppOptions): Promise<number> {
 	const leave = (code = 0) => {
 		if (left) return;
 		left = true;
+		clearInterval(spinner);
 		tui.stop();
 		unsubscribe();
 		client.close();
@@ -115,6 +136,12 @@ export async function runAttach(options: AttachAppOptions): Promise<number> {
 				if (arg === undefined) return view.note(colors.red(`${name} needs a request code`));
 				return await decide(arg.toUpperCase(), name.slice(1) as "approve" | "deny" | "task" | "always");
 			}
+			case "/activity": {
+				view.activity = arg === undefined ? !view.activity : arg !== "off";
+				view.note(colors.gray(`activity ${view.activity ? "shown" : "hidden"}`));
+				tui.requestRender();
+				return;
+			}
 			case "/approvals": {
 				const waiting = await client.approvals();
 				if (waiting.length === 0) view.note(colors.gray("no requests waiting"));
@@ -123,7 +150,10 @@ export async function runAttach(options: AttachAppOptions): Promise<number> {
 				return;
 			}
 			default:
+				// Shown now, not when the server has stored it.
 				client.send(text);
+				view.echo(text);
+				tui.requestRender();
 		}
 	}
 
@@ -131,6 +161,7 @@ export async function runAttach(options: AttachAppOptions): Promise<number> {
 	async function decide(code: string, decision: "approve" | "deny" | "task" | "always"): Promise<void> {
 		const request = await client.decide(code, decision);
 		view.apply({ type: "approval", request });
+		animate();
 		if (request.also !== undefined && request.also.length > 0) {
 			const mark = request.always === true ? { always: true as const } : { task: true as const };
 			for (const other of view.waiting.filter((waiting) => request.also?.includes(waiting.code))) {

@@ -6,6 +6,12 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+- **`gbot attach` polish.** A message shows as soon as you press Enter, not when the server has stored it. A spinner
+  and the seconds so far turn on the status line while the agent works, and stop when it is idle or waits for you.
+  A request waiting for approval is the bottom of the screen, right above the editor, and the status line says
+  "waiting for your approval". Tool calls, their results and compaction notes are hidden by default: `--activity`
+  or `/activity` shows them.
+
 - Run the OpenRouter example offline by default, even when a key is set. Select the strict Qwen4 route
   with `--qwen4` and explicitly add `--live` for billable requests.
 

@@ -150,8 +150,8 @@ GBOT_TOKEN=$(openssl rand -hex 24) npm run serve
 
 The first is the same program on Claude Haiku 5.5, the second the suite on Sonnet 5.5, the third `gbot serve` with the
 HTTP API and a web dashboard at `http://127.0.0.1:8080/dashboard` (it asks for the token). In a second terminal with
-the same `GBOT_TOKEN`, `npm run attach` follows the running agent: the answer as it streams, each tool call, approvals
-waiting. Enter sends a message, Esc interrupts, one key answers the oldest request waiting (`y` approve, `n` deny, `t` for this task, `a` always
+the same `GBOT_TOKEN`, `npm run attach` follows the running agent: the answer as it streams, approvals waiting, and
+each tool call with `--activity` (or `/activity`). Enter sends a message, Esc interrupts, one key answers the oldest request waiting (`y` approve, `n` deny, `t` for this task, `a` always
 allow its tool, `Y` approve all), Ctrl+D leaves while the agent
 keeps running. From a program, `AttachClient` from `@gbot/server` does the same.
 

@@ -156,7 +156,7 @@ describe("gbot attach", () => {
 	});
 
 	it("renders events at any width", () => {
-		const view = new AttachView("gbot attach · http://127.0.0.1:8080");
+		const view = new AttachView("gbot attach · http://127.0.0.1:8080", { activity: true });
 		view.history([
 			{ entryId: 1, role: "user", text: "Hello there, agent." },
 			{ entryId: 2, role: "assistant", text: "Hi! **How** can I help?" },
@@ -208,7 +208,76 @@ describe("gbot attach", () => {
 		expect(text).toContain("▶ bash running");
 		expect(text).toContain("approval K7Q2 publish");
 		expect(text).toContain("y approve · n deny · a always allow publish");
-		expect(text).toContain("running tools · 1 tool round · 1 waiting for you");
+		expect(text).toContain("⏸ waiting for your approval · 1 waiting for you");
+		// The request and its keys are the bottom of the screen, right above the editor.
+		expect(text.trimEnd().split("\n").at(-1)).toContain("y approve · n deny");
+		expect(view.spinning).toBe(false);
+	});
+
+	it("hides activity unless asked, and shows it again when turned on", () => {
+		const view = new AttachView("gbot attach");
+		view.apply({
+			type: "activity",
+			items: [
+				{ kind: "user", text: "Count the files." },
+				{ kind: "tool_call", id: "c1", name: "bash", args: '{"command":"ls | wc -l"}' },
+				{ kind: "tool_result", id: "c1", name: "bash", text: "42", isError: false },
+				{ kind: "summary", text: "Older turns were summarized." },
+				{ kind: "assistant", text: "There are 42." },
+			],
+		});
+		view.apply({
+			type: "live",
+			busy: true,
+			turns: 1,
+			tools: [{ id: "c2", name: "bash", status: "running", output: "partial output" }],
+			compacting: false,
+		});
+		let text = stripTerminalSequences(view.render(80).join("\n"));
+		expect(text).toContain("you › Count the files.");
+		expect(text).toContain("There are 42.");
+		expect(text).not.toContain("ls | wc -l");
+		expect(text).not.toContain("partial output");
+		expect(text).not.toContain("summarized");
+		view.activity = true;
+		text = stripTerminalSequences(view.render(80).join("\n"));
+		expect(text).toContain('● bash {"command":"ls | wc -l"}');
+		expect(text).toContain("partial output");
+		expect(text).toContain("── Older turns were summarized. ──");
+		expect(text.indexOf("Count the files.")).toBeLessThan(text.indexOf("ls | wc -l"));
+		expect(text.indexOf("ls | wc -l")).toBeLessThan(text.indexOf("There are 42."));
+		view.activity = false;
+		expect(stripTerminalSequences(view.render(80).join("\n"))).not.toContain("ls | wc -l");
+	});
+
+	it("echoes a typed message at once and does not repeat it when the server stores it", () => {
+		const view = new AttachView("gbot attach");
+		view.echo("First.");
+		view.echo("Second.");
+		expect(stripTerminalSequences(view.render(80).join("\n"))).toContain("you › Second.");
+		// Quick messages stored together, then one from elsewhere.
+		view.apply({ type: "activity", items: [{ kind: "user", text: "First.\n\nSecond." }] });
+		view.apply({ type: "activity", items: [{ kind: "user", text: "From Telegram." }] });
+		const text = stripTerminalSequences(view.render(80).join("\n"));
+		expect(text.split("First.")).toHaveLength(2);
+		expect(text.split("Second.")).toHaveLength(2);
+		expect(text).toContain("you › From Telegram.");
+	});
+
+	it("turns a spinner while the agent works, and stops it when idle", () => {
+		const view = new AttachView("gbot attach");
+		const status = () => stripTerminalSequences(view.render(80).join("\n")).trimEnd().split("\n").at(-1) ?? "";
+		expect(view.spinning).toBe(false);
+		expect(status()).toContain("● idle");
+		view.apply({ type: "live", busy: true, turns: 0, thinking: true, tools: [], compacting: false });
+		expect(view.spinning).toBe(true);
+		const first = status();
+		view.spin();
+		expect(status()).not.toBe(first);
+		expect(status()).toContain("thinking");
+		view.apply({ type: "live", busy: false, turns: 1, tools: [], compacting: false });
+		expect(view.spinning).toBe(false);
+		expect(status()).toContain("● idle");
 	});
 
 	it("shows the first of several requests with its keys, and each decision once", () => {

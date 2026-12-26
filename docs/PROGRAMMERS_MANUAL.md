@@ -1113,16 +1113,21 @@ another terminal or machine.
 gbot attach                                          # the config's http.listen and http.token, else GBOT_TOKEN
 gbot attach --url https://gbot.example.com --token "$GBOT_TOKEN"
 gbot attach --agent researcher                       # a server with several agents
+gbot attach --activity                               # also show each tool call and its result
 ```
 
 The URL is `--url`, else `GBOT_URL`, else the `http.listen` of `gbot.config.ts` in the current directory (or
 `--config`), else `http://127.0.0.1:8080`. The token is `--token`, else `GBOT_TOKEN`, else the config's `http.token`.
 The server's token, or an owner's, follows the agent's main conversation; a user's token follows that user's own.
 
-It shows the last 40 stored lines, then everything as it happens: your messages and the agent's answers (as Markdown,
-the answer greyed out while it streams), each tool call with its arguments and a few lines of its result, the tool
-calls running now with the tail of their output, requests waiting for approval, and a status line (idle, working,
-running tools, tool rounds so far, compaction, retries, and why the last run ended when it ended without an answer).
+It shows the last 40 stored lines, then everything as it happens: your messages (each shown as soon as you press
+Enter) and the agent's answers (as Markdown, the answer greyed out while it streams), requests waiting for approval,
+and a status line (a spinner and the seconds so far while the agent works, idle when it is done, "waiting for your
+approval" while a request waits, tool rounds so far, compaction, retries, and why the last run ended when it ended
+without an answer). A request waiting for approval, with the keys it takes, is always the bottom of the screen, right
+above where you type. Tool calls and other background activity are hidden unless you ask for them: with `--activity`,
+or `/activity` while attached, it also shows each tool call with its arguments and a few lines of its result, the
+tool calls running now with the tail of their output, and compaction notes.
 
 | Key or command | What it does |
 | --- | --- |
@@ -1133,6 +1138,7 @@ running tools, tool rounds so far, compaction, retries, and why the last run end
 | `Y` on an empty line | Approve every request waiting |
 | `/approve <code>`, `/deny <code>`, `/task <code>`, `/always <code>` | Answer a request by its code |
 | `/approvals` | List the requests waiting |
+| `/activity`, `/activity on`, `/activity off` | Show or hide tool calls, their results and compaction notes, the earlier ones too |
 | `/help` | Keys and commands |
 | `/quit`, Ctrl+D on an empty line, Ctrl+C on an empty line | Leave; the agent keeps running |
 
