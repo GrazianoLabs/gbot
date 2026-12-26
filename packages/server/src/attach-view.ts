@@ -2,6 +2,7 @@
 //
 // What `gbot attach` shows, as pi-tui components: the transcript so far, what the agent is doing now, and requests
 // waiting for the owner. It holds no terminal and no connection, so it renders the same in tests at any width.
+// Tool calls, their results and compaction notes are activity: shown only with `activity` on.
 import {
 	type Component,
 	Container,
@@ -57,6 +58,15 @@ const STATUS: Record<string, string> = {
 	done: "✓",
 };
 
+/** The spinner's frames, one each `SPINNER_MS`, while the agent works. */
+export const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+export const SPINNER_MS = 80;
+
+export interface AttachViewOptions {
+	/** Show tool calls, their results and compaction notes, not only the conversation. Default false. */
+	readonly activity?: boolean;
+}
+
 /** The attach screen above the editor. */
 export class AttachView {
 	/** Everything stored: history first, then what happens while attached. */
@@ -72,17 +82,59 @@ export class AttachView {
 	readonly #pending = new Map<string, ApprovalRequest>();
 	/** Requests whose outcome is shown, so one decided here and announced by the server shows once. */
 	readonly #decided = new Set<string>();
+	/** Everything in the transcript, activity marked, so turning activity on or off shows it again or hides it. */
+	readonly #entries: { component: Component; activity: boolean }[] = [];
+	/** Messages typed here and shown at once, until the server's copy of each arrives. */
+	readonly #echoed: string[] = [];
+	#activity: boolean;
+	#spin = 0;
+	#busySince: number | undefined;
 
 	readonly header: string;
 
-	constructor(header: string) {
+	constructor(header: string, options: AttachViewOptions = {}) {
 		this.header = header;
+		this.#activity = options.activity ?? false;
 		this.root.addChild(new TruncatedText(colors.bold(header), 0, 0));
 		this.root.addChild(this.transcript);
 		this.root.addChild(this.live);
-		this.root.addChild(this.notices);
 		this.root.addChild(new Spacer(1));
 		this.root.addChild(this.status);
+		// Last, right above the editor: a request waiting for the owner is the bottom line of the screen.
+		this.root.addChild(this.notices);
+		this.#renderStatus();
+	}
+
+	/** Tool calls, their results and compaction notes are shown. */
+	get activity(): boolean {
+		return this.#activity;
+	}
+
+	set activity(on: boolean) {
+		if (on === this.#activity) return;
+		this.#activity = on;
+		this.transcript.clear();
+		for (const entry of this.#entries) if (on || !entry.activity) this.#show(entry.component);
+		this.#renderLive();
+	}
+
+	/**
+	 * A message the owner just typed, shown at once. The server stores it a moment later; that copy is not shown
+	 * again.
+	 */
+	echo(text: string): void {
+		this.#echoed.push(text);
+		this.#add(userLine(text));
+	}
+
+	/** The spinner turns: the agent works and nobody is waiting for the owner. */
+	get spinning(): boolean {
+		return this.#frame.busy && this.#pending.size === 0;
+	}
+
+	/** Turn the spinner one frame. */
+	spin(): void {
+		this.#spin = (this.#spin + 1) % SPINNER.length;
 		this.#renderStatus();
 	}
 
@@ -100,12 +152,14 @@ export class AttachView {
 	apply(event: AttachEvent): void {
 		switch (event.type) {
 			case "live":
+				if (event.busy && !this.#frame.busy) this.#busySince = Date.now();
+				if (!event.busy) this.#busySince = undefined;
 				this.#frame = event;
 				this.#renderLive();
 				this.#renderStatus();
 				return;
 			case "activity":
-				for (const item of event.items) this.#activity(item);
+				for (const item of event.items) this.#item(item);
 				return;
 			case "answer":
 				// A done answer is in the activity already, as the assistant's text.
@@ -167,26 +221,33 @@ export class AttachView {
 		return this.root.render(width);
 	}
 
-	#activity(item: ActivityItem): void {
+	#item(item: ActivityItem): void {
 		switch (item.kind) {
-			case "user":
+			case "user": {
+				// Shown already, when it was typed here. Quick messages can be stored together.
+				const typed = this.#echoed.filter((text) => item.text.includes(text));
+				if (typed.length > 0) {
+					for (const text of typed) this.#echoed.splice(this.#echoed.indexOf(text), 1);
+					return;
+				}
 				this.#add(userLine(item.text));
 				return;
+			}
 			case "assistant":
 				this.#assistant(item.text);
 				return;
 			case "tool_call":
-				this.#add(new Text(`${colors.cyan("●")} ${colors.bold(item.name)} ${colors.gray(item.args)}`, 0, 0));
+				this.#add(new Text(`${colors.cyan("●")} ${colors.bold(item.name)} ${colors.gray(item.args)}`, 0, 0), true);
 				return;
 			case "tool_result": {
 				const lines = item.text.trimEnd().split("\n");
 				const shown = lines.slice(0, 6).join("\n") + (lines.length > 6 ? `\n… ${lines.length - 6} more lines` : "");
 				const color = item.isError ? colors.red : colors.gray;
-				this.#add(new Text(color(indent(shown || "(no output)")), 0, 0));
+				this.#add(new Text(color(indent(shown || "(no output)")), 0, 0), true);
 				return;
 			}
 			case "summary":
-				this.#add(new Text(colors.gray(`── ${item.text} ──`), 0, 0));
+				this.#add(new Text(colors.gray(`── ${item.text} ──`), 0, 0), true);
 				return;
 		}
 	}
@@ -195,7 +256,12 @@ export class AttachView {
 		this.#add(new Markdown(text, 0, 0, MARKDOWN_THEME));
 	}
 
-	#add(component: Component): void {
+	#add(component: Component, activity = false): void {
+		this.#entries.push({ component, activity });
+		if (this.#activity || !activity) this.#show(component);
+	}
+
+	#show(component: Component): void {
 		this.transcript.addChild(new Spacer(1));
 		this.transcript.addChild(component);
 	}
@@ -207,7 +273,7 @@ export class AttachView {
 			this.live.addChild(new Spacer(1));
 			this.live.addChild(new Markdown(frame.text, 0, 0, MARKDOWN_THEME, { color: colors.dim }));
 		}
-		for (const tool of frame.tools) {
+		for (const tool of this.#activity ? frame.tools : []) {
 			if (tool.status === "done") continue;
 			this.live.addChild(
 				new Text(`${colors.cyan(STATUS[tool.status] ?? "?")} ${tool.name} ${colors.gray(tool.status)}`, 0, 0),
@@ -247,15 +313,21 @@ export class AttachView {
 	#renderStatus(): void {
 		const frame = this.#frame;
 		const parts: string[] = [];
-		if (frame.busy) {
-			parts.push(
-				colors.yellow(
-					frame.thinking ? "thinking" : frame.tools.some((t) => t.status !== "done") ? "running tools" : "working",
-				),
-			);
+		if (frame.busy && this.#pending.size > 0) {
+			// The run waits on the owner: nothing moves until they answer.
+			parts.push(colors.yellow("⏸ waiting for your approval"));
+		} else if (frame.busy) {
+			const doing = frame.thinking
+				? "thinking"
+				: frame.tools.some((t) => t.status !== "done")
+					? "running tools"
+					: "working";
+			const seconds = this.#busySince === undefined ? 0 : Math.floor((Date.now() - this.#busySince) / 1000);
+			const label = seconds > 0 ? `${doing} ${seconds}s` : doing;
+			parts.push(`${colors.cyan(SPINNER[this.#spin] ?? "")} ${colors.yellow(label)}`);
 			if (frame.turns > 0) parts.push(`${frame.turns} tool round${frame.turns === 1 ? "" : "s"}`);
 		} else {
-			parts.push(colors.green("idle"));
+			parts.push(colors.green("● idle"));
 		}
 		if (frame.compacting) parts.push("compacting");
 		if (frame.retry !== undefined) parts.push(colors.red(`retrying: ${frame.retry.error}`));
@@ -268,7 +340,7 @@ export class AttachView {
 		}
 		if (this.#pending.size > 0) {
 			parts.push(colors.yellow(`${this.#pending.size} waiting for you`));
-			parts.push(colors.gray("y/n/t/a answer the first"));
+			parts.push(colors.gray("y/n/t/a answer the first, below"));
 		}
 		parts.push(colors.gray("Enter send · Esc interrupt · /help"));
 		this.status.setText(parts.join(colors.gray(" · ")));
