@@ -7,6 +7,7 @@ import type { HarnessOptions, ModelRef } from "@earendil-works/pi-durable";
 import { NOOP_TELEMETRY_CONTEXT } from "@earendil-works/pi-telemetry";
 import { localComputer } from "@gbot/computer";
 import type { AgentDefinition } from "@gbot/sdk";
+import type { Product } from "./api.ts";
 import { Compaction, type CompactionSettings } from "./compaction.ts";
 import type { EmailSettings } from "./email.ts";
 import { type RetentionSettings, validateRetention } from "./erasure.ts";
@@ -224,6 +225,11 @@ export interface GbotConfig extends Partial<AgentConfig> {
 		 */
 		readonly publicUrl?: string;
 	};
+	/**
+	 * The product this server runs as, such as an agent shipped as its own app: the dashboard shows its name and
+	 * version instead of gbot's, and `GET /v1/health` returns it as `product` (its `version` stays gbot's).
+	 */
+	readonly product?: Product;
 	/** Telemetry for every agent on the server: where spans and metrics go. */
 	readonly telemetry?: TelemetrySettings;
 	/** Serve the live view of the agent's screen next to the API (see `gbot view`). Off unless set. */
@@ -554,6 +560,14 @@ function validate(config: GbotConfig, where: string): void {
 		throw new TypeError(`${where}: give \`agent\`, an agent made with defineAgent(), or \`agents\``);
 	}
 	if (config.providers !== undefined) validateProviders(config.providers, where);
+	if (config.product !== undefined) {
+		const { name, version } = config.product;
+		if (typeof name !== "string" || name.trim() === "")
+			throw new TypeError(`${where}: \`product.name\` must be a name`);
+		if (version !== undefined && typeof version !== "string") {
+			throw new TypeError(`${where}: \`product.version\` must be a string`);
+		}
+	}
 	const names = new Set<string>();
 	const addresses = new Set<string>();
 	for (const entry of agentConfigs(config)) {

@@ -1120,6 +1120,7 @@ describe("examples", () => {
 	it("dashboard-chat returns the screenshot before the answer, as the dashboard shows it", async () => {
 		const out = await example("dashboard-chat");
 		expect(out).toContain("model: faux, scripted");
+		expect(out).toMatch(/product: Status Desk 1\.2\.0 \(on gbot \d+\.\d+\.\d+\)/);
 		expect(out).toContain("- **billing:** down");
 		expect(out).toContain("transcript: user, assistant");
 		expect(out).toContain("with images: user, image, assistant");

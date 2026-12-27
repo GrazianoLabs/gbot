@@ -709,6 +709,7 @@ export default defineConfig({
 | `retention` | off | `{ idleDays, everyMinutes? }`: with `users`, erase a user's conversation once it has been idle that long; see [Erasure and retention](#erasure-and-retention) |
 | `gym` | off | `{ verifyUrl?, world?, machine?, concurrency?, timeoutMs? }` or `true`: the NeMo Gym agent endpoint; see [NeMo Gym endpoint](#nemo-gym-endpoint) |
 | `feedback` | on | `{ buttons?, emailHint?, implicit?, implicitWeight?, judge? }`, or `false`: thumbs, implicit signals and the nightly judge; see [Feedback and online evaluation](#feedback-and-online-evaluation) |
+| `product` | none | `{ name, version? }`: the product this server runs as, shown in the [dashboard](#the-dashboard) instead of gbot and returned by `GET /v1/health` |
 | `telemetry` | off | `{ otlp?, serviceName? }` for the whole server: send spans and metrics to an OpenTelemetry collector, such as `otlp: honeycomb()`; see [Telemetry, cost and budgets](#telemetry-cost-and-budgets) |
 
 Keep secrets out of the file. Read them from the environment, as `token: process.env.GBOT_TOKEN` does.
@@ -1183,7 +1184,16 @@ gbot serve
 Open it and paste the token: the server's (`http.token`, else `GBOT_TOKEN`), or an owner's from `users`. The page
 keeps it in the tab (in the browser's storage too with "Remember on this device"), and sends it only to this server.
 A server that made up its own token prints a link with the token after `#token=`; the part after `#` never leaves the
-browser. With several agents, a menu at the top picks one; each tab then uses `/v1/agents/<name>/...`.
+browser. With several agents, a menu at the top picks one; each tab then uses `/v1/agents/<name>/...`. With one
+agent there is no menu.
+
+The header says gbot and gbot's version. A product built on gbot, such as an agent shipped as its own app, names
+itself instead with `product` in the config: the header, the page's title and the sign-in card then show its name
+and version, and `GET /v1/health` returns it.
+
+```ts
+export default defineConfig({ agent, product: { name: "Status Desk", version: "1.2.0" } });
+```
 
 The page and its scripts are served without a token, with a strict content security policy (only its own scripts, and
 connections only to this server). The chat builds the agent's markdown (headings, emphasis, code, lists, quotes,
@@ -1192,8 +1202,8 @@ link keeps its address only when it is `http`, `https` or `mailto`, and opens in
 `GET /v1/transcript?images=1`; the newest 20 are kept, and only PNG, JPEG, GIF and WebP. Reach it from other machines as you reach the API, behind a tunnel or on a trusted
 network: see [Reaching the server from the internet](#reaching-the-server-from-the-internet-cloudflare-tunnel).
 
-Example: [dashboard-chat](../examples/dashboard-chat/src/main.ts) reads the transcript
-with its screenshot as the chat does; `node src/main.ts --stay` in `examples/dashboard-chat` keeps the server up and
+Example: [dashboard-chat](../examples/dashboard-chat/src/main.ts) runs as the product "Status Desk" and reads the
+transcript with its screenshot as the chat does; `node src/main.ts --stay` in `examples/dashboard-chat` keeps the server up and
 prints the dashboard's address.
 
 ### The router
@@ -1483,7 +1493,7 @@ WebSocket at `/v1/agents/researcher/events`.
 | Route | Does |
 | --- | --- |
 | `GET /dashboard` | The [dashboard](#the-dashboard), without a token: a page that asks for one |
-| `GET /v1/health` | `{ ok: true, version, agents, agent }` without a token (`version` is gbot's, as `gbot --version` prints it; `agent` only when the server hosts one) |
+| `GET /v1/health` | `{ ok: true, version, product, agents, agent }` without a token (`version` is gbot's, as `gbot --version` prints it; `product` only with the config's `product`; `agent` only when the server hosts one) |
 | `GET /v1/agents` | `{ agents: [names] }` |
 | `POST /v1/messages` | Body `{ text, id?, wait?, user? }`. With the server's token, `user` names the user the message is from (`404` for an unknown one, `403` with a user's token for anyone but themselves). Answers `202 { id, status }` once the message is logged, so it survives a restart and a client may stop retrying, or with `wait: true` (or `?wait=true`) `200 { id, status: "done", text }` once answered. `409 { id, error }` for an ID already used for different text |
 | `GET /v1/messages/:id` | The message's status: `waiting` (batching), `submitted`, `done` with `text` and `definition`, or `unanswered` with `reason` (and `detail` when a [turn limit](#turn-limits) ended it). `?wait=true` waits. `404` for a message the server does not know: it keeps the last 1000, across restarts |

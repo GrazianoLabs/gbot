@@ -27,6 +27,7 @@ import {
 	type RouterEvent,
 	resolveConfig,
 	startGbot,
+	VERSION,
 } from "../src/index.ts";
 import { openSqlite } from "../src/serve.ts";
 
@@ -48,7 +49,14 @@ describe("gbot server", () => {
 	});
 
 	/** `onDisk`: SQLite in `dir`, as `gbot serve` keeps it, so a second start opens what the first left. */
-	async function start(options: { models?: Models; batchMs?: number; onDisk?: boolean } = {}) {
+	async function start(
+		options: {
+			models?: Models;
+			batchMs?: number;
+			onDisk?: boolean;
+			product?: { name: string; version?: string };
+		} = {},
+	) {
 		const echo = echoModels();
 		const config = resolveConfig(
 			{
@@ -56,6 +64,7 @@ describe("gbot server", () => {
 				model: echo.model,
 				storage: dir,
 				http: { listen: "127.0.0.1:0", token: TOKEN },
+				...(options.product === undefined ? {} : { product: options.product }),
 				router: { batchMs: options.batchMs ?? 0 },
 			},
 			dir,
@@ -113,6 +122,14 @@ describe("gbot server", () => {
 		expect(markdown.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
 		expect(await markdown.text()).toContain("gbotMarkdown");
 		expect((await fetch(`${gbot!.api.url}/v1/agents`)).status).toBe(401);
+	});
+
+	it("names the product it runs as in /v1/health, and keeps gbot's version", async () => {
+		await start({ product: { name: "Ergo", version: "0.6.4" } });
+		const health = (await (await fetch(`${gbot!.api.url}/v1/health`)).json()) as Record<string, unknown>;
+		expect(health.product).toEqual({ name: "Ergo", version: "0.6.4" });
+		expect(health.version).toBe(VERSION);
+		expect(() => resolveConfig({ agent, product: { name: " " } }, dir)).toThrow(/product\.name/);
 	});
 
 	it("answers a message over HTTP, and refuses a wrong token", async () => {

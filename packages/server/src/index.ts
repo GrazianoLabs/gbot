@@ -6,6 +6,7 @@ export {
 	type ApiServer,
 	type ApiServerOptions,
 	conversationTranscript,
+	type Product,
 	startApiServer,
 	TRANSCRIPT_IMAGES,
 	type TranscriptItem,
