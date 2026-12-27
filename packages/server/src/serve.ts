@@ -267,6 +267,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 			token: config.http?.token ?? (process.env.GBOT_TOKEN || undefined),
 			telemetry: telemetry.root,
 			metrics: () => telemetry.prometheus(),
+			...(config.product === undefined ? {} : { product: config.product }),
 			...(options.restart === undefined ? {} : { restart: options.restart }),
 		});
 		for (const agent of opened) await agent.telegram?.register();

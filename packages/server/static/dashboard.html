@@ -101,7 +101,7 @@ details summary { cursor: pointer; }
 <body>
 <div id="login" class="login hidden">
 	<section class="card">
-		<h2>gbot dashboard</h2>
+		<h2 id="login-title">gbot dashboard</h2>
 		<p class="muted">Paste the server's API token (<code>http.token</code> or <code>GBOT_TOKEN</code>). It stays in this browser tab only.</p>
 		<form id="login-form">
 			<p><input id="token" type="password" autocomplete="off" placeholder="API token" required></p>
@@ -112,8 +112,9 @@ details summary { cursor: pointer; }
 </div>
 <div id="app" class="hidden">
 	<header>
-		<h1>gbot</h1>
-		<select id="agent" aria-label="Agent"></select>
+		<h1 id="product">gbot</h1>
+		<select id="agent" aria-label="Agent" class="hidden"></select>
+		<span class="muted" id="agent-name"></span>
 		<span class="muted" id="version"></span>
 		<span class="grow"></span>
 		<span><span id="live" class="dot"></span><span id="live-text" class="muted">connecting</span></span>

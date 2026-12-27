@@ -6,6 +6,10 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+- **Products on gbot name themselves in the dashboard.** `product: { name, version? }` in the config replaces gbot's
+  name and version in the dashboard's header, title and sign-in card, and `GET /v1/health` returns it as `product`
+  (`version` stays gbot's). The agent menu shows only when the server hosts two or more agents.
+
 - **`gbot attach` polish.** A message shows as soon as you press Enter, not when the server has stored it. A spinner
   and the seconds so far turn on the status line while the agent works, and stop when it is idle or waits for you.
   A request waiting for approval is the bottom of the screen, right above the editor, and the status line says

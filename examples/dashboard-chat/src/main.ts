@@ -7,6 +7,9 @@
 //
 // With ANTHROPIC_API_KEY set, Claude (Haiku 5.5 unless GBOT_MODEL names another) looks at the picture; otherwise a faux
 // model scripted to call the tool and answer.
+//
+// The server runs as a product, "Status Desk" 1.2.0 (config `product`): the dashboard's header and title show that
+// name and version instead of gbot's, and `GET /v1/health` returns it. With one agent the header has no agent menu.
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -99,6 +102,7 @@ const gbot = await startGbot(
 			: { provider: "faux", modelId: "faux-1" },
 		storage,
 		http: { listen: process.env.GBOT_LISTEN ?? "127.0.0.1:0", token },
+		product: { name: "Status Desk", version: "1.2.0" },
 		router: { batchMs: 0 },
 		memory: false,
 		helpers: false,
@@ -115,6 +119,11 @@ const call = async (path: string, body?: unknown) =>
 			...(body === undefined ? {} : { body: JSON.stringify(body) }),
 		})
 	).json();
+const health = (await (await fetch(`${gbot.api.url}/v1/health`)).json()) as {
+	product?: { name: string; version?: string };
+	version: string;
+};
+console.log(`product: ${health.product?.name} ${health.product?.version} (on gbot ${health.version})`);
 const answer = (await call("/v1/messages", { text: "How is the status board?", wait: true })) as { text: string };
 console.log(`answer:\n${answer.text}`);
 

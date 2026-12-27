@@ -129,7 +129,7 @@ allow its tool, `Y` approve all), Ctrl+D leaves while the agent keeps running. F
 the same; see "Attaching to a running agent" in the manual and `examples/attach-agent`.
 
 `gbot serve` also serves a web dashboard at `/dashboard` on the same port (it asks for the token): chat, approvals,
-routines, skills, memory and spending. An agent that schedules its own routines and writes, improves and deletes its
+routines, skills, memory and spending; `product: { name, version }` in the config shows your app's name there instead of gbot. An agent that schedules its own routines and writes, improves and deletes its
 own skills uses `skill_save`, `skill_edit` and `skill_delete` (every version kept), a `review` routine with
 `everyTurns` and a nightly `learn` routine, and `memory.archiveSkillsAfterDays` to archive skills left unused unless
 the owner pins them; see "Routines" and "Memory" in the manual.

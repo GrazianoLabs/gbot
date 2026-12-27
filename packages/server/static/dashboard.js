@@ -17,7 +17,7 @@ const TABS = [
 	["usage", "Usage"],
 ];
 
-const state = { token: "", agent: "", agents: [], tab: "chat", socket: undefined, pending: 0, chat: [], retry: 0 };
+const state = { token: "", agent: "", agents: [], product: undefined, tab: "chat", socket: undefined, pending: 0, chat: [], retry: 0 };
 
 /** Make an element: `el("td", { class: "muted" }, "text", child)`. Strings become text nodes, never HTML. */
 function el(tag, attrs, ...children) {
@@ -1002,7 +1002,7 @@ function connect() {
 async function start() {
 	try {
 		const health = await (await fetch("/v1/health")).json();
-		$("version").textContent = `v${health.version}`;
+		brand(health);
 		const { agents } = await api("/v1/agents");
 		state.agents = agents;
 	} catch (error) {
@@ -1012,6 +1012,9 @@ async function start() {
 	const select = $("agent");
 	select.replaceChildren(...state.agents.map((name) => el("option", { value: name }, name)));
 	state.agent = state.agents[0];
+	// The menu switches agents, so it shows only when there are two or more. A plain gbot server names its one agent.
+	select.classList.toggle("hidden", state.agents.length < 2);
+	$("agent-name").textContent = state.agents.length === 1 && state.product === undefined ? state.agent : "";
 	select.onchange = () => {
 		state.agent = select.value;
 		state.pending = 0;
@@ -1033,6 +1036,21 @@ async function countPending() {
 		state.pending = approvals.filter((a) => a.status === "pending").length;
 		renderTabs();
 	} catch {}
+}
+
+/**
+ * Name the page after the product the server runs as (config `product`), such as "Ergo 0.6.4", else gbot and gbot's
+ * version.
+ */
+function brand(health) {
+	const product = health.product;
+	state.product = product;
+	const name = product?.name ?? "gbot";
+	const version = product === undefined ? health.version : product.version;
+	$("product").textContent = name;
+	$("version").textContent = version === undefined ? "" : `v${version}`;
+	$("login-title").textContent = `${name} dashboard`;
+	document.title = `${name} dashboard`;
 }
 
 function login(error) {
@@ -1064,4 +1082,10 @@ if (fragment) {
 }
 state.token = readToken();
 if (state.token) void start();
-else login();
+else {
+	login();
+	fetch("/v1/health")
+		.then((response) => response.json())
+		.then(brand)
+		.catch(() => {});
+}

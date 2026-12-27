@@ -90,6 +90,8 @@ export interface ApiServerOptions {
 	readonly listen?: Partial<HostPort>;
 	/** The bearer token clients send. Default: 128 random bits. */
 	readonly token?: string;
+	/** The product this server runs as: `GET /v1/health` returns it and the dashboard shows it instead of gbot. */
+	readonly product?: Product;
 	/** Each request becomes a `gbot.http` span here, with its route and status. */
 	readonly telemetry?: TelemetryContext;
 	/** Serves `GET /metrics`, behind the bearer token, with this Prometheus text. */
@@ -99,6 +101,12 @@ export interface ApiServerOptions {
 	 * sent. Without it, such a change waits for the next start.
 	 */
 	readonly restart?: () => void;
+}
+
+/** A product built on gbot, such as an agent shipped as an app: its name and version, shown instead of gbot's. */
+export interface Product {
+	readonly name: string;
+	readonly version?: string;
 }
 
 /** A route that checks its own credentials, such as a channel's webhook. */
@@ -210,6 +218,7 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			return json(response, 200, {
 				ok: true,
 				version: VERSION,
+				...(options.product === undefined ? {} : { product: options.product }),
 				...(agents.length === 1 ? { agent: names[0] } : {}),
 				agents: names,
 			});
