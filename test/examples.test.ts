@@ -1127,6 +1127,17 @@ describe("examples", () => {
 		expect(out).toMatch(/image: image\/png from screenshot, \d+ bytes, png: PNG/);
 	}, 60_000);
 
+	it("chats-agent keeps a chat's context apart and shares memory with it", async () => {
+		const out = await example("chats-agent");
+		expect(out).toContain("model: faux, scripted");
+		expect(out).toContain("Saved it. (1 message in this chat's context)");
+		expect(out).toContain("Rome in May is a fine plan. (1 message in this chat's context)");
+		expect(out).toContain("The office door code is 4512. (2 messages in this chat's context)");
+		expect(out).toMatch(/\d+: Let's plan a trip to Rome in May\./);
+		expect(out).toContain("transcript main: user, assistant\n");
+		expect(out).toMatch(/transcript \d+: user, assistant, user, assistant/);
+	}, 60_000);
+
 	it("attach-agent follows a turn live and interrupts the next", async () => {
 		const out = await example("attach-agent", { GBOT_CHECK_MS: "600" });
 		expect(out).toContain("model: faux, scripted");

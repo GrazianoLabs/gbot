@@ -12,6 +12,7 @@ import type { HarnessOptions, ModelRef, Storage } from "@earendil-works/pi-durab
 import { AgentHost } from "./agent-host.ts";
 import { type ApiServer, startApiServer, type Webhook } from "./api.ts";
 import { Approvals } from "./approvals.ts";
+import { Chats } from "./chats.ts";
 import type { Compaction } from "./compaction.ts";
 import {
 	type AgentConfig,
@@ -105,6 +106,8 @@ export interface GbotAgent {
 	readonly host: AgentHost;
 	/** Its router: with `users`, a `UserRouters` that gives each user's messages to their own conversation. */
 	readonly router: MessageRouter;
+	/** Its chats: the main one (the root conversation, where channels and routines go) and the owner's others. */
+	readonly chats: Chats;
 	/** The agent's users and their conversations, when the config has `users`. */
 	readonly users?: UserConversations;
 	readonly routines: Routines;
@@ -228,6 +231,7 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 			agent.memory?.close();
 			await agent.erasure?.close();
 			await agent.feedback?.close();
+			await agent.chats.close();
 			await agent.router.close();
 			await agent.usage.close();
 			await agent.email?.close();
@@ -533,6 +537,7 @@ async function openAgent(
 	// Turn routines count the answers to the first owner's messages: routines run in that conversation.
 	routines.watch(router, host.root, (user) => user === undefined || user === users?.users.primary.name, onLog);
 	let erasure: Erasure | undefined;
+	let chats: Chats | undefined;
 	let userAdmin: RuntimeUsers | undefined;
 	let gym: GymEndpoint | undefined;
 	let email: EmailChannel | undefined;
@@ -574,6 +579,16 @@ async function openAgent(
 			});
 		}
 		await router.restore();
+		// The owner's chats beside the main one, each with a router of its own.
+		chats = await Chats.open(host, {
+			main: router instanceof UserRouters ? router.router() : (router as Router),
+			router: routerSettings,
+			...(users === undefined
+				? {}
+				: { adopt: (conversation, context) => users.shareWithOwner(conversation, context) }),
+			now: options.now,
+		});
+		await chats.restore();
 		if (entry.email !== undefined) {
 			email = new EmailChannel({
 				...entry.email,
@@ -619,6 +634,7 @@ async function openAgent(
 	} catch (error) {
 		await erasure?.close();
 		await feedback?.close();
+		await chats?.close();
 		await router.close();
 		await usage.close();
 		await email?.close();
@@ -631,6 +647,7 @@ async function openAgent(
 		name: agent.name,
 		host,
 		router,
+		chats: chats as Chats,
 		users,
 		routines,
 		approvals,

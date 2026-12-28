@@ -7,11 +7,12 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { EntryId, EntryRecord } from "@earendil-works/pi-durable";
+import type { Conversation, EntryId, EntryRecord } from "@earendil-works/pi-durable";
 import { type WebSocket, WebSocketServer } from "ws";
 import type { AgentHost } from "./agent-host.ts";
 import type { ApprovalDecision, ApprovalRequest, Approvals } from "./approvals.ts";
 import { type AuditActor, cleanActor } from "./audit.ts";
+import { ChatError, type Chats, MAIN_CHAT } from "./chats.ts";
 import type { Compaction } from "./compaction.ts";
 import { validateDefinitionChange } from "./definition.ts";
 import { type Erasure, ErasureRefused, UnknownUser } from "./erasure.ts";
@@ -37,6 +38,11 @@ import type { HostPort } from "./view.ts";
 export interface ApiAgent {
 	readonly host: AgentHost;
 	readonly router: MessageRouter;
+	/**
+	 * Its chats, which serve `/chats` and the `chat` parameter of messages, `/transcript`, `/events` and `/rollouts`.
+	 * Without them, there is only the main chat.
+	 */
+	readonly chats?: Chats;
 	/**
 	 * The agent's users, when the config has `users`: each user's `token` is let in too. An owner's token reaches every
 	 * route of their agent; a member's or a guest's only messages, `/events` and `/transcript`, for their own
@@ -383,6 +389,42 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 	): Promise<void> {
 		const { host, router, routines, approvals, sendEmail, memory, compaction, helpers, usage, feedback, gym } = agent;
 		const users = agent.users;
+		const chats = agent.chats;
+
+		if (path === "/v1/chats" || path.startsWith("/v1/chats/")) {
+			if (chats === undefined) return json(response, 404, { error: `no route ${request.method} ${path}` });
+			if (!mayChat(agent, user)) return json(response, 403, { error: CHATS_OWNER });
+			if (request.method === "GET" && path === "/v1/chats") return json(response, 200, { chats: chats.list() });
+			const one = /^\/v1\/chats\/([^/]+)$/.exec(path);
+			if (request.method === "GET" && one !== null) {
+				const id = decodeURIComponent(one[1] as string);
+				const chat = chats.get(id);
+				return chat === undefined ? json(response, 404, { error: `no chat ${id}` }) : json(response, 200, chat);
+			}
+			if ((request.method === "POST" && path === "/v1/chats") || (request.method === "PATCH" && one !== null)) {
+				let body: { title?: unknown } = {};
+				try {
+					const text = await readBody(request);
+					if (text.trim() !== "") body = JSON.parse(text) as typeof body;
+				} catch (error) {
+					return json(response, 400, { error: `the body must be JSON: ${(error as Error).message}` });
+				}
+				if (body.title !== undefined && typeof body.title !== "string") {
+					return json(response, 400, { error: "`title` must be a string" });
+				}
+				try {
+					if (one === null) return json(response, 201, await chats.create(body.title));
+					const id = decodeURIComponent(one[1] as string);
+					return json(response, 200, await chats.rename(id, String(body.title ?? "")));
+				} catch (error) {
+					if (error instanceof ChatError) {
+						return json(response, /^no chat/.test(error.message) ? 404 : 400, { error: error.message });
+					}
+					throw error;
+				}
+			}
+			return json(response, 404, { error: "use GET or POST /v1/chats, GET or PATCH /v1/chats/<id>" });
+		}
 
 		const mcp = agent.mcp;
 		if (path === "/v1/mcp" || path.startsWith("/v1/mcp/")) {
@@ -412,7 +454,7 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		}
 
 		if (request.method === "POST" && path === "/v1/messages") {
-			let body: { text?: unknown; id?: unknown; wait?: unknown; user?: unknown };
+			let body: { text?: unknown; id?: unknown; wait?: unknown; user?: unknown; chat?: unknown };
 			try {
 				body = JSON.parse(await readBody(request)) as typeof body;
 			} catch (error) {
@@ -435,9 +477,15 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			if (body.id !== undefined && (typeof body.id !== "string" || body.id === "")) {
 				return json(response, 400, { error: "`id` must be a non-empty string" });
 			}
+			const chat = chatFor(agent, user, body.chat);
+			if ("error" in chat) return json(response, chat.status, { error: chat.error });
+			if (chat.router !== undefined && as !== undefined && as !== users?.users.primary.name) {
+				return json(response, 403, { error: CHATS_OWNER });
+			}
+			const target = chat.router ?? router;
 			let id: string;
 			try {
-				id = router.accept({
+				id = target.accept({
 					channel: "http",
 					id: body.id,
 					text: body.text,
@@ -447,11 +495,12 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 				if (error instanceof MessageConflict) return json(response, 409, { id: error.id, error: error.message });
 				throw error;
 			}
+			if (chat.id !== undefined) await chats?.touch(chat.id, body.text);
 			if (body.wait === true || url.searchParams.get("wait") === "true") {
-				return json(response, 200, await router.wait(id));
+				return json(response, 200, await target.wait(id));
 			}
 			// A 202 means the message survives a restart, so the client may stop retrying.
-			const logged = await router.logged(id);
+			const logged = await target.logged(id);
 			return logged?.status === "unanswered" ? json(response, 503, logged) : json(response, 202, logged);
 		}
 
@@ -459,10 +508,15 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		if (request.method === "GET" && message !== null) {
 			const id = decodeURIComponent(message[1] ?? "");
 			// A user sees only their own messages.
-			if (user !== undefined && router.userOf?.(id) !== user.name) {
+			// A message of a chat beside the main one: that chat's router took it in.
+			const asked = url.searchParams.get("chat");
+			const chat = chatFor(agent, user, asked ?? (mayChat(agent, user) ? chats?.of(id) : undefined));
+			if ("error" in chat) return json(response, chat.status, { error: chat.error });
+			if (chat.router === undefined && user !== undefined && router.userOf?.(id) !== user.name) {
 				return json(response, 404, { error: `no message ${id}` });
 			}
-			const status = url.searchParams.get("wait") === "true" ? await router.wait(id) : router.status(id);
+			const target = chat.router ?? router;
+			const status = url.searchParams.get("wait") === "true" ? await target.wait(id) : target.status(id);
 			return status === undefined ? json(response, 404, { error: `no message ${id}` }) : json(response, 200, status);
 		}
 
@@ -705,6 +759,15 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 				...(users === undefined ? {} : { users: users.list }),
 				...(only === undefined ? {} : { user: only }),
 				...(excluded.length === 0 ? {} : { excludeUsers: excluded }),
+				...(chats === undefined
+					? {}
+					: {
+							chats: chats.conversations().map((chat) => ({
+								...chat,
+								...(users === undefined ? {} : { user: users.users.primary.name }),
+							})),
+						}),
+				...(url.searchParams.get("chat") === null ? {} : { chat: url.searchParams.get("chat") as string }),
 				since,
 				until,
 				dropEmailBodies: url.searchParams.get("email_bodies") === "drop",
@@ -873,6 +936,11 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		if (request.method === "GET" && path === "/v1/transcript") {
 			// The server's token and an owner's may read any user's: `?user=<name>`.
 			const images = url.searchParams.get("images") === "1";
+			const chat = chatFor(agent, user, url.searchParams.get("chat") ?? undefined);
+			if ("error" in chat) return json(response, chat.status, { error: chat.error });
+			if (chat.conversation !== undefined) {
+				return json(response, 200, { items: await conversationTranscript(chat.conversation, { images }) });
+			}
 			const asked = url.searchParams.get("user");
 			if (asked !== null && asked !== user?.name) {
 				if (user !== undefined && user.role !== "owner") {
@@ -903,7 +971,14 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		}
 		const agent = routed.agent;
 		const live = url.searchParams.get("live") === "1";
-		sockets.handleUpgrade(request, socket, head, (ws) => client(ws, agent, user?.user, live));
+		const chat = chatFor(agent, user?.user, url.searchParams.get("chat") ?? undefined);
+		if ("error" in chat) {
+			const status =
+				chat.status === 403 ? "403 Forbidden" : chat.status === 404 ? "404 Not Found" : "400 Bad Request";
+			socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
+			return;
+		}
+		sockets.handleUpgrade(request, socket, head, (ws) => client(ws, agent, user?.user, live, chat));
 	});
 
 	/**
@@ -911,22 +986,31 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 	 * it also follows its conversation (the owner's: the agent's root) as `live` and `activity` frames, and may send
 	 * `{ "type": "interrupt" }` to stop the conversation's current run.
 	 */
-	function client(ws: WebSocket, { host, router, approvals, users }: ApiAgent, user?: User, live = false): void {
+	function client(
+		ws: WebSocket,
+		{ host, router: agentRouter, approvals, users, chats: agentChats }: ApiAgent,
+		user?: User,
+		live = false,
+		chat: ChatTarget = {},
+	): void {
+		// A chat beside the main one has a router and conversation of its own; its events carry no user.
+		const router = chat.router ?? agentRouter;
 		const send = (
 			event:
 				| RouterEvent
 				| LiveFrame
 				| ActivityFrame
 				| { type: "error"; error: string }
-				| { type: "ready"; agent: string }
+				| { type: "ready"; agent: string; chat?: string }
 				| { type: "approval"; request: ApprovalRequest },
 		) => {
 			if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(event));
 		};
-		const conversation = user === undefined || users === undefined ? host.root : users.conversation(user.name);
+		const conversation =
+			chat.conversation ?? (user === undefined || users === undefined ? host.root : users.conversation(user.name));
 		let stopLive: Promise<(() => Promise<void>) | undefined> = Promise.resolve(undefined);
 		const stop = router.subscribe((event) => {
-			if (user === undefined || event.user === user.name) send(event);
+			if (user === undefined || chat.router !== undefined || event.user === user.name) send(event);
 		});
 		const stopApprovals = approvals?.subscribe((request) => {
 			if (user === undefined || approvals.mayDecide(request, user)) send({ type: "approval", request });
@@ -962,14 +1046,15 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 					channel: "ws",
 					id: typeof message.id === "string" ? message.id : undefined,
 					text: message.text,
-					...(user === undefined ? {} : { user: user.name }),
+					...(user === undefined || chat.router !== undefined ? {} : { user: user.name }),
 				});
+				if (chat.id !== undefined) void agentChats?.touch(chat.id, message.text).catch(() => undefined);
 			} catch (error) {
 				if (error instanceof MessageConflict) return send({ type: "error", error: error.message });
 				throw error;
 			}
 		});
-		send({ type: "ready", agent: host.agent.name });
+		send({ type: "ready", agent: host.agent.name, ...(chat.id === undefined ? {} : { chat: chat.id }) });
 		if (live) {
 			stopLive = watchLive(conversation, { send }).catch((error: unknown) => {
 				send({ type: "error", error: `could not follow the conversation: ${(error as Error).message}` });
@@ -1001,6 +1086,36 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 			await new Promise<void>((done) => server.close(() => done()));
 		},
 	};
+}
+
+const CHATS_OWNER = "chats are the owner's: only the server's token or the first owner's may use them";
+
+/** A chat a request names: nothing for the main chat, else its ID, router and conversation. */
+interface ChatTarget {
+	readonly id?: string;
+	readonly router?: MessageRouter;
+	readonly conversation?: Conversation;
+}
+
+/** Whether a caller may use the agent's chats: the server's token, or the first owner's. */
+function mayChat(agent: ApiAgent, user: User | undefined): boolean {
+	return user === undefined || (agent.users !== undefined && user === agent.users.users.primary);
+}
+
+/** The chat a request's `chat` names (`main` or none is the main chat), or why it cannot have it. */
+function chatFor(
+	agent: ApiAgent,
+	user: User | undefined,
+	value: unknown,
+): ChatTarget | { readonly status: number; readonly error: string } {
+	if (value === undefined || value === null || value === "" || value === MAIN_CHAT) return {};
+	if (typeof value !== "string") return { status: 400, error: "`chat` must be a chat's ID" };
+	if (agent.chats === undefined) return { status: 404, error: `no chat ${value}` };
+	if (!mayChat(agent, user)) return { status: 403, error: CHATS_OWNER };
+	const router = agent.chats.router(value);
+	const conversation = agent.chats.conversation(value);
+	if (router === undefined || conversation === undefined) return { status: 404, error: `no chat ${value}` };
+	return { id: value, router, conversation };
 }
 
 /** The agent's active transcript, as text: inputs, answers, and `send_to_user` messages. */

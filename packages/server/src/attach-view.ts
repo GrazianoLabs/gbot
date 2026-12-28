@@ -90,12 +90,15 @@ export class AttachView {
 	#spin = 0;
 	#busySince: number | undefined;
 
-	readonly header: string;
+	header: string;
+	/** Holds the header line, so another chat can name itself there. */
+	readonly #headerBox = new Container();
 
 	constructor(header: string, options: AttachViewOptions = {}) {
 		this.header = header;
 		this.#activity = options.activity ?? false;
-		this.root.addChild(new TruncatedText(colors.bold(header), 0, 0));
+		this.#headerBox.addChild(new TruncatedText(colors.bold(header), 0, 0));
+		this.root.addChild(this.#headerBox);
 		this.root.addChild(this.transcript);
 		this.root.addChild(this.live);
 		this.root.addChild(new Spacer(1));
@@ -200,6 +203,27 @@ export class AttachView {
 			default:
 				return;
 		}
+	}
+
+	/** Change the header line, such as to name the chat followed now. */
+	setHeader(header: string): void {
+		this.header = header;
+		this.#headerBox.clear();
+		this.#headerBox.addChild(new TruncatedText(colors.bold(header), 0, 0));
+	}
+
+	/**
+	 * Forget the conversation shown, to show another chat's: its lines, what the agent was doing, and the messages
+	 * typed. Requests waiting for approval stay: they are the agent's, whatever the chat.
+	 */
+	reset(): void {
+		this.#entries.length = 0;
+		this.#echoed.length = 0;
+		this.transcript.clear();
+		this.#frame = { type: "live", busy: false, turns: 0, tools: [], compacting: false };
+		this.#busySince = undefined;
+		this.#renderLive();
+		this.#renderStatus();
 	}
 
 	/** A line from the client itself, such as a command's result. */

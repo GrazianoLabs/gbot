@@ -31,6 +31,7 @@ export {
 	AttachClient,
 	type AttachEvent,
 	type AttachOptions,
+	type ChatInfo,
 	type TranscriptLine,
 } from "./attach-client.ts";
 export { AttachView } from "./attach-view.ts";
@@ -48,6 +49,7 @@ export {
 	cleanActor,
 	verifyAuditChain,
 } from "./audit.ts";
+export { type Chat, ChatError, Chats, ChatsDoc, type ChatsOptions, cleanTitle, MAIN_CHAT } from "./chats.ts";
 export {
 	Compaction,
 	type CompactionOptions,
@@ -386,6 +388,7 @@ export {
 } from "./review.ts";
 export {
 	approxTokens,
+	type ChatConversation,
 	chatMessages,
 	cleanTurn,
 	exportAgentRollouts,
