@@ -13,6 +13,7 @@ import {
 	Harness,
 	type HarnessOptions,
 	type HarnessSettings,
+	type Registry,
 	type SettledTask,
 	type Storage,
 	type SubmissionId,
@@ -123,11 +124,13 @@ export class AgentHost {
 	private redefining: Promise<unknown> = Promise.resolve();
 	/** When this process opened the agent. */
 	private readonly opened = Date.now();
+	private readonly registry: Registry;
 
 	private constructor(
 		harness: Harness,
 		root: Conversation,
 		audit: Audit,
+		registry: Registry,
 		definition: {
 			readonly configured: AgentDefinition;
 			readonly current: AgentDefinition;
@@ -141,6 +144,7 @@ export class AgentHost {
 		this.harness = harness;
 		this.root = root;
 		this.audit = audit;
+		this.registry = registry;
 		this.configured = definition.configured;
 		this.current = definition.current;
 		this.override = definition.override;
@@ -149,6 +153,22 @@ export class AgentHost {
 		this.live = definition.live;
 		this.sampled = definition.sampled;
 		this.mains.set(root.id, root);
+	}
+
+	/**
+	 * Replace one of the agent's extensions while it runs, by its name, such as `gbot.mcp` after an MCP server was
+	 * reloaded: the next request offers its tools, and a tool call resolves its name against them.
+	 */
+	install(extension: Extension): void {
+		if (this.registry.snapshot().extension(extension.name) === undefined) {
+			throw new Error(`the agent has no extension ${extension.name} to replace`);
+		}
+		this.registry.install(extension);
+	}
+
+	/** The agent's extensions as they run now, in order. */
+	get extensions(): readonly Extension[] {
+		return this.registry.snapshot().installed();
 	}
 
 	/** The agent as it runs now: the config's definition, with the model and instructions `redefine()` last gave it. */
@@ -399,7 +419,7 @@ export class AgentHost {
 			}, context);
 		}
 		harness.resume();
-		return new AgentHost(harness, root, audit, {
+		return new AgentHost(harness, root, audit, registry, {
 			configured,
 			current: agent,
 			override,

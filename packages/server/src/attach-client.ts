@@ -28,6 +28,22 @@ export interface ChatInfo {
 	readonly lastMessageAt?: string;
 }
 
+/** One of the agent's MCP servers, as `GET /v1/mcp` shows it. */
+export interface McpServerInfo {
+	readonly name: string;
+	/** `config`: named in the config file; `added`: added while the agent runs. */
+	readonly source: "config" | "added";
+	readonly kind: "remote" | "local" | "computer";
+	readonly url?: string;
+	readonly command?: string;
+	readonly state: "connected" | "cached" | "sign-in" | "unreachable" | "error" | "disabled" | "pending";
+	readonly disabled?: boolean;
+	readonly tools: readonly string[];
+	readonly error?: string;
+	readonly oauth: boolean;
+	readonly signedIn?: readonly string[];
+}
+
 /** One stored line of the transcript, as `GET /v1/transcript` returns it. */
 export interface TranscriptLine {
 	readonly entryId: number;
@@ -192,6 +208,26 @@ export class AttachClient {
 			if (request !== undefined && request.status !== "pending") return request;
 			throw error;
 		}
+	}
+
+	/** The agent's MCP servers and how each is doing; `manage` says whether they can be switched off and on. */
+	async mcp(): Promise<{ readonly manage: boolean; readonly servers: readonly McpServerInfo[] }> {
+		return (await this.#request("GET", "/mcp")) as { manage: boolean; servers: McpServerInfo[] };
+	}
+
+	/**
+	 * Connect to an MCP server again (`reload`; without `name`, every server), or switch one off or on again, keeping
+	 * its settings and sign-ins. The agent's tools change at once. Resolves with the server as it is then.
+	 */
+	async mcpAction(action: "reload" | "disable" | "enable", name?: string): Promise<McpServerInfo[]> {
+		if (name === undefined) {
+			if (action !== "reload") throw new Error(`${action} needs a server's name`);
+			return ((await this.#request("POST", "/mcp/reload", {})) as { servers: McpServerInfo[] }).servers;
+		}
+		const { server } = (await this.#request("POST", `/mcp/servers/${encodeURIComponent(name)}/${action}`, {})) as {
+			server: McpServerInfo;
+		};
+		return [server];
 	}
 
 	/** The requests waiting for a decision. */

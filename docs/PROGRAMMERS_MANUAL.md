@@ -1185,12 +1185,16 @@ tool calls running now with the tail of their output, and compaction notes.
 | `/chats`, `/chats <number>` | List the chats, numbered, or switch to one by its number (`/chats 1` is the main chat) |
 | `/rename <title>` | Rename the chat you follow (not the main one) |
 | `/delete` | Delete the chat you follow and its history (type it twice to confirm), then follow the main chat |
+| `/mcp` | List the agent's [MCP servers](#managing-servers-while-the-agent-runs): each one's state, tool count and kind, and what is wrong |
+| `/mcp reload`, `/mcp reload <name>` | Connect to every server again, or to one, and change the agent's tools to match, without a restart |
+| `/mcp disable <name>`, `/mcp enable <name>` | Switch a server off (its tools go; its settings and sign-in stay) or on again; needs `manageMcp` |
 | `/help` | Keys and commands |
 | `/quit`, Ctrl+D on an empty line, Ctrl+C on an empty line | Leave; the agent keeps running |
 
 From a program, `AttachClient` is the same client without the terminal: `connect()`, `transcript()`, `send(text)`,
 `interrupt()`, `decide(code, "approve" | "deny" | "task" | "always")`, `approvals()`, `chats()`, `createChat(title?)`,
-`renameChat(id, title)`, `deleteChat(id)`, `switchChat(id)` (with `chat` in its options it starts in that chat), and `on(listener)` for the events below. It reads
+`renameChat(id, title)`, `deleteChat(id)`, `switchChat(id)` (with `chat` in its options it starts in that chat),
+`mcp()`, `mcpAction("reload" | "disable" | "enable", name?)`, and `on(listener)` for the events below. It reads
 the WebSocket at `/v1/events?live=1` (see [The HTTP and WebSocket API](#the-http-and-websocket-api)), which any client
 can use:
 
@@ -1218,7 +1222,7 @@ data of its own: it asks for a token and reads and changes everything through th
 | Approvals | Requests waiting, with their arguments and the agent's reason, then the last decided ones (and calls that ran without asking, and why); a badge counts the waiting ones; the tools the owner always allows | Approve, deny, approve for this task or always allow; approve all waiting; revoke an always-allowed tool |
 | Routines | Each routine's schedule (or for a turn routine, the messages to go), next run, prompt, and whether the config or the agent made it | Add a routine (cron or one time), delete one the agent or the dashboard made |
 | Skills | The agent's skills, from the config's directories or written by the agent, with how often and when each was last loaded; a skill's instructions and its earlier versions; skills the agent deleted or that were archived | Pin or unpin a skill the agent wrote, delete one, restore an earlier version or a deleted or archived skill |
-| MCP | The agent's MCP servers: from the config or added here, whether each answers, its tools, who signed in | Sign in to an OAuth server; with `manageMcp`, add a server (a URL with a token or OAuth, a command, or a pasted JSON entry) and remove one |
+| MCP | The agent's MCP servers: from the config or added here, whether each answers, its tools, who signed in | Sign in to an OAuth server; reload one server or all; with `manageMcp`, add a server (a URL with a token or OAuth, a command, or a pasted JSON entry), switch one off or on, and remove one |
 | Memory | The core profile, the scratchpad, the last week's logs, the notes; full-text search over notes and logs | Edit the profile, read a note |
 | Usage | Spending per day for two weeks, requests, tokens, models and the daily budget | |
 
@@ -1567,9 +1571,12 @@ WebSocket at `/v1/agents/researcher/events`.
 | `POST /v1/memory/skills/:name/restore` | Body `{ version }`: make that version current. `200 { restored, version }`, `404` for an unknown version, `409` for a skill from the config's directories |
 | `PUT /v1/memory/skills/:name/pin` | Body `{ pinned }` (`true` or `false`): a pinned skill is never archived and the agent cannot delete it. `200 { name, pinned }`, `404` for no such skill |
 | `DELETE /v1/memory/skills/:name` | Delete a skill the agent wrote; its versions are kept. `200 { deleted }`, `404` for an unknown skill, `409` for a skill from the config's directories |
-| `GET /v1/mcp` | `{ manage, restart, startedAt, servers: [{ name, source, kind, url?, command?, args?, headers?, env?, oauth, signedIn?, approval, only?, state, tools, error? }], alwaysAllowed? }` (`alwaysAllowed`: the MCP tools the owner always allows): the agent's MCP servers and how each is doing; see [Adding servers while the agent runs](#adding-servers-while-the-agent-runs) |
-| `PUT /v1/mcp/servers/:name` | With `manageMcp`: add or replace a server; `{ server, test?, restarting }` |
-| `DELETE /v1/mcp/servers/:name` | With `manageMcp`: remove a server and its secrets; `{ removed, restarting }` |
+| `GET /v1/mcp` | `{ manage, restart, startedAt, servers: [{ name, source, kind, url?, command?, args?, headers?, env?, oauth, signedIn?, approval, only?, state, disabled, tools, error? }], alwaysAllowed? }` (`alwaysAllowed`: the MCP tools the owner always allows): the agent's MCP servers and how each is doing; see [Adding servers while the agent runs](#adding-servers-while-the-agent-runs) |
+| `PUT /v1/mcp/servers/:name` | With `manageMcp`: add or replace a server; the running agent has its tools at once. `{ server, test?, reloaded, restarting, state?, tools? }` |
+| `DELETE /v1/mcp/servers/:name` | With `manageMcp`: remove a server and its secrets, and its tools; `{ removed, reloaded, restarting }` |
+| `POST /v1/mcp/reload` | Connect to every MCP server again (body `{ servers? }` for some) and change the agent's tools to match; answers like `GET /v1/mcp`, with `reloaded`. See [Managing servers while the agent runs](#managing-servers-while-the-agent-runs) |
+| `POST /v1/mcp/servers/:name/reload` | Connect to one server again; `{ server }`. `409` for a server switched off |
+| `POST /v1/mcp/servers/:name/disable`, `/enable` | With `manageMcp`: switch a server off (its tools go, its settings and sign-ins stay) or on again; `{ server, changed }` |
 | `POST /v1/compact` | Body `{ instructions? }` (optional). `202 { taskId }`: summarize the older context now; see [Context and compaction](#context-and-compaction) |
 | `GET /v1/rollouts` | NeMo Gym rollout JSONL (`application/x-ndjson`), one line per turn; `?since=`, `?until=` (dates or ISO times), `?email_bodies=drop`, `?user=<name>`, `?exclude_user=<names>`, `?chat=<id>` (`main` or a chat's ID). The header `x-gbot-skipped` counts turns without a model request; see [Exporting rollouts](#exporting-rollouts) |
 | `GET /v1/approvals` | `{ approvals: [request], alwaysAllowed }`: pending requests, oldest first, then the last 200 decided ones; for an owner, the tools they always allow (`[{ tool, since, by, code }]`); see [Approvals](#approvals) |
@@ -2910,10 +2917,9 @@ curl -X PUT http://127.0.0.1:8080/v1/mcp/servers/github -H "authorization: Beare
   `test: { ok: false, error }` (a refused token, nothing at the URL), and keeps the server either way, so it can be
   fixed by sending it again. `"test": false` in the body skips the check; an OAuth server is checked once it is
   loaded, by signing in.
-- **Restart in place.** Tools are offered from a start, so after a change `gbot serve` closes the server and starts
-  it again with the same config and token (`restarting: true`), in a second or two; a running turn continues after the
-  restart, as after a crash. `startGbot()` does this when given `restart`; without it the change waits for the next
-  start (`restarting: false`).
+- **No restart.** After a change gbot connects to that server again and changes the running agent's tools in place
+  (`reloaded: true`, with the server's `state` and `tools`): the next model request offers them, and the approval
+  gates follow. See [Managing servers while the agent runs](#managing-servers-while-the-agent-runs).
 - **The config wins.** A server named in `mcp` cannot be changed through the API (`409`). A kept server that cannot
   start, such as one whose `${NAME}` has no value or whose OAuth needs a missing key, is logged and shown with
   `state: "error"`; the agent starts without it.
@@ -2922,11 +2928,35 @@ curl -X PUT http://127.0.0.1:8080/v1/mcp/servers/github -H "authorization: Beare
 
 `GET /v1/mcp` answers for any agent with MCP servers, with or without `manageMcp`: each server's `source` (`config` or
 `added`), `kind` (`remote`, `local`, `computer`), `state` (`connected`; `cached`, not answering and offering its last
-tools; `sign-in`; `unreachable`; `error`; `pending`, added since the start) and the tools offered. `startedAt` changes
-with each start, so a client that made a change waits for a later one.
+tools; `sign-in`; `unreachable`; `error`; `disabled`, switched off; `pending`, not loaded yet), `disabled` and the
+tools offered.
 
-Example: [mcp-manage](../examples/mcp-manage/src/main.ts) adds a stdio server with an API key through the API, restarts,
-asks the agent, and removes the server.
+#### Managing servers while the agent runs
+
+The agent's MCP servers can be reloaded, and with `manageMcp` switched off and on, while it runs, without a restart:
+
+| Route | What it does |
+|---|---|
+| `POST /v1/mcp/reload` | Connect to every server again and list its tools; body `{ "servers": ["github"] }` for some. Answers like `GET /v1/mcp`, with `reloaded` |
+| `POST /v1/mcp/servers/:name/reload` | Connect to one server again: after it was restarted, its token changed outside gbot, or it was down at start |
+| `POST /v1/mcp/servers/:name/disable` | With `manageMcp`: switch a server off, of the config's too. Its tools go; its entry, secrets, sign-ins and "always allow" choices stay |
+| `POST /v1/mcp/servers/:name/enable` | Switch it on again |
+
+- **In place.** A reload closes the server's connections (a stdio server's process ends and starts again), lists its
+  tools, and installs the agent's MCP tools and approval gates again (`AgentHost.install()`): the next model request
+  offers the new list. The other servers keep running. A call in flight to a server that restarts ends with an
+  error, which the model sees.
+- **Switched off.** The list file keeps `"disabled": ["<name>", ...]` beside `mcpServers`, so a server stays off across
+  restarts. A switched-off server shows `state: "disabled"`, cannot be reloaded (`409`) and takes no OAuth sign-ins;
+  removing it takes it off the list too. Switching off a config server needs `manageMcp`, which keeps the list.
+- **In the terminal and the dashboard.** [`gbot attach`](#attaching-to-a-running-agent) has `/mcp` (list),
+  `/mcp reload [name]`, `/mcp disable <name>` and `/mcp enable <name>`; the dashboard's MCP tab has Reload all, and
+  Reload, Disable or Enable on each server.
+- **In code.** `mcp.reload(names?)` does the same for an `Mcp` opened with `load` (where to read the servers again)
+  and `onChange` (what to install); `configuredMcp()` and `startGbot()` set both.
+
+Example: [mcp-manage](../examples/mcp-manage/src/main.ts) adds a stdio server with an API key through the API, asks the
+running agent, reloads the server, switches it off and on, and removes it.
 
 #### OAuth sign-in
 
@@ -2947,9 +2977,9 @@ is the OAuth client:
    itself there (dynamic client registration). For a server without registration, register a client by hand with
    the redirect URL above and give `oauth: { clientId, clientSecret? }`.
 4. Start gbot. The owner has not signed in, so gbot logs `mcp: <server> needs the owner to sign in at <link>`. Open
-   it, sign in, and restart gbot: the owner's sign-in lists the server's tools, and the agent is offered them from the
-   next start, so its tools never change mid-conversation. `gbot serve` restarts by itself after the owner's first
-   sign-in to a server. `POST /v1/oauth/<server>/sign-in` returns a new link.
+   it and sign in: the owner's sign-in lists the server's tools, and `gbot serve` offers them to the running agent at
+   once, as a [reload](#managing-servers-while-the-agent-runs) does. (A host that runs `Mcp` without `onChange` offers
+   them from the next start.) `POST /v1/oauth/<server>/sign-in` returns a new link.
 
 Then each user's calls use their own tokens, refreshed as they expire; calls of no user, such as a routine's, use the
 owner's. A user who has not signed in gets no result but a link, which the agent hands them in its answer, on the

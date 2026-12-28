@@ -4,8 +4,9 @@
 // `ergo mcp`, kept in the agent's storage next to the servers its config names. The list is a JSON file in the format
 // Claude Code and Claude Desktop use (`{ "mcpServers": { <name>: { url | command, ... } } }`), so a server's documented
 // entry can be pasted as is. Header and environment values are secrets: each is kept encrypted under GBOT_SECRET_KEY
-// and the list holds only a `${MCP_<SERVER>_<NAME>}` reference to it. See "Adding servers while the agent runs" in
-// docs/PROGRAMMERS_MANUAL.md.
+// and the list holds only a `${MCP_<SERVER>_<NAME>}` reference to it. The file also lists the servers the owner switched
+// off (`"disabled": [<name>, ...]`), of the config's or its own, which keep their settings and sign-ins meanwhile. See
+// "Adding servers while the agent runs" in docs/PROGRAMMERS_MANUAL.md.
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -91,16 +92,43 @@ export class ManagedMcp {
 		return secretKey(value);
 	}
 
-	/** The servers as kept, references unresolved. */
-	async entries(): Promise<Record<string, McpServerEntry>> {
+	/** The file as kept: the servers, references unresolved, and the names switched off. */
+	private async document(): Promise<{ entries: Record<string, McpServerEntry>; disabled: string[] }> {
 		let text: string;
 		try {
 			text = await readFile(this.file, "utf8");
 		} catch {
-			return {};
+			return { entries: {}, disabled: [] };
 		}
-		const data = JSON.parse(text) as { mcpServers?: Record<string, McpServerEntry> };
-		return { ...data.mcpServers };
+		const data = JSON.parse(text) as { mcpServers?: Record<string, McpServerEntry>; disabled?: unknown };
+		const disabled = Array.isArray(data.disabled)
+			? data.disabled.filter((name): name is string => typeof name === "string")
+			: [];
+		return { entries: { ...data.mcpServers }, disabled };
+	}
+
+	/** The servers as kept, references unresolved. */
+	async entries(): Promise<Record<string, McpServerEntry>> {
+		return (await this.document()).entries;
+	}
+
+	/** The servers switched off, the config's or the list's own: they do not start, and keep their settings. */
+	async disabled(): Promise<string[]> {
+		return (await this.document()).disabled;
+	}
+
+	/**
+	 * Switch a server off (`enabled` false) or on again, by name: one of the list's or of the config's. Its settings,
+	 * secrets and sign-ins stay. Returns whether anything changed.
+	 */
+	async setEnabled(name: string, enabled: boolean): Promise<boolean> {
+		if (!/^[A-Za-z0-9_-]+$/.test(name)) throw new McpEntryError(`no MCP server ${JSON.stringify(name)}`);
+		const { entries, disabled } = await this.document();
+		const was = disabled.includes(name);
+		if (was === !enabled) return false;
+		const next = enabled ? disabled.filter((other) => other !== name) : [...disabled, name].sort();
+		await this.save(entries, undefined, next);
+		return true;
 	}
 
 	private async secrets(): Promise<Record<string, string>> {
@@ -129,17 +157,20 @@ export class ManagedMcp {
 	async load(): Promise<{
 		servers: Record<string, McpServerSettings>;
 		problems: Record<string, string>;
+		/** The servers switched off, the config's too: they are not in `servers` nor `problems`. */
+		disabled: string[];
 	}> {
-		const entries = await this.entries();
+		const { entries: all, disabled } = await this.document();
+		const entries = Object.fromEntries(Object.entries(all).filter(([name]) => !disabled.includes(name)));
 		const servers: Record<string, McpServerSettings> = {};
 		const problems: Record<string, string> = {};
-		if (Object.keys(entries).length === 0) return { servers, problems };
+		if (Object.keys(entries).length === 0) return { servers, problems, disabled };
 		let secrets: Record<string, string> = {};
 		try {
 			secrets = await this.secrets();
 		} catch (error) {
 			for (const name of Object.keys(entries)) problems[name] = (error as Error).message;
-			return { servers, problems };
+			return { servers, problems, disabled };
 		}
 		for (const [name, entry] of Object.entries(entries)) {
 			try {
@@ -156,7 +187,7 @@ export class ManagedMcp {
 				problems[name] = (error as Error).message;
 			}
 		}
-		return { servers, problems };
+		return { servers, problems, disabled };
 	}
 
 	/**
@@ -166,7 +197,7 @@ export class ManagedMcp {
 	 */
 	async put(name: string, input: unknown): Promise<McpServerEntry> {
 		const entry = parseEntry(name, input);
-		const entries = await this.entries();
+		const { entries, disabled } = await this.document();
 		const before = entries[name];
 		const needsKey = [entry.headers, entry.env].some(
 			(values) => values !== undefined && Object.values(values).some((value) => !isReference(value)),
@@ -201,13 +232,13 @@ export class ManagedMcp {
 		const named = new Set(ownSecrets(kept_));
 		for (const variable of ownSecrets(before)) if (!named.has(variable)) delete secrets[variable];
 		entries[name] = kept_;
-		await this.save(entries, keeps ? secrets : undefined);
+		await this.save(entries, keeps ? secrets : undefined, disabled);
 		return kept_;
 	}
 
 	/** Remove a server and its secrets. False when there was none of that name. */
 	async remove(name: string): Promise<boolean> {
-		const entries = await this.entries();
+		const { entries, disabled } = await this.document();
 		const entry = entries[name];
 		if (entry === undefined) return false;
 		delete entries[name];
@@ -216,16 +247,25 @@ export class ManagedMcp {
 			secrets = await this.secrets();
 			for (const variable of ownSecrets(entry)) delete secrets[variable];
 		}
-		await this.save(entries, secrets);
+		await this.save(
+			entries,
+			secrets,
+			disabled.filter((other) => other !== name),
+		);
 		return true;
 	}
 
-	private async save(entries: Record<string, McpServerEntry>, secrets: Record<string, string> | undefined) {
+	private async save(
+		entries: Record<string, McpServerEntry>,
+		secrets: Record<string, string> | undefined,
+		disabled: readonly string[],
+	) {
 		const sealed = secrets === undefined ? undefined : seal(this.key(), JSON.stringify(secrets));
 		const write = async () => {
 			await mkdir(dirname(this.file), { recursive: true, mode: 0o700 });
 			if (sealed !== undefined) await atomic(this.secretsFile, sealed);
-			await atomic(this.file, `${JSON.stringify({ mcpServers: entries }, null, 2)}\n`);
+			const document = disabled.length === 0 ? { mcpServers: entries } : { mcpServers: entries, disabled };
+			await atomic(this.file, `${JSON.stringify(document, null, 2)}\n`);
 		};
 		this.writing = this.writing.then(write, write);
 		await this.writing;

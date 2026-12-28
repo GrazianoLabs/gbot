@@ -54,7 +54,7 @@ what each prints, is `examples/README.md`; the manual section named in the last 
 | --- | --- | --- |
 | MCP servers over HTTP or stdio | `mcp-agent` | MCP servers |
 | MCP with OAuth sign-in per user | `mcp-oauth` | OAuth sign-in |
-| MCP servers the owner adds while the agent runs (`manageMcp`) | `mcp-manage` | Adding servers while the agent runs |
+| MCP servers the owner adds, reloads and switches off while the agent runs (`manageMcp`) | `mcp-manage` | Adding servers while the agent runs, Managing servers while the agent runs |
 | An MCP server inside the agent's computer | `vm-mcp` | On the agent's machine |
 | Model policy, OpenAI, Grok, OpenRouter or your own server | `providers-agent` | 9. Models |
 | OpenRouter tiers: zero data retention, Auto Router, `:nitro` | `openrouter-routing` | 9. Models, OpenRouter routing |
