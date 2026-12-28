@@ -451,6 +451,20 @@ export class UserConversations {
 	}
 
 	/**
+	 * Count one more conversation as the first owner's, such as a chat of theirs beside the root: it gets the tools they
+	 * may use, and what it spends is theirs. Their own conversation stays the root.
+	 */
+	async shareWithOwner(conversation: Conversation, context: Context = BACKGROUND_CONTEXT): Promise<void> {
+		const host = this.host;
+		if (host === undefined) throw new Error("users: attach() the host first");
+		const owner = this.users.primary;
+		const offered = (await conversation.agent(context)).tools;
+		const denied = offered.filter((tool) => !this.users.may(owner, tool.name));
+		if (denied.length > 0) await conversation.configure({ tools: { remove: denied } }, context);
+		this.byConversation.set(conversation.id, owner);
+	}
+
+	/**
 	 * Make a user while the server runs: a conversation of their own, and their settings in the agent's storage, in
 	 * one commit. `also` writes more in that commit, such as an audit event.
 	 */

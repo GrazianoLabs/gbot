@@ -15,6 +15,17 @@ export interface AttachOptions {
 	readonly token: string;
 	/** With several agents on the server: which one. Default: the server's only agent. */
 	readonly agent?: string;
+	/** Which chat to follow: `main` (default) or a chat's ID, as `GET /v1/chats` lists them. */
+	readonly chat?: string;
+}
+
+/** A chat of the agent, as `GET /v1/chats` lists it. */
+export interface ChatInfo {
+	readonly id: string;
+	readonly title: string;
+	readonly main: boolean;
+	readonly createdAt?: string;
+	readonly lastMessageAt?: string;
 }
 
 /** One stored line of the transcript, as `GET /v1/transcript` returns it. */
@@ -26,7 +37,7 @@ export interface TranscriptLine {
 
 /** What the client hears from the server. */
 export type AttachEvent =
-	| { readonly type: "ready"; readonly agent: string }
+	| { readonly type: "ready"; readonly agent: string; readonly chat?: string }
 	| LiveFrame
 	| ActivityFrame
 	| { readonly type: "accepted"; readonly id: string }
@@ -34,15 +45,26 @@ export type AttachEvent =
 	| { readonly type: "message"; readonly text: string }
 	| { readonly type: "approval"; readonly request: ApprovalRequest }
 	| { readonly type: "error"; readonly error: string }
+	/** The chat this client follows was deleted; the server closes the connection next. */
+	| { readonly type: "chat_deleted"; readonly chat: string }
 	| { readonly type: "closed"; readonly code: number; readonly reason: string };
 
 export class AttachClient {
 	readonly options: AttachOptions;
 	#ws: WebSocket | undefined;
+	#chat: string;
+	/** Connections closed to follow another chat: their close is no news. */
+	readonly #left = new WeakSet<WebSocket>();
 	readonly #listeners = new Set<(event: AttachEvent) => void>();
 
 	constructor(options: AttachOptions) {
 		this.options = { ...options, url: options.url.replace(/\/+$/, "") };
+		this.#chat = options.chat ?? "main";
+	}
+
+	/** The chat this client follows: `main` or a chat's ID. */
+	get chat(): string {
+		return this.#chat;
 	}
 
 	/** The API path of `path` (such as `/transcript`) for this client's agent. */
@@ -62,6 +84,7 @@ export class AttachClient {
 		const url = new URL(`${this.options.url}${this.path("/events")}`);
 		url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
 		url.searchParams.set("live", "1");
+		if (this.#chat !== "main") url.searchParams.set("chat", this.#chat);
 		const ws = new WebSocket(url, { headers: { authorization: `Bearer ${this.options.token}` } });
 		this.#ws = ws;
 		return await new Promise<string>((resolve, reject) => {
@@ -77,6 +100,8 @@ export class AttachClient {
 					ready = true;
 					resolve(event.agent);
 				}
+				// The close that follows is no news: whoever listens hears why, and may follow another chat.
+				if (event.type === "chat_deleted") this.#left.add(ws);
 				this.#emit(event);
 			});
 			ws.on("unexpected-response", (_request, response) => {
@@ -87,15 +112,52 @@ export class AttachClient {
 			});
 			ws.on("close", (code, reason) => {
 				if (!ready) reject(new Error(`the server closed the connection (${code})`));
-				this.#emit({ type: "closed", code, reason: reason.toString() });
+				if (!this.#left.has(ws)) this.#emit({ type: "closed", code, reason: reason.toString() });
 			});
 		});
 	}
 
 	/** The newest `limit` stored lines of the conversation. */
 	async transcript(limit = 40): Promise<TranscriptLine[]> {
-		const { items } = (await this.#request("GET", "/transcript")) as { items: TranscriptLine[] };
+		const query = this.#chat === "main" ? "" : `?chat=${encodeURIComponent(this.#chat)}`;
+		const { items } = (await this.#request("GET", `/transcript${query}`)) as { items: TranscriptLine[] };
 		return items.slice(-limit);
+	}
+
+	/** The agent's chats: the main one first, then the most recently used. */
+	async chats(): Promise<ChatInfo[]> {
+		const { chats } = (await this.#request("GET", "/chats")) as { chats: ChatInfo[] };
+		return chats;
+	}
+
+	/** Make a new, empty chat; its title is `title`, else the start of its first message. */
+	async createChat(title?: string): Promise<ChatInfo> {
+		return (await this.#request("POST", "/chats", title === undefined ? {} : { title })) as ChatInfo;
+	}
+
+	/** Rename a chat (not the main one). */
+	async renameChat(id: string, title: string): Promise<ChatInfo> {
+		return (await this.#request("PATCH", `/chats/${encodeURIComponent(id)}`, { title })) as ChatInfo;
+	}
+
+	/** Delete a chat (not the main one), and its history, for good. */
+	async deleteChat(id: string): Promise<void> {
+		await this.#request("DELETE", `/chats/${encodeURIComponent(id)}`);
+	}
+
+	/**
+	 * Follow another chat: close this connection, without a `closed` event, and open one to that chat. Resolves once
+	 * the server said `ready`.
+	 */
+	async switchChat(id: string): Promise<string> {
+		const old = this.#ws;
+		if (old !== undefined) {
+			this.#left.add(old);
+			old.close();
+		}
+		this.#ws = undefined;
+		this.#chat = id;
+		return await this.connect();
 	}
 
 	/**

@@ -6,8 +6,8 @@
 //   node packages/server/src/cli.ts serve [--config <file>] [--data <dir>] [--faux]
 //   node packages/server/src/cli.ts chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]
 //   node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]
-//   node packages/server/src/cli.ts attach [--url <url>] [--token <token>] [--agent <name>] [--config <file>] [--activity]
-//   node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] | --dpo | --rlvr [--min-reward <r>]] [--unrated clean|judge] [--judge-model <ref>] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--out <file>]
+//   node packages/server/src/cli.ts attach [--url <url>] [--token <token>] [--agent <name>] [--chat <id>] [--config <file>] [--activity]
+//   node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] | --dpo | --rlvr [--min-reward <r>]] [--unrated clean|judge] [--judge-model <ref>] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--chat <id>] [--out <file>]
 //   node packages/server/src/cli.ts eval run <suite-module> [--k <n>] [--model <id>] [--concurrency <n>] [--only <ids>] [--out <dir>] [--keep] [--faux]
 //   node packages/server/src/cli.ts eval report <run-dir>
 //   node packages/server/src/cli.ts eval compare <baseline> <run> [--max-drop <share>]
@@ -61,6 +61,7 @@ import type { AgentDefinition } from "@gbot/sdk";
 import { AgentHost, type AskResult } from "./agent-host.ts";
 import { Approvals, approvalAnswer, requestText } from "./approvals.ts";
 import { runAttach } from "./attach.ts";
+import { ChatsDoc } from "./chats.ts";
 import {
 	type AgentConfig,
 	agentConfigs,
@@ -91,6 +92,7 @@ import { compilePolicy, scopedModels } from "./model-policy.ts";
 import { checkModels, gbotModels, parseModelRef } from "./providers.ts";
 import { Reviewer } from "./review.ts";
 import {
+	type ChatConversation,
 	exportAgentRollouts,
 	preferencePairs,
 	type Rollout,
@@ -113,9 +115,9 @@ import { type HostPort, startViewServer, viewUrl } from "./view.ts";
 const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
        gbot chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]
        gbot view [--listen <host:port>] [--vnc <host:port>] [--control]
-       gbot attach [--url <url>] [--token <token>] [--agent <name>] [--config <file>] [--activity]
+       gbot attach [--url <url>] [--token <token>] [--agent <name>] [--chat <id>] [--config <file>] [--activity]
        gbot export [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>]
-                   [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] | --dpo | --rlvr [--min-reward <r>]] [--unrated clean|judge] [--judge-model <ref>] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--out <file>]
+                   [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] | --dpo | --rlvr [--min-reward <r>]] [--unrated clean|judge] [--judge-model <ref>] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--chat <id>] [--out <file>]
        gbot eval run <suite-module> [--k <n>] [--model <id>] [--variants <names>] [--concurrency <n>] [--only <ids>]
                      [--out <dir>] [--keep] [--faux] [--baseline <file>] [--save-baseline <file>] [--max-drop <share>]
        gbot eval report <run-dir>
@@ -144,10 +146,12 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
   attach               follow a running server's agent in the terminal: its answer as it streams, approvals waiting,
                        a spinner while it works; a message sent while it works joins the running turn, Esc interrupts
                        it, a key answers the oldest request (y approve, n deny, t allow its tool for this task, a
-                       always allow it, Y approve all), Ctrl+D leaves (the agent keeps running)
+                       always allow it, Y approve all), /new starts a chat of its own and /chats switches between
+                       chats, Ctrl+D leaves (the agent keeps running)
   --url <url>          the server (default GBOT_URL, else the config's http.listen, else http://127.0.0.1:8080)
   --token <token>      the server's token or a user's (default GBOT_TOKEN, else the config's http.token)
   --activity           also show each tool call and its result (/activity toggles it while attached)
+  --chat <id>          follow this chat instead of the main one (GET /v1/chats lists them)
 
   view                 serve a page that shows the agent's screen, until Ctrl-C
   --listen <host:port> where the page listens (default 127.0.0.1:6080; 0.0.0.0:6080 for other machines)
@@ -176,6 +180,7 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
   --from <file>        read rollouts from a JSONL file, such as an eval run's rollouts.jsonl, instead of an agent
   --user <name>        only the turns of this user's conversation, for an agent with users
   --exclude-user <names>  leave out these users' turns (comma-separated), such as someone who opted out of training
+  --chat <id>          only one chat's turns: main, or a chat's ID (GET /v1/chats lists them)
   --out <file>         write to a file instead of stdout
 
   eval run             run an eval suite (the module's default export or \`suite\`) and write results.jsonl,
@@ -595,7 +600,8 @@ async function exportCommand(values: Values): Promise<number> {
 		loaded.rollouts = loaded.rollouts.filter(
 			(rollout) =>
 				(values.user === undefined || rollout.gbot.user === values.user) &&
-				(rollout.gbot.user === undefined || !excluded.includes(rollout.gbot.user)),
+				(rollout.gbot.user === undefined || !excluded.includes(rollout.gbot.user)) &&
+				(values.chat === undefined || (rollout.gbot.chat ?? "main") === values.chat),
 		);
 	}
 	if (typeof loaded === "number") return loaded;
@@ -771,6 +777,7 @@ async function loadRollouts(
 		...(dropEmailBodies ? { email_bodies: "drop" } : {}),
 		...(values.user === undefined ? {} : { user: values.user }),
 		...(values["exclude-user"] === undefined ? {} : { exclude_user: values["exclude-user"] }),
+		...(values.chat === undefined ? {} : { chat: values.chat }),
 	});
 	const path = config.agents === undefined ? "/v1/rollouts" : `/v1/agents/${encodeURIComponent(name)}/rollouts`;
 	const token = config.http?.token ?? process.env.GBOT_TOKEN;
@@ -816,6 +823,11 @@ async function loadRollouts(
 				...(entry.users === undefined ? {} : { users: await storedUsers(harness, root, entry) }),
 				...(values.user === undefined ? {} : { user: values.user }),
 				...(values["exclude-user"] === undefined ? {} : { excludeUsers: values["exclude-user"].split(",") }),
+				chats: await storedChats(
+					harness,
+					entry.users === undefined ? undefined : new Users(entry.users, entry.roles),
+				),
+				...(values.chat === undefined ? {} : { chat: values.chat }),
 			});
 			rollouts = result.rollouts;
 			skipped = result.skipped;
@@ -825,6 +837,18 @@ async function loadRollouts(
 		source = storagePath;
 	}
 	return { rollouts, skipped, source, name };
+}
+
+/** The chats beside the main one as the storage keeps them: with `users`, the first owner's. */
+async function storedChats(harness: Harness, users: Users | undefined): Promise<ChatConversation[]> {
+	const stored = (await harness.snapshot(ChatsDoc, BACKGROUND_CONTEXT))?.chats ?? {};
+	const result: ChatConversation[] = [];
+	for (const [chat, { conversation: id }] of Object.entries(stored)) {
+		const conversation = await harness.conversation(id as unknown as ConversationId, BACKGROUND_CONTEXT);
+		if (conversation !== undefined)
+			result.push({ chat, conversation, ...(users === undefined ? {} : { user: users.primary.name }) });
+	}
+	return result;
 }
 
 /** Each user's conversation as the storage keeps it, the first owner's (the root) first. */
@@ -873,6 +897,7 @@ function parseCli(argv: string[]) {
 			"include-model": { type: "string" },
 			user: { type: "string" },
 			"exclude-user": { type: "string" },
+			chat: { type: "string" },
 			from: { type: "string" },
 			"min-reward": { type: "string" },
 			context: { type: "string" },
@@ -921,6 +946,7 @@ async function attach(values: Values): Promise<number> {
 		token,
 		activity: values.activity,
 		...(values.agent === undefined ? {} : { agent: values.agent }),
+		...(values.chat === undefined ? {} : { chat: values.chat }),
 	});
 }
 

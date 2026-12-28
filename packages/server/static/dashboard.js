@@ -17,7 +17,7 @@ const TABS = [
 	["usage", "Usage"],
 ];
 
-const state = { token: "", agent: "", agents: [], product: undefined, tab: "chat", socket: undefined, pending: 0, chat: [], retry: 0 };
+const state = { token: "", agent: "", agents: [], product: undefined, tab: "chat", socket: undefined, pending: 0, chat: [], retry: 0, chatId: "main", chats: [] };
 
 /** Make an element: `el("td", { class: "muted" }, "text", child)`. Strings become text nodes, never HTML. */
 function el(tag, attrs, ...children) {
@@ -139,6 +139,80 @@ function imageBubble(item) {
 	return node;
 }
 
+/** The `chat` query parameter for the chat shown: none for the main one. */
+const chatQuery = (sep) => (state.chatId === "main" ? "" : `${sep}chat=${encodeURIComponent(state.chatId)}`);
+
+/** Show another chat: follow its events and read its transcript. */
+function openChat(id) {
+	state.chatId = id;
+	connect();
+	show("chat");
+}
+
+/** The chats: a menu to switch between them, New chat, and Rename and Delete for a chat other than the main one. */
+function chatBar() {
+	const menu = el("select", { "aria-label": "Chat" });
+	const rename = el("button", { type: "button", class: "act hidden" }, "Rename");
+	const remove = el("button", { type: "button", class: "act danger hidden" }, "Delete");
+	const fresh = el("button", { type: "button", class: "act" }, "New chat");
+	const bar = el("div", { class: "row chats" }, el("div", { class: "grow" }, menu), fresh, rename, remove);
+	const fill = async () => {
+		try {
+			const { chats } = await api("/chats");
+			state.chats = chats;
+		} catch {
+			// A server without chats: only the main one.
+			state.chats = [{ id: "main", title: "Main", main: true }];
+			fresh.classList.add("hidden");
+		}
+		if (!state.chats.some((chat) => chat.id === state.chatId)) state.chatId = "main";
+		menu.replaceChildren(
+			...state.chats.map((chat) =>
+				el("option", { value: chat.id, selected: chat.id === state.chatId }, chat.main ? "Main chat" : chat.title),
+			),
+		);
+		rename.classList.toggle("hidden", state.chatId === "main");
+		remove.classList.toggle("hidden", state.chatId === "main");
+	};
+	menu.addEventListener("change", () => openChat(menu.value));
+	fresh.addEventListener("click", async () => {
+		try {
+			const chat = await api("/chats", { method: "POST", body: "{}" });
+			openChat(chat.id);
+		} catch (error) {
+			alertLine(error.message);
+		}
+	});
+	rename.addEventListener("click", async () => {
+		const current = state.chats.find((chat) => chat.id === state.chatId);
+		const title = prompt("Name this chat", current?.title ?? "");
+		if (title === null || title.trim() === "") return;
+		try {
+			await api(`/chats/${encodeURIComponent(state.chatId)}`, { method: "PATCH", body: JSON.stringify({ title }) });
+			await fill();
+		} catch (error) {
+			alertLine(error.message);
+		}
+	});
+	remove.addEventListener("click", async () => {
+		const id = state.chatId;
+		const current = state.chats.find((chat) => chat.id === id);
+		if (!confirm(`Delete "${current?.title ?? id}" and its history for good? What the agent saved to its memory stays.`))
+			return;
+		try {
+			// Off the chat first, so the end of its events is not news.
+			openChat("main");
+			await api(`/chats/${encodeURIComponent(id)}`, { method: "DELETE" });
+			await state.refreshChats?.();
+		} catch (error) {
+			alertLine(error.message);
+		}
+	});
+	void fill();
+	state.refreshChats = fill;
+	return bar;
+}
+
 function chatView() {
 	const list = el("div", { class: "chat", id: "chat" });
 	const input = el("textarea", { placeholder: "Message the agent", rows: 2 });
@@ -152,7 +226,12 @@ function chatView() {
 			return;
 		}
 		state.socket.send(JSON.stringify({ type: "message", text }));
+		list.querySelector("p.muted")?.remove();
 		list.append(bubble("user", text, "you"));
+		// A new chat takes its first message as its title.
+		if (state.chatId !== "main" && state.chats.find((chat) => chat.id === state.chatId)?.title === "New chat") {
+			setTimeout(() => void state.refreshChats?.(), 500);
+		}
 		list.scrollTop = list.scrollHeight;
 		input.value = "";
 		status.textContent = "Sent; waiting for the answer...";
@@ -168,8 +247,12 @@ function chatView() {
 	);
 	const section = card("Conversation", async (refresh) => {
 		state.chatRefresh = refresh;
-		const { items } = await api("/transcript?images=1");
+		const { items } = await api(`/transcript?images=1${chatQuery("&")}`);
 		const labels = { user: "input", assistant: "agent", send_to_user: "agent said" };
+		if (items.length === 0 && state.chatId !== "main") {
+			list.replaceChildren(el("p", { class: "muted" }, "A new chat: it has its own history, and shares the agent's memory and skills."));
+			return [list];
+		}
 		list.replaceChildren(
 			...items
 				.slice(-200)
@@ -188,7 +271,7 @@ function chatView() {
 	});
 	state.chatStatus = status;
 	state.approveAll = el("div", { class: "row approve-all hidden" });
-	return [section, el("section", { class: "card" }, state.approveAll, form, status)];
+	return [chatBar(), section, el("section", { class: "card" }, state.approveAll, form, status)];
 }
 
 /** Show a request in the chat: a new one is added, a decided one replaces its card. */
@@ -963,7 +1046,7 @@ function setLive(on, text) {
 function connect() {
 	state.socket?.close();
 	const scheme = location.protocol === "https:" ? "wss" : "ws";
-	const url = `${scheme}://${location.host}/v1/agents/${encodeURIComponent(state.agent)}/events?token=${encodeURIComponent(state.token)}`;
+	const url = `${scheme}://${location.host}/v1/agents/${encodeURIComponent(state.agent)}/events?token=${encodeURIComponent(state.token)}${chatQuery("&")}`;
 	const socket = new WebSocket(url);
 	state.socket = socket;
 	socket.addEventListener("open", () => {
@@ -985,6 +1068,9 @@ function connect() {
 				renderTabs();
 			} else void countPending();
 			if (state.tab === "approvals") state.refreshApprovals?.();
+		} else if (event.type === "chat_deleted") {
+			// Deleted elsewhere, such as in a terminal: back to the main chat.
+			openChat("main");
 		} else if (event.type === "error" && state.chatStatus) {
 			state.chatStatus.textContent = event.error;
 		} else onChatEvent(event);
@@ -1017,6 +1103,7 @@ async function start() {
 	$("agent-name").textContent = state.agents.length === 1 && state.product === undefined ? state.agent : "";
 	select.onchange = () => {
 		state.agent = select.value;
+		state.chatId = "main";
 		state.pending = 0;
 		connect();
 		show(state.tab);

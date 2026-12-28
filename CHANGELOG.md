@@ -6,6 +6,15 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+- **Chats.** The owner can open chats beside the agent's main conversation, each with its own history and context,
+  while memory, skills, MCP servers and the computer stay shared. `GET` and `POST /v1/chats`, `PATCH /v1/chats/:id`
+  (rename), and `chat` on `POST /v1/messages`, `GET /v1/transcript`, the `/v1/events` WebSocket and
+  `GET /v1/rollouts` (rollouts name it in `gbot.chat`; `gbot export --chat <id>`). `DELETE /v1/chats/:id` deletes a
+  chat and removes its conversation from the storage, as erasure does (`removeConversations`, now shared by both).
+  `gbot attach` has `/new`, `/chats`, `/rename` and `/delete`, and `--chat <id>`; the dashboard's Chat tab has a chat
+  menu, New chat, Rename and Delete. Channels and routines stay in the main chat. With `users`, chats are the first
+  owner's. Example `chats-agent`.
+
 - **Products on gbot name themselves in the dashboard.** `product: { name, version? }` in the config replaces gbot's
   name and version in the dashboard's header, title and sign-in card, and `GET /v1/health` returns it as `product`
   (`version` stays gbot's). The agent menu shows only when the server hosts two or more agents.

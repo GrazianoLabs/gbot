@@ -17,6 +17,7 @@ For each thing an agent may need: the section of [PROGRAMMERS_MANUAL.md](PROGRAM
 | The config file and `gbot serve` | 6. The gbot server and CLI, The config file | `defineConfig()`, `startGbot()`, `resolveConfig()` |
 | The HTTP and WebSocket API | The HTTP and WebSocket API | `http` |
 | Watch and steer a running agent | Attaching to a running agent | `gbot attach`, `AttachClient` |
+| Separate chats with the agent beside its main conversation (own history, shared memory) | Chats | `GET`/`POST /v1/chats`, `DELETE /v1/chats/:id`, `chat` on messages, `/new`, `/chats` and `/delete` in `gbot attach` |
 | The web dashboard | The dashboard | served by `gbot serve` at `/dashboard`; `product: { name, version }` names it after your app |
 
 ## Tools, safety and context

@@ -1103,6 +1103,46 @@ closes the agent. `startGbot(config, { models?, storage? })` does the same from 
 `{ agents, agent(name), host, router, routines, email, telegram, api, view, close() }` (`host` to `telegram` are the
 first agent's); load the config with `loadConfig(path)` or build one with `resolveConfig()`.
 
+### Chats
+
+The agent's main conversation, its root, is where every channel and routine meets it: messages from the API,
+Telegram and email, and the routines' turns. Beside it, the owner can open chats: conversations of their own, each
+with its own history and context, as in a chat app. A chat starts empty, so a new topic does not drag the last one's
+context along, and the old chat stays as it was, to go back to. What the agent knows is shared: memory, skills, MCP
+servers, its computer and its approvals are the same in every chat, so a note it saves in one chat is there in the
+others. Chats need no config; they are kept in the storage and come back after a restart.
+
+```bash
+curl -s localhost:8080/v1/chats -H "Authorization: Bearer $GBOT_TOKEN" -X POST -d '{}'
+# {"id":"7","title":"New chat","main":false,"createdAt":"..."}
+curl -s localhost:8080/v1/messages -H "Authorization: Bearer $GBOT_TOKEN" \
+  -H 'content-type: application/json' -d '{"text":"Plan the Rome trip","chat":"7","wait":true}'
+```
+
+- `GET /v1/chats` lists them: the main chat (`id: "main"`) first, then the others, the most recently used first. A
+  chat's title is the one given when it was made or renamed (`PATCH /v1/chats/:id`), else the start of its first
+  message. The main chat keeps its name.
+- `POST /v1/messages`, `GET /v1/transcript`, the `/v1/events` WebSocket and `GET /v1/rollouts` take `chat` (in the
+  body, or `?chat=`); without it they use the main chat. A chat's answers and `send_to_user` messages go only to the
+  clients that follow that chat; Telegram and email stay with the main chat, and so do routines.
+- `gbot attach` has `/new`, `/chats`, `/rename` and `/delete`, and the [dashboard](#the-dashboard) a chat menu with
+  New chat, Rename and Delete.
+- Each chat's turns are in the [rollouts](#exporting-rollouts), named in `gbot.chat`; `--chat <id>` exports one.
+- Chats are the owner's. With `users`, they are the first owner's: the server's token or theirs may use them, and
+  any other user's token gets `403`. Other users keep their one conversation each.
+- `DELETE /v1/chats/:id` deletes a chat for good: it stops, leaves the list, and its conversation is removed from the
+  storage, as [erasure](#erasure-and-retention) removes a user's: its entries, the helpers it started, the messages
+  logged for it, its approval requests and feedback, and its offloaded tool output. What the agent saved from it to
+  its memory or skills, and files it left on its computer, stay. Clients following it get
+  `{ type: "chat_deleted", chat }` and the socket closes. A delete a crash cuts off finishes when the server starts
+  again. On a storage gbot did not open itself (not SQLite or Postgres), the chat only leaves the list. The main chat
+  cannot be deleted.
+
+<!-- repo-only -->
+Example: [chats-agent](../examples/chats-agent/src/main.ts) opens a chat beside the main one, shows that the two
+contexts stay apart while a note saved in one is read in the other, lists the chats, and deletes the new one.
+<!-- /repo-only -->
+
 ### Attaching to a running agent
 
 `gbot chat` hosts the agent itself, so it needs the server stopped (one process owns a storage). `gbot attach` is a
@@ -1115,6 +1155,7 @@ gbot attach                                          # the config's http.listen 
 gbot attach --url https://gbot.example.com --token "$GBOT_TOKEN"
 gbot attach --agent researcher                       # a server with several agents
 gbot attach --activity                               # also show each tool call and its result
+gbot attach --chat 7                                 # follow a chat beside the main one (see Chats)
 ```
 
 The URL is `--url`, else `GBOT_URL`, else the `http.listen` of `gbot.config.ts` in the current directory (or
@@ -1140,11 +1181,16 @@ tool calls running now with the tail of their output, and compaction notes.
 | `/approve <code>`, `/deny <code>`, `/task <code>`, `/always <code>` | Answer a request by its code |
 | `/approvals` | List the requests waiting |
 | `/activity`, `/activity on`, `/activity off` | Show or hide tool calls, their results and compaction notes, the earlier ones too |
+| `/new`, `/new <title>` | Start a new [chat](#chats), with its own history, and follow it |
+| `/chats`, `/chats <number>` | List the chats, numbered, or switch to one by its number (`/chats 1` is the main chat) |
+| `/rename <title>` | Rename the chat you follow (not the main one) |
+| `/delete` | Delete the chat you follow and its history (type it twice to confirm), then follow the main chat |
 | `/help` | Keys and commands |
 | `/quit`, Ctrl+D on an empty line, Ctrl+C on an empty line | Leave; the agent keeps running |
 
 From a program, `AttachClient` is the same client without the terminal: `connect()`, `transcript()`, `send(text)`,
-`interrupt()`, `decide(code, "approve" | "deny" | "task" | "always")`, `approvals()`, and `on(listener)` for the events below. It reads
+`interrupt()`, `decide(code, "approve" | "deny" | "task" | "always")`, `approvals()`, `chats()`, `createChat(title?)`,
+`renameChat(id, title)`, `deleteChat(id)`, `switchChat(id)` (with `chat` in its options it starts in that chat), and `on(listener)` for the events below. It reads
 the WebSocket at `/v1/events?live=1` (see [The HTTP and WebSocket API](#the-http-and-websocket-api)), which any client
 can use:
 
@@ -1168,7 +1214,7 @@ data of its own: it asks for a token and reads and changes everything through th
 
 | Tab | Shows | You can |
 | --- | --- | --- |
-| Chat | The transcript, then answers and `send_to_user` messages as they come (the `/v1/events` WebSocket). The agent's messages are rendered as markdown, and the last screenshot (or other image) a tool returned before an answer shows above it. Requests waiting for approval sit at the end of the conversation | Send messages; one sent while the agent works joins the running turn; click a screenshot to enlarge it; answer a request with its Approve, Deny, For this task and Always allow buttons, or approve all waiting with one button |
+| Chat | A menu of the [chats](#chats), the main one first; the chat's transcript, then answers and `send_to_user` messages as they come (the `/v1/events` WebSocket). The agent's messages are rendered as markdown, and the last screenshot (or other image) a tool returned before an answer shows above it. Requests waiting for approval sit at the end of the conversation | Send messages; one sent while the agent works joins the running turn; start a new chat, switch chats, rename or delete one; click a screenshot to enlarge it; answer a request with its Approve, Deny, For this task and Always allow buttons, or approve all waiting with one button |
 | Approvals | Requests waiting, with their arguments and the agent's reason, then the last decided ones (and calls that ran without asking, and why); a badge counts the waiting ones; the tools the owner always allows | Approve, deny, approve for this task or always allow; approve all waiting; revoke an always-allowed tool |
 | Routines | Each routine's schedule (or for a turn routine, the messages to go), next run, prompt, and whether the config or the agent made it | Add a routine (cron or one time), delete one the agent or the dashboard made |
 | Skills | The agent's skills, from the config's directories or written by the agent, with how often and when each was last loaded; a skill's instructions and its earlier versions; skills the agent deleted or that were archived | Pin or unpin a skill the agent wrote, delete one, restore an earlier version or a deleted or archived skill |
@@ -1495,7 +1541,11 @@ WebSocket at `/v1/agents/researcher/events`.
 | `GET /dashboard` | The [dashboard](#the-dashboard), without a token: a page that asks for one |
 | `GET /v1/health` | `{ ok: true, version, product, agents, agent }` without a token (`version` is gbot's, as `gbot --version` prints it; `product` only with the config's `product`; `agent` only when the server hosts one) |
 | `GET /v1/agents` | `{ agents: [names] }` |
-| `POST /v1/messages` | Body `{ text, id?, wait?, user? }`. With the server's token, `user` names the user the message is from (`404` for an unknown one, `403` with a user's token for anyone but themselves). Answers `202 { id, status }` once the message is logged, so it survives a restart and a client may stop retrying, or with `wait: true` (or `?wait=true`) `200 { id, status: "done", text }` once answered. `409 { id, error }` for an ID already used for different text |
+| `GET /v1/chats` | `{ chats: [{ id, title, main, createdAt?, lastMessageAt? }] }`: the main chat first, then the others, the most recently used first. See [Chats](#chats). `403` for a user other than the first owner |
+| `POST /v1/chats` | Body `{ title? }`: a new, empty chat. `201` with it |
+| `GET /v1/chats/:id`, `PATCH /v1/chats/:id` | One chat, or (body `{ title }`) rename it. `404` for an unknown chat, `400` for the main chat or an empty title |
+| `DELETE /v1/chats/:id` | Delete a chat and remove its conversation from the storage: `{ deleted: { id, erased, conversations?, entries?, files? } }` (`erased: false` on a storage gbot cannot erase from). `404` for an unknown chat, `400` for the main chat |
+| `POST /v1/messages` | Body `{ text, id?, wait?, user?, chat? }`; `chat` sends it to a [chat](#chats) (`404` for an unknown one). With the server's token, `user` names the user the message is from (`404` for an unknown one, `403` with a user's token for anyone but themselves). Answers `202 { id, status }` once the message is logged, so it survives a restart and a client may stop retrying, or with `wait: true` (or `?wait=true`) `200 { id, status: "done", text }` once answered. `409 { id, error }` for an ID already used for different text |
 | `GET /v1/messages/:id` | The message's status: `waiting` (batching), `submitted`, `done` with `text` and `definition`, or `unanswered` with `reason` (and `detail` when a [turn limit](#turn-limits) ended it). `?wait=true` waits. `404` for a message the server does not know: it keeps the last 1000, across restarts |
 | `GET /v1/definition` | What the agent runs on now: `{ revision, label?, model, instructions?, since, source }`; see [Changing an agent while it runs](#changing-an-agent-while-it-runs) |
 | `PUT /v1/definition` | Body `{ model?, instructions?, sampling?, label? }`. `200` with the new definition; `400` for a bad body, a model that cannot be used, or sampling settings the model would not get |
@@ -1506,7 +1556,7 @@ WebSocket at `/v1/agents/researcher/events`.
 | `DELETE /v1/users/:name/conversation` | With `users`: erase that user's conversation. `200` with the report, `404` for an unknown user, `409` for the first owner or a storage that cannot be erased from; see [Erasure and retention](#erasure-and-retention) |
 | `GET /v1/audit` | `{ events, head }`: the audit trail, oldest first; `?after=<seq>` and `?limit=` (1 to 1000, default 200). See [The audit trail](#the-audit-trail) |
 | `GET /v1/audit/verify` | `{ ok, events, head, brokenAt?, problem? }`: the trail read back and its chain recomputed |
-| `GET /v1/transcript` | `{ items: [{ entryId, role, text }] }`: the active transcript's inputs (`user`), answers (`assistant`) and `send_to_user` messages. `?user=<name>` reads that user's, with the server's token or an owner's. `?images=1` adds an `image` item before each answer that followed tool results with images: the last of them, `{ role: "image", text: <tool>, image: { mimeType, data (base64), count } }`, the newest 20 only |
+| `GET /v1/transcript` | `{ items: [{ entryId, role, text }] }`: the active transcript's inputs (`user`), answers (`assistant`) and `send_to_user` messages. `?user=<name>` reads that user's, with the server's token or an owner's. `?chat=<id>` reads a [chat](#chats)'s. `?images=1` adds an `image` item before each answer that followed tool results with images: the last of them, `{ role: "image", text: <tool>, image: { mimeType, data (base64), count } }`, the newest 20 only |
 | `GET /v1/sent` | `{ sent: [{ to, cc, subject, text, at, approval }] }`: emails the agent sent with `send_email`, newest first, when `email.send` is set |
 | `GET /v1/memory` | `{ profile, logs, scratchpad, notes: [{ id, title, updatedAt }], skills: [{ name, description, source, files }], deletedSkills: [names], skillUse: { <name>: { lastUsed, uses, pinned?, archivedAt? } } }` (`files`: what a skill folder holds beside its `SKILL.md`); see [Memory](#memory) |
 | `PUT /v1/memory/profile` | Body `{ text }`: replace the agent's core profile |
@@ -1521,7 +1571,7 @@ WebSocket at `/v1/agents/researcher/events`.
 | `PUT /v1/mcp/servers/:name` | With `manageMcp`: add or replace a server; `{ server, test?, restarting }` |
 | `DELETE /v1/mcp/servers/:name` | With `manageMcp`: remove a server and its secrets; `{ removed, restarting }` |
 | `POST /v1/compact` | Body `{ instructions? }` (optional). `202 { taskId }`: summarize the older context now; see [Context and compaction](#context-and-compaction) |
-| `GET /v1/rollouts` | NeMo Gym rollout JSONL (`application/x-ndjson`), one line per turn; `?since=`, `?until=` (dates or ISO times), `?email_bodies=drop`, `?user=<name>`, `?exclude_user=<names>`. The header `x-gbot-skipped` counts turns without a model request; see [Exporting rollouts](#exporting-rollouts) |
+| `GET /v1/rollouts` | NeMo Gym rollout JSONL (`application/x-ndjson`), one line per turn; `?since=`, `?until=` (dates or ISO times), `?email_bodies=drop`, `?user=<name>`, `?exclude_user=<names>`, `?chat=<id>` (`main` or a chat's ID). The header `x-gbot-skipped` counts turns without a model request; see [Exporting rollouts](#exporting-rollouts) |
 | `GET /v1/approvals` | `{ approvals: [request], alwaysAllowed }`: pending requests, oldest first, then the last 200 decided ones; for an owner, the tools they always allow (`[{ tool, since, by, code }]`); see [Approvals](#approvals) |
 | `GET /v1/approvals/:code` | One request, or `404` |
 | `POST /v1/approvals/:code` | Body `{ decision: "approve" \| "deny" \| "task" \| "always" }` (`task` and `always`: owners only, else `403`). `200` with the request, plus `also`, the codes of other waiting requests a `task` or `always` approved; `404` for an unknown code, `409` for a request already decided or expired, or `task`/`always` on a tool that asks always |
@@ -1535,13 +1585,14 @@ WebSocket at `/v1/agents/researcher/events`.
 | `GET /metrics` | Every agent's metrics in Prometheus's text format, with the token; not under `/v1/agents/<name>/` |
 | `GET /v1/helpers` | `{ helpers: [{ name, profile, model, status, conversationId, createdAt, messages, tokens }] }`; see [Helpers](#helpers) |
 | `GET /v1/helpers/:name` | One helper, with its transcript as `items`, or `404` |
-| `GET /v1/events` (WebSocket) | Pushes events as JSON; takes the token as `?token=` too, since browsers cannot set its headers. With `?live=1` it also follows the conversation live, as `gbot attach` does; see [Attaching to a running agent](#attaching-to-a-running-agent) |
+| `GET /v1/events` (WebSocket) | Pushes events as JSON; takes the token as `?token=` too, since browsers cannot set its headers. `?chat=<id>` follows a [chat](#chats) instead of the main one: its messages go there, and only its answers come back. With `?live=1` it also follows the conversation live, as `gbot attach` does; see [Attaching to a running agent](#attaching-to-a-running-agent) |
 
 A WebSocket client sends `{ "type": "message", "text": "...", "id": "..." }` and receives:
 
 | Event | When |
 | --- | --- |
-| `{ type: "ready", agent }` | On connect |
+| `{ type: "ready", agent, chat? }` | On connect; `chat` when it follows a chat other than the main one |
+| `{ type: "chat_deleted", chat }` | The chat this socket follows was deleted; the server closes the socket next |
 | `{ type: "accepted", id }` | An owner message was taken in and logged: a restart will not lose it |
 | `{ type: "answer", ids, status, text, answerId?, definition? }` | Owner messages were answered (`text` is the reason when `status` is `unanswered`). `definition` is the [definition](#changing-an-agent-while-it-runs) the turn ran on. A steer and the input it joined share one answer, so two events can carry the same `answerId`; show it once |
 | `{ type: "message", text }` | The agent called `send_to_user` |
@@ -1937,6 +1988,8 @@ Each line has the fields NeMo Gym reads, in OpenAI Responses API shape, plus gbo
 - `tools` are the tools offered at that request.
 - With `users`, each user's conversation is exported too, and `gbot.user` names whose turn it is; `--user <name>`
   keeps one user's turns.
+- The [chats](#chats) beside the main one come after it, and `gbot.chat` names each turn's chat; `--chat <id>`
+  keeps one chat's turns (`--chat main` the main chat's).
 - `output` holds tool calls and results, the agent's text, and its thinking as `reasoning` items.
 - `reward` comes from the owner's feedback and the online judge (see
   [Feedback and online evaluation](#feedback-and-online-evaluation)), else it is `null`; the rollouts an eval run
@@ -4699,6 +4752,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `Limits` | `new Limits({ maxSteps?, maxToolCalls? }, { onLog? })` | `extension` for the agent and `attach(host)`; `startGbot` makes it from `limits`. See [Turn limits](#turn-limits) |
 | `LIMIT_ENTRY`, `LimitRecord`, `limitFor`, `limitDetail`, `validateLimits` | | The `gbot.limit` entry, its data, and the limit that ended one input's run |
 | `Erasure` | `new Erasure({ host, storage, users, router, outputs?, computerRoots?, kept?, retention?, now?, onLog? })` | `erase(name, reason?, by?)`, `remove(name, by?)` (a user made with the API, with their conversation), `sweep()`, `recover()`, `start()`, `close()`, `available`; `startGbot` makes it with `users`. See [Erasure and retention](#erasure-and-retention) |
+| `removeConversations` | `removeConversations(host, storage, roots, { mine?, user?, outputs?, dirs?, onLog? }?, context?)` | Remove stopped conversations from a storage gbot opened (`erasable(storage)`), with their helpers and what gbot recorded about them; what `Erasure` and `Chats.delete` use. Resolves with the numbers removed |
 | `ErasureReport`, `RetentionSettings`, `UnknownUser`, `ErasureRefused`, `validateRetention` | | What an erasure reports and throws |
 | `RuntimeUsers` | `new RuntimeUsers({ host, users, router, erasure, newRouter, max?, now?, onLog? })` | `list()`, `get(name)`, `put(name, change?, by?)`, `remove(name, by?)`; `startGbot` makes it with `users`, as `gbot.userAdmin`. `max` is the most users made with the API, default 10,000. See [Users at run time](#users-at-run-time) |
 | `RuntimeUserChange`, `UserInfo`, `UserConflict`, `StoredUser`, `RuntimeUsersDoc`, `validateUser` | | What `put` takes, what the API shows of a user, what a refused change throws, and how the users are stored (`gbot.users.runtime`) |
@@ -4719,6 +4773,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `startGbot` | `(config, { models?, storage?, onReport?, onLog?, now?, setTimer?, retryDelaysMs?, sendgrid?, telegram?, telemetry? }?) => Promise<Gbot>` | What `gbot serve` runs; `Gbot` is `{ agents, agent(name), host, router, routines, approvals, sendEmail?, memory?, compaction?, mcp?, email?, telegram?, usage, telemetry, api, view?, close() }`. With several agents, `storage` is a function of the agent's name. `telemetry` replaces the one `config.telemetry` makes; the caller closes it |
 | `GbotTelemetry` | `new GbotTelemetry({ otlp?, serviceName?, spanIntervalMs?, metricIntervalMs?, maxQueuedSpans?, onLog? })` | gbot's OpenTelemetry adapter: `root`, `forAgent(name)` (the context for `AgentHostOptions.telemetry`), `onMeasure(listener)`, `prometheus()`, `flush()`, `close()`, `droppedSpans`. See [Telemetry, cost and budgets](#telemetry-cost-and-budgets) |
 | `honeycomb` | `({ apiKey?, dataset?, endpoint? }?) => OtlpOptions` | OTLP settings for Honeycomb, the key from `HONEYCOMB_API_KEY` |
+| `Chats` | `Chats.open(host, { main, router?, adopt?, storage?, outputs?, now?, onLog? })` | One agent's [chats](#chats): `list()`, `get(id)`, `create(title?)`, `rename(id, title)`, `delete(id)`, `onDelete(listener)`, `router(id)`, `conversation(id)`, `conversations()`; each `GbotAgent.chats`. `MAIN_CHAT` is `"main"`; `ChatsDoc` is where they are kept |
 | `Usage` | `new Usage({ budget?, delivery?, onLog? })` | One agent's spending: `attach(host, telemetry)`, `notifyOn(channel, target)`, `over`, `days(n)`, `report(n)`, `flush()`, `close()`; `gbot.usage` and each `GbotAgent.usage` |
 | `UsageDoc`, `dayOf`, `overBudget` | | The session doc that holds the totals; a local `YYYY-MM-DD`; the budget check routines run |
 | `AgentHostOptions.telemetry` | pi-telemetry `TelemetryContext` | Where the Harness records spans and metrics, such as `telemetry.forAgent(name)` |
@@ -4785,7 +4840,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `Secrets` | `new Secrets({ secrets, environment?, onLog? })` | An agent's secrets: `extension` (installed before the approval gates), `names`, `redact(text)`, `redactJson(value)`; `gbot.secrets` is the server's. See [Secrets](#secrets) |
 | `variableOf` | `(name) => string` | `GBOT_SECRET_<NAME>` |
 | `Helpers` | `new Helpers({ agent, profiles?, maxRunning?, tokenBudget?, exclude?, onLog? })` | An agent's helpers: `extensions` (the tool and the token budget), `attach(host)`, `list()`, `conversation(name)`, `sent(name)`, `subscribe(listener)`; `gbot.helpers` is the server's. See [Helpers](#helpers) |
-| `exportAgentRollouts` | `(harness, root, options, context?) => Promise<{ rollouts, skipped }>` | The agent's rollouts, then its helpers', linked to the agent's turns; with `options.users` (`gbot.users.list`) every user's, named in `gbot.user`, and `options.user` keeps one |
+| `exportAgentRollouts` | `(harness, root, options, context?) => Promise<{ rollouts, skipped }>` | The agent's rollouts, then its helpers', linked to the agent's turns; with `options.users` (`gbot.users.list`) every user's, named in `gbot.user`, and `options.user` keeps one; with `options.chats` (`agent.chats.conversations()`) the chats', named in `gbot.chat`, and `options.chat` keeps one |
 | `conversationTranscript` | `(conversation) => Promise<TranscriptItem[]>` | The transcript of any conversation, such as a helper's |
 | `approvals.ask` | `(api, { tool, args, reason, timeoutMs? }, context) => Promise<ApprovalRequest>` | Ask the owner from inside a replay-safe tool, for a call that needs approval only sometimes |
 | `ApprovalRequest` | `{ code, agent, tool, args, reason, createdAt, expiresAt, status, decidedAt?, decidedBy?, run? }` | `status` is `pending`, `approved`, `denied`, `expired` or `cancelled` |
@@ -4812,7 +4867,7 @@ wrong, so pass@2 is 100% and pass^2 75%.
 | `RoutineTask`, `routineInput`, `nextRun`, `missedRuns`, `chooseRuns` | | The task and its scheduling rules, exported for tests |
 | CLI | `gbot serve [--config <file>] [--data <dir>] [--faux]` | Section 6 |
 | CLI | `gbot chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]` | Section 6; `gbot` from the repo root |
-| CLI | `gbot export [--config <file>] [--agent <name>] [--data <dir>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] \| --dpo \| --rlvr [--min-reward <r>]] [--unrated clean\|judge] [--judge-model <ref>] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--out <file>]` | [Exporting rollouts](#exporting-rollouts), [Training an open-weights model](#training-an-open-weights-model) |
+| CLI | `gbot export [--config <file>] [--agent <name>] [--data <dir>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] \| --dpo \| --rlvr [--min-reward <r>]] [--unrated clean\|judge] [--judge-model <ref>] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--chat <id>] [--out <file>]` | [Exporting rollouts](#exporting-rollouts), [Training an open-weights model](#training-an-open-weights-model) |
 | CLI | `gbot eval run <suite-module> [--k <n>] [--model <provider/id>] [--variants <names>] [--baseline <file>] ...`; also `eval report`, `eval compare`, `eval chaos`, `eval gym` | [Evaluating agents](#evaluating-agents) |
 | CLI | `gbot eval capture <turn> [--config <file>] [--agent <name>] [--out <file>]` | [Feedback and online evaluation](#feedback-and-online-evaluation) |
 | CLI | `gbot eval replay [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--user <name>] [--model <id> \| --variants <models>] [--k <n>] [--context <n>] [--max-cases <n>] [--judge-model <ref>] [--world] [--machine local\|firecracker] [--out <dir>]` | [Training an open-weights model](#training-an-open-weights-model) |

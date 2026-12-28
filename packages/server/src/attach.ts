@@ -5,7 +5,8 @@
 // sent while the agent works joins the running turn, Esc interrupts it, and one key answers a request waiting for
 // approval: y approves, n denies, t allows its tool for this task, a always allows it, Y approves every request
 // waiting. A spinner on the status line turns while the agent works. Tool calls and their results show with
-// `activity` on (`--activity`, or /activity while attached).
+// `activity` on (`--activity`, or /activity while attached). /new starts a chat of its own beside the main one, and
+// /chats lists the chats to switch between them; /delete deletes the one followed.
 // Closing it changes nothing on the server: the agent keeps running. See "Attaching to a running agent" in
 // docs/PROGRAMMERS_MANUAL.md.
 import {
@@ -18,7 +19,7 @@ import {
 	type Terminal,
 	TuiMainScreen,
 } from "@earendil-works/pi-tui";
-import { AttachClient, type AttachOptions } from "./attach-client.ts";
+import { AttachClient, type AttachOptions, type ChatInfo } from "./attach-client.ts";
 import { AttachView, colors, SPINNER_MS } from "./attach-view.ts";
 
 const SELECT_THEME: SelectListTheme = {
@@ -29,6 +30,7 @@ const SELECT_THEME: SelectListTheme = {
 	noMatch: colors.gray,
 };
 const EDITOR_THEME: EditorTheme = { borderColor: colors.gray, selectList: SELECT_THEME };
+const MAIN: ChatInfo = { id: "main", title: "Main", main: true };
 
 export const ATTACH_HELP = `Enter sends a message; while the agent works it joins the running turn.
 Alt+Enter starts a new line. Esc interrupts the agent's current run.
@@ -40,6 +42,10 @@ With requests waiting for approval and nothing typed, one key answers the first 
 /approve <code>, /deny <code>, /task <code>, /always <code>   answer a request by its code
 /approvals                      list the requests waiting
 /activity [on|off]              show or hide tool calls, their results and other background activity
+/new [title]                    start a new chat, with its own history; memory and skills are shared
+/chats [number]                 list the chats, or switch to one by its number in the list
+/rename <title>                 rename this chat (not the main one)
+/delete                         delete this chat and its history (asks again first); back to the main chat
 /quit (or Ctrl+D on an empty line)   leave; the agent keeps running`;
 
 export interface AttachAppOptions extends AttachOptions {
@@ -54,9 +60,15 @@ export interface AttachAppOptions extends AttachOptions {
 /** Run the attach client until the user leaves. Resolves with the exit code. */
 export async function runAttach(options: AttachAppOptions): Promise<number> {
 	const client = new AttachClient(options);
-	const view = new AttachView(`gbot attach · ${client.options.url}${options.agent ? ` · ${options.agent}` : ""}`, {
-		activity: options.activity ?? false,
-	});
+	const base = `gbot attach · ${client.options.url}${options.agent ? ` · ${options.agent}` : ""}`;
+	const view = new AttachView(base, { activity: options.activity ?? false });
+	/** The header names the chat, unless it is the main one. */
+	const title = (chat: { main: boolean; title: string } | undefined) =>
+		view.setHeader(chat === undefined || chat.main ? base : `${base} · ${chat.title}`);
+	/** The chats as /chats listed them last, so a number picks one. */
+	let listed: ChatInfo[] = [];
+	/** The chat a first /delete asked about: a second /delete, next, deletes it. */
+	let deleting: string | undefined;
 	// Built now, started once connected: events render as they arrive.
 	const tui = new TuiMainScreen(options.terminal ?? new ProcessTerminal());
 	const editor = new Editor(tui, EDITOR_THEME, { paddingX: 1 });
@@ -85,6 +97,7 @@ export async function runAttach(options: AttachAppOptions): Promise<number> {
 	let agent: string;
 	try {
 		agent = await client.connect();
+		if (client.chat !== "main") title((await client.chats()).find((chat) => chat.id === client.chat));
 		view.history(await client.transcript(options.history ?? 40));
 		for (const request of await client.approvals().catch(() => [])) view.apply({ type: "approval", request });
 	} catch (error) {
@@ -123,6 +136,8 @@ export async function runAttach(options: AttachAppOptions): Promise<number> {
 
 	async function command(text: string): Promise<void> {
 		const [name, arg] = text.split(/\s+/, 2);
+		const confirming = deleting;
+		deleting = undefined;
 		switch (name) {
 			case "/quit":
 			case "/exit":
@@ -142,6 +157,64 @@ export async function runAttach(options: AttachAppOptions): Promise<number> {
 				tui.requestRender();
 				return;
 			}
+			case "/new": {
+				const rest = text.slice(name.length).trim();
+				const chat = await client.createChat(rest === "" ? undefined : rest);
+				await follow(chat);
+				view.note(colors.gray("new chat: its own history; memory and skills are shared. /chats lists the chats."));
+				tui.requestRender();
+				return;
+			}
+			case "/chats": {
+				if (arg !== undefined) {
+					const chat = /^\d+$/.test(arg) ? listed[Number(arg) - 1] : listed.find((one) => one.id === arg);
+					if (chat === undefined) return view.note(colors.red(`no chat ${arg}: /chats lists them`));
+					await follow(chat);
+					tui.requestRender();
+					return;
+				}
+				listed = await client.chats();
+				const lines = listed.map((chat, index) => {
+					const here = chat.id === client.chat ? colors.cyan(" ← here") : "";
+					const id = chat.main ? "" : colors.gray(`  (id ${chat.id})`);
+					return `${String(index + 1).padStart(3)}  ${chat.title}${id}${here}`;
+				});
+				view.note(colors.gray(`chats (/chats <number> switches):\n${lines.join("\n")}`));
+				tui.requestRender();
+				return;
+			}
+			case "/rename": {
+				const rest = text.slice(name.length).trim();
+				if (rest === "") return view.note(colors.red("/rename needs a title"));
+				if (client.chat === "main")
+					return view.note(colors.red("the main chat keeps its name; /new starts another"));
+				const chat = await client.renameChat(client.chat, rest);
+				title(chat);
+				view.note(colors.gray(`renamed: ${chat.title}`));
+				tui.requestRender();
+				return;
+			}
+			case "/delete": {
+				if (client.chat === "main") return view.note(colors.red("the main chat cannot be deleted"));
+				if (confirming !== client.chat) {
+					deleting = client.chat;
+					const chat = (await client.chats()).find((one) => one.id === client.chat);
+					view.note(
+						colors.yellow(
+							`delete "${chat?.title ?? client.chat}" and its history for good? /delete again to confirm`,
+						),
+					);
+					tui.requestRender();
+					return;
+				}
+				// Off the chat first, so its socket's end is not news here.
+				const gone = client.chat;
+				await follow(MAIN);
+				await client.deleteChat(gone);
+				view.note(colors.gray("chat deleted; what the agent saved to its memory stays"));
+				tui.requestRender();
+				return;
+			}
 			case "/approvals": {
 				const waiting = await client.approvals();
 				if (waiting.length === 0) view.note(colors.gray("no requests waiting"));
@@ -155,6 +228,16 @@ export async function runAttach(options: AttachAppOptions): Promise<number> {
 				view.echo(text);
 				tui.requestRender();
 		}
+	}
+
+	/** Show another chat: its stored lines, and from now on what happens in it. */
+	async function follow(chat: ChatInfo): Promise<void> {
+		await client.switchChat(chat.id);
+		view.reset();
+		title(chat);
+		view.history(await client.transcript(options.history ?? 40));
+		view.note(colors.gray(chat.main ? "main chat" : `chat: ${chat.title}`));
+		animate();
 	}
 
 	/** Answer one request, and show the others an `always` approved with it. */
@@ -217,6 +300,15 @@ export async function runAttach(options: AttachAppOptions): Promise<number> {
 	});
 	client.on((event) => {
 		if (event.type === "closed") leave(1);
+		// Deleted elsewhere, such as in the dashboard: back to the main chat.
+		if (event.type === "chat_deleted") {
+			void follow(MAIN)
+				.then(() => {
+					view.note(colors.yellow("this chat was deleted; back to the main chat"));
+					tui.requestRender();
+				})
+				.catch((error: unknown) => view.note(colors.red((error as Error).message)));
+		}
 	});
 
 	tui.start();

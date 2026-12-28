@@ -278,38 +278,24 @@ export class Erasure {
 		context: Context,
 	): Promise<ErasureReport> {
 		const { host, users } = this.options;
-		const { database, engine } = databaseOf(this.options.storage) as StorageDatabase;
-		const mine = (input: DeliveryLike) => deliveryOf(input, user);
-		// The answers on their way to the user's channels: sent or given up before their records are removed.
-		const before = await survey(database, roots, mine);
-		const live = (await host.harness.inspect(context)).tasks.filter(
-			({ record }) =>
-				record.kind === DELIVERY && mine({ ...(record.input as object), submissions: before.submissions }),
+		const erased = await removeConversations(
+			host,
+			this.options.storage,
+			roots,
+			{
+				mine: (input) => deliveryOf(input, user),
+				user: user.name,
+				...(this.options.outputs === undefined ? {} : { outputs: this.options.outputs }),
+				dirs: this.options.computerRoots?.(user.name) ?? [],
+				onLog: (line) => this.log(line),
+			},
+			context,
 		);
-		for (const { record } of live) {
-			await host.harness.abortTask(record.id, context);
-			await host.harness.waitForTask(record.id as TaskId, context);
-		}
-		const found = live.length === 0 ? before : await survey(database, roots, mine);
-		const records = await this.forget(user.name, found, context);
-		const erased = await purge(database, found);
-		if (engine === "sqlite") {
-			// Deleted rows were zeroed in the database file (secure_delete); the write-ahead log still has their pages.
-			await database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-		} else {
-			// Postgres keeps a deleted row in its files until VACUUM frees the space, and on disk until it is overwritten.
-			for (const table of TABLES) {
-				await database.exec(`VACUUM ${table}`).catch((error: unknown) => {
-					this.log(`could not vacuum ${table}: ${message(error)}`);
-				});
-			}
-		}
-		const files = await this.removeFiles(user.name, found);
 		const report: ErasureReport = {
 			user: user.name,
 			reason,
 			at: new Date(this.now()).toISOString(),
-			erased: { ...erased, records, files },
+			erased,
 			kept: [...(this.options.kept ?? [])],
 		};
 		// What was removed, in numbers, in the commit that marks the erasure done.
@@ -322,83 +308,9 @@ export class Erasure {
 		);
 		this.log(
 			`erased ${user.name}'s conversation (${reason}): ${erased.entries} entries, ${erased.tasks} tasks, ` +
-				`${erased.conversations} conversation(s), ${records} record(s), ${files} file(s)`,
+				`${erased.conversations} conversation(s), ${erased.records} record(s), ${erased.files} file(s)`,
 		);
 		return report;
-	}
-
-	/** Remove what gbot recorded about the conversations in its own documents. Returns how many records went. */
-	private async forget(name: string, found: Survey, context: Context): Promise<number> {
-		const conversations = new Set(found.conversations.map(String));
-		const tasks = new Set(found.tasks.map(String));
-		const entries = new Set(found.entries);
-		return await this.options.host.root.commit(async (tx) => {
-			let removed = 0;
-			const log = await tx.doc(MessageLogDoc);
-			const messages = new Set<string>();
-			for (const id of Object.keys(log.conversations)) {
-				if (!conversations.has(id)) continue;
-				for (const message of Object.keys(log.conversations[id] ?? {})) messages.add(message);
-				delete log.conversations[id];
-			}
-			removed += messages.size;
-			const approvals = await tx.doc(ApprovalsDoc);
-			const codes = new Set<string>();
-			for (const [code, request] of Object.entries(approvals.requests)) {
-				if (request.user !== name) continue;
-				codes.add(code);
-				delete approvals.requests[code];
-			}
-			for (const [task, code] of Object.entries(approvals.tasks)) {
-				if (codes.has(code) || tasks.has(task)) delete approvals.tasks[task];
-			}
-			removed += codes.size;
-			const feedback = await tx.doc(FeedbackDoc);
-			for (const [key, turn] of Object.entries(feedback.turns)) {
-				const ref = turn.ref as { message?: string; entry?: number };
-				const theirs =
-					(ref.message !== undefined && messages.has(ref.message)) ||
-					(ref.entry !== undefined && entries.has(ref.entry));
-				if (!theirs) continue;
-				delete feedback.turns[key];
-				removed++;
-			}
-			const sent = await tx.doc(SentDoc);
-			for (const task of Object.keys(sent.emails)) {
-				if (!tasks.has(task)) continue;
-				delete sent.emails[task];
-				removed++;
-			}
-			return removed;
-		}, context);
-	}
-
-	private async removeFiles(name: string, found: Survey): Promise<number> {
-		let removed = 0;
-		const { outputs, computerRoots } = this.options;
-		if (outputs !== undefined) {
-			for (const task of found.tasks) {
-				const gone = await unlink(join(outputs, `${outputId(String(task))}.txt`)).then(
-					() => true,
-					() => false,
-				);
-				if (gone) removed++;
-			}
-		}
-		for (const each of computerRoots?.(name) ?? []) {
-			const root = resolve(each);
-			for (const id of found.conversations) {
-				const dir = join(root, String(id));
-				// Only ever the directory of one conversation, inside the computer's own.
-				if (!dir.startsWith(root + sep)) continue;
-				const gone = await rm(dir, { recursive: true }).then(
-					() => true,
-					() => false,
-				);
-				if (gone) removed++;
-			}
-		}
-		return removed;
 	}
 
 	private log(line: string): void {
@@ -424,7 +336,7 @@ const DELIVERY = "gbot.delivery";
 /** pi-durable's tables, by its default names: gbot opens its storages without a prefix. */
 const TABLES = ["entries", "submissions", "tasks", "documents", "document_revisions", "conversations"] as const;
 
-type DeliveryLike = {
+export type DeliveryLike = {
 	readonly submissionId?: unknown;
 	readonly target?: unknown;
 	readonly submissions?: ReadonlySet<number>;
@@ -446,6 +358,138 @@ interface Survey {
 	readonly tasks: number[];
 	readonly submissions: ReadonlySet<number>;
 	readonly entries: number[];
+}
+
+/** What `removeConversations` is told about the conversations it removes. */
+export interface RemoveOptions {
+	/** Whether a delivery carries something of theirs. Default: an answer to one of their inputs. */
+	readonly mine?: (input: DeliveryLike) => boolean;
+	/** The user they were, whose approval requests go too. */
+	readonly user?: string;
+	/** Where offloaded tool output is kept. */
+	readonly outputs?: string;
+	/** Directories that hold a working directory for each conversation, to be removed. */
+	readonly dirs?: readonly string[];
+	readonly onLog?: (line: string) => void;
+}
+
+/**
+ * Remove conversations from an agent's storage: their rows, those of the helpers they started, finished deliveries
+ * of their answers, and what gbot recorded about them (logged messages, approval requests, feedback, sent emails,
+ * offloaded tool output). The conversations must be stopped and no longer anyone's. The storage must be `erasable`.
+ */
+export async function removeConversations(
+	host: AgentHost,
+	storage: Storage,
+	roots: readonly number[],
+	options: RemoveOptions = {},
+	context: Context = BACKGROUND_CONTEXT,
+): Promise<ErasureReport["erased"]> {
+	const { database, engine } = databaseOf(storage) as StorageDatabase;
+	const mine =
+		options.mine ??
+		((input: DeliveryLike) =>
+			typeof input.submissionId === "number" && input.submissions?.has(input.submissionId) === true);
+	// The answers on their way: sent or given up before their records are removed.
+	const before = await survey(database, roots, mine);
+	const live = (await host.harness.inspect(context)).tasks.filter(
+		({ record }) =>
+			record.kind === DELIVERY && mine({ ...(record.input as object), submissions: before.submissions }),
+	);
+	for (const { record } of live) {
+		await host.harness.abortTask(record.id, context);
+		await host.harness.waitForTask(record.id as TaskId, context);
+	}
+	const found = live.length === 0 ? before : await survey(database, roots, mine);
+	const records = await forget(host, options.user, found, context);
+	const erased = await purge(database, found);
+	if (engine === "sqlite") {
+		// Deleted rows were zeroed in the database file (secure_delete); the write-ahead log still has their pages.
+		await database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+	} else {
+		// Postgres keeps a deleted row in its files until VACUUM frees the space, and on disk until it is overwritten.
+		for (const table of TABLES) {
+			await database.exec(`VACUUM ${table}`).catch((error: unknown) => {
+				options.onLog?.(`could not vacuum ${table}: ${message(error)}`);
+			});
+		}
+	}
+	const files = await removeFiles(found, options.outputs, options.dirs ?? []);
+	return { ...erased, records, files };
+}
+
+/** Remove what gbot recorded about the conversations in its own documents. Returns how many records went. */
+async function forget(host: AgentHost, name: string | undefined, found: Survey, context: Context): Promise<number> {
+	const conversations = new Set(found.conversations.map(String));
+	const tasks = new Set(found.tasks.map(String));
+	const entries = new Set(found.entries);
+	return await host.root.commit(async (tx) => {
+		let removed = 0;
+		const log = await tx.doc(MessageLogDoc);
+		const messages = new Set<string>();
+		for (const id of Object.keys(log.conversations)) {
+			if (!conversations.has(id)) continue;
+			for (const message of Object.keys(log.conversations[id] ?? {})) messages.add(message);
+			delete log.conversations[id];
+		}
+		removed += messages.size;
+		const approvals = await tx.doc(ApprovalsDoc);
+		const codes = new Set<string>();
+		for (const [code, request] of Object.entries(approvals.requests)) {
+			const task = Object.entries(approvals.tasks).find(([, each]) => each === code)?.[0];
+			if (!(name !== undefined && request.user === name) && !(task !== undefined && tasks.has(task))) continue;
+			codes.add(code);
+			delete approvals.requests[code];
+		}
+		for (const [task, code] of Object.entries(approvals.tasks)) {
+			if (codes.has(code) || tasks.has(task)) delete approvals.tasks[task];
+		}
+		removed += codes.size;
+		const feedback = await tx.doc(FeedbackDoc);
+		for (const [key, turn] of Object.entries(feedback.turns)) {
+			const ref = turn.ref as { message?: string; entry?: number };
+			const theirs =
+				(ref.message !== undefined && messages.has(ref.message)) ||
+				(ref.entry !== undefined && entries.has(ref.entry));
+			if (!theirs) continue;
+			delete feedback.turns[key];
+			removed++;
+		}
+		const sent = await tx.doc(SentDoc);
+		for (const task of Object.keys(sent.emails)) {
+			if (!tasks.has(task)) continue;
+			delete sent.emails[task];
+			removed++;
+		}
+		return removed;
+	}, context);
+}
+
+async function removeFiles(found: Survey, outputs: string | undefined, dirs: readonly string[]): Promise<number> {
+	let removed = 0;
+	if (outputs !== undefined) {
+		for (const task of found.tasks) {
+			const gone = await unlink(join(outputs, `${outputId(String(task))}.txt`)).then(
+				() => true,
+				() => false,
+			);
+			if (gone) removed++;
+		}
+	}
+	for (const each of dirs) {
+		const root = resolve(each);
+		for (const id of found.conversations) {
+			const dir = join(root, String(id));
+			// Only ever the directory of one conversation, inside the computer's own.
+			if (!dir.startsWith(root + sep)) continue;
+			const gone = await rm(dir, { recursive: true }).then(
+				() => true,
+				() => false,
+			);
+			if (gone) removed++;
+		}
+	}
+	return removed;
 }
 
 /** Numbers as a SQL list. IDs come from the database, and are checked to be integers before they go back into SQL. */

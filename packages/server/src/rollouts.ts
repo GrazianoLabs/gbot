@@ -67,6 +67,8 @@ export interface Rollout {
 		readonly conversation_id: string;
 		/** The user whose conversation this is, for an agent with `users`. */
 		readonly user?: string;
+		/** The chat this turn is in, for a chat beside the main one (see `Chats`); absent for the main chat. */
+		readonly chat?: string;
 		readonly turn_index: number;
 		readonly input_entry_id: number;
 		/** `message` (a channel's input, see `channels`), `routine`, or `helper` (a message from the agent to a helper). */
@@ -138,6 +140,13 @@ export interface RolloutExport {
 const PAGE = 500;
 const REMOVED = "[email body removed]";
 
+/** A chat beside the main one, for `exportAgentRollouts()`: with `users`, the first owner's. */
+export interface ChatConversation {
+	readonly chat: string;
+	readonly conversation: Conversation;
+	readonly user?: string;
+}
+
 /** A user's own conversation, for `exportAgentRollouts()`. */
 export interface UserConversation {
 	readonly user: string;
@@ -147,7 +156,8 @@ export interface UserConversation {
 /**
  * The rollouts of the agent's main conversation, then those of each of its helpers, as their own records: `agent_ref`
  * names `<agent>/<helper>`, and `gbot.helper` links each to the agent's turn that sent it the message. With `users`,
- * each user's conversation and its helpers follow, each rollout naming its user in `gbot.user`.
+ * each user's conversation and its helpers follow, each rollout naming its user in `gbot.user`. The chats beside the main
+ * one come last, each rollout naming its chat in `gbot.chat`.
  */
 export async function exportAgentRollouts(
 	harness: Harness,
@@ -159,23 +169,37 @@ export async function exportAgentRollouts(
 		readonly user?: string;
 		/** Leave out these users' turns, such as someone who opted out of training data. */
 		readonly excludeUsers?: readonly string[];
+		/** The chats beside the main one. */
+		readonly chats?: readonly ChatConversation[];
+		/** Only this chat's turns: `main`, or a chat's ID. */
+		readonly chat?: string;
 	},
 	context: Context = BACKGROUND_CONTEXT,
 ): Promise<RolloutExport> {
 	const feedback = options.feedback ?? Object.values((await harness.snapshot(FeedbackDoc, context))?.turns ?? {});
-	const mains: { user?: string; conversation: Conversation }[] =
-		options.users === undefined || options.users.length === 0 ? [{ conversation: root }] : [...options.users];
+	const mains: { user?: string; chat?: string; conversation: Conversation }[] = [
+		...(options.users === undefined || options.users.length === 0 ? [{ conversation: root }] : options.users),
+		...(options.chats ?? []),
+	];
 	const rollouts: Rollout[] = [];
 	let skipped = 0;
-	for (const { user, conversation } of mains) {
+	for (const { user, chat, conversation } of mains) {
 		if (options.user !== undefined && user !== options.user) continue;
 		if (user !== undefined && options.excludeUsers?.includes(user)) continue;
+		if (options.chat !== undefined && (chat ?? "main") !== options.chat) continue;
 		const result = await conversationRollouts(harness, conversation, { ...options, feedback }, context);
 		skipped += result.skipped;
 		rollouts.push(
-			...(user === undefined
+			...(user === undefined && chat === undefined
 				? result.rollouts
-				: result.rollouts.map((rollout) => ({ ...rollout, gbot: { ...rollout.gbot, user } }))),
+				: result.rollouts.map((rollout) => ({
+						...rollout,
+						gbot: {
+							...rollout.gbot,
+							...(user === undefined ? {} : { user }),
+							...(chat === undefined ? {} : { chat }),
+						},
+					}))),
 		);
 	}
 	return { rollouts, skipped };
