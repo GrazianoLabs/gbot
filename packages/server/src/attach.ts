@@ -6,7 +6,7 @@
 // approval: y approves, n denies, t allows its tool for this task, a always allows it, Y approves every request
 // waiting. A spinner on the status line turns while the agent works. Tool calls and their results show with
 // `activity` on (`--activity`, or /activity while attached). /new starts a chat of its own beside the main one, and
-// /chats lists the chats to switch between them.
+// /chats lists the chats to switch between them; /delete deletes the one followed.
 // Closing it changes nothing on the server: the agent keeps running. See "Attaching to a running agent" in
 // docs/PROGRAMMERS_MANUAL.md.
 import {
@@ -30,6 +30,7 @@ const SELECT_THEME: SelectListTheme = {
 	noMatch: colors.gray,
 };
 const EDITOR_THEME: EditorTheme = { borderColor: colors.gray, selectList: SELECT_THEME };
+const MAIN: ChatInfo = { id: "main", title: "Main", main: true };
 
 export const ATTACH_HELP = `Enter sends a message; while the agent works it joins the running turn.
 Alt+Enter starts a new line. Esc interrupts the agent's current run.
@@ -44,6 +45,7 @@ With requests waiting for approval and nothing typed, one key answers the first 
 /new [title]                    start a new chat, with its own history; memory and skills are shared
 /chats [number]                 list the chats, or switch to one by its number in the list
 /rename <title>                 rename this chat (not the main one)
+/delete                         delete this chat and its history (asks again first); back to the main chat
 /quit (or Ctrl+D on an empty line)   leave; the agent keeps running`;
 
 export interface AttachAppOptions extends AttachOptions {
@@ -65,6 +67,8 @@ export async function runAttach(options: AttachAppOptions): Promise<number> {
 		view.setHeader(chat === undefined || chat.main ? base : `${base} · ${chat.title}`);
 	/** The chats as /chats listed them last, so a number picks one. */
 	let listed: ChatInfo[] = [];
+	/** The chat a first /delete asked about: a second /delete, next, deletes it. */
+	let deleting: string | undefined;
 	// Built now, started once connected: events render as they arrive.
 	const tui = new TuiMainScreen(options.terminal ?? new ProcessTerminal());
 	const editor = new Editor(tui, EDITOR_THEME, { paddingX: 1 });
@@ -132,6 +136,8 @@ export async function runAttach(options: AttachAppOptions): Promise<number> {
 
 	async function command(text: string): Promise<void> {
 		const [name, arg] = text.split(/\s+/, 2);
+		const confirming = deleting;
+		deleting = undefined;
 		switch (name) {
 			case "/quit":
 			case "/exit":
@@ -185,6 +191,27 @@ export async function runAttach(options: AttachAppOptions): Promise<number> {
 				const chat = await client.renameChat(client.chat, rest);
 				title(chat);
 				view.note(colors.gray(`renamed: ${chat.title}`));
+				tui.requestRender();
+				return;
+			}
+			case "/delete": {
+				if (client.chat === "main") return view.note(colors.red("the main chat cannot be deleted"));
+				if (confirming !== client.chat) {
+					deleting = client.chat;
+					const chat = (await client.chats()).find((one) => one.id === client.chat);
+					view.note(
+						colors.yellow(
+							`delete "${chat?.title ?? client.chat}" and its history for good? /delete again to confirm`,
+						),
+					);
+					tui.requestRender();
+					return;
+				}
+				// Off the chat first, so its socket's end is not news here.
+				const gone = client.chat;
+				await follow(MAIN);
+				await client.deleteChat(gone);
+				view.note(colors.gray("chat deleted; what the agent saved to its memory stays"));
 				tui.requestRender();
 				return;
 			}
@@ -273,6 +300,15 @@ export async function runAttach(options: AttachAppOptions): Promise<number> {
 	});
 	client.on((event) => {
 		if (event.type === "closed") leave(1);
+		// Deleted elsewhere, such as in the dashboard: back to the main chat.
+		if (event.type === "chat_deleted") {
+			void follow(MAIN)
+				.then(() => {
+					view.note(colors.yellow("this chat was deleted; back to the main chat"));
+					tui.requestRender();
+				})
+				.catch((error: unknown) => view.note(colors.red((error as Error).message)));
+		}
 	});
 
 	tui.start();

@@ -3,8 +3,9 @@
 // Chats: the owner opens a chat beside the agent's main conversation. In the main chat the agent saves a note (the
 // office door code); in a new chat about a trip, its context holds only the trip, yet it finds the note, because memory
 // is shared by every chat. The program then lists the chats and reads each one's transcript, as `gbot attach` (/new,
-// /chats) and the dashboard's chat menu do. With --stay the server keeps running: open the printed dashboard to switch
-// between the two chats.
+// /chats) and the dashboard's chat menu do, and deletes the trip chat (DELETE /v1/chats/:id, /delete in gbot attach):
+// its conversation leaves the storage, while the note stays in memory. With --stay the server keeps running instead:
+// open the printed dashboard to switch between the two chats, or delete one.
 //
 // With ANTHROPIC_API_KEY set, Claude (Haiku 5.5 unless GBOT_MODEL names another) answers; otherwise a faux model
 // scripted to save the note, search for it, and say how many messages each context holds.
@@ -111,6 +112,14 @@ try {
 		console.log(`attach: gbot attach --url ${gbot.api.url} --token ${token} --chat ${chat.id}`);
 		console.log("Ctrl+C stops the server.");
 		await new Promise<void>((done) => process.once("SIGINT", () => done()));
+	} else {
+		const { deleted } = await call<{ deleted: { erased: boolean; entries?: number } }>(
+			"DELETE",
+			`/v1/chats/${chat.id}`,
+		);
+		console.log(`\ndeleted chat ${chat.id}: ${deleted.erased ? `${deleted.entries} entries removed` : "kept rows"}`);
+		const left = await call<{ chats: { title: string }[] }>("GET", "/v1/chats");
+		console.log(`chats now: ${left.chats.map((one) => one.title).join(", ")}`);
 	}
 } finally {
 	await gbot.close();

@@ -6,9 +6,12 @@
 // skills, MCP servers, its computer) is shared by every chat. Chats are kept in the storage, so they survive restarts.
 // They belong to the agent's owner: with `users`, to the first owner. See "Chats" in docs/PROGRAMMERS_MANUAL.md.
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
+import type { Storage } from "@earendil-works/pi-durable";
 import { type Conversation, type ConversationId, defineDoc } from "@earendil-works/pi-durable";
 import { agentChoices } from "@gbot/sdk";
 import type { AgentHost } from "./agent-host.ts";
+import { erasable } from "./database.ts";
+import { removeConversations } from "./erasure.ts";
 import { Router } from "./router.ts";
 
 /** The main chat's ID: the agent's root conversation. */
@@ -40,8 +43,11 @@ type StoredChat = {
 	lastMessageAt?: string;
 };
 
-/** The chats beside the main one, by ID, on the agent's root conversation. */
-export const ChatsDoc = defineDoc<{ chats: { [id: string]: StoredChat } }>({
+/**
+ * The chats beside the main one, by ID, on the agent's root conversation. `erasing` holds the conversations of deleted
+ * chats until their rows are gone, so that a delete a crash cut off is finished when the chats open again.
+ */
+export const ChatsDoc = defineDoc<{ chats: { [id: string]: StoredChat }; erasing?: number[] }>({
 	kind: "gbot.chats",
 	version: 1,
 	scope: "session",
@@ -62,7 +68,25 @@ export interface ChatsOptions {
 	 * the conversation as the first owner's, for their tools and spending.
 	 */
 	readonly adopt?: (conversation: Conversation, context: Context) => Promise<void>;
+	/**
+	 * The storage the host was opened on: a deleted chat's conversation is removed from it, when gbot opened it (SQLite
+	 * or Postgres). Without it, or on another storage, a deleted chat leaves the list and its rows stay.
+	 */
+	readonly storage?: Storage;
+	/** Where offloaded tool output is kept, when the agent offloads: a deleted chat's goes too. */
+	readonly outputs?: string;
 	readonly now?: () => number;
+	readonly onLog?: (line: string) => void;
+}
+
+/** What a chat's delete removed, in numbers. */
+export interface ChatDeleted {
+	readonly id: string;
+	/** False when the storage cannot be erased from: the chat left the list, and its rows stay. */
+	readonly erased: boolean;
+	readonly conversations?: number;
+	readonly entries?: number;
+	readonly files?: number;
 }
 
 /** The chats of one agent. `open()` it once the host is open, before any message arrives. */
@@ -72,6 +96,9 @@ export class Chats {
 	private readonly routers = new Map<string, Router>();
 	private readonly stored = new Map<string, StoredChat>();
 	private readonly now: () => number;
+	private readonly deleted = new Set<(id: string) => void>();
+	/** One delete at a time. */
+	private queue: Promise<unknown> = Promise.resolve();
 
 	private constructor(host: AgentHost, options: ChatsOptions) {
 		this.host = host;
@@ -84,6 +111,10 @@ export class Chats {
 	static async open(host: AgentHost, options: ChatsOptions, context: Context = BACKGROUND_CONTEXT): Promise<Chats> {
 		const chats = new Chats(host, options);
 		const doc = await host.harness.snapshot(ChatsDoc, context);
+		// A delete the last process was cut off in is finished before anything else reads the storage.
+		const pending = doc?.erasing ?? [];
+		if (pending.length > 0 && options.storage !== undefined && erasable(options.storage))
+			await chats.erase([...pending], context);
 		for (const [id, chat] of Object.entries(doc?.chats ?? {})) {
 			const conversation = await host.harness.conversation(chat.conversation as unknown as ConversationId, context);
 			if (conversation === undefined) continue;
@@ -174,6 +205,23 @@ export class Chats {
 	}
 
 	/**
+	 * Delete a chat: stop it, take it off the list, and remove its conversation from the storage, with what gbot
+	 * recorded about it (logged messages, approval requests, feedback, offloaded tool output). What the agent saved to
+	 * its memory or skills, or left on its computer, stays. The main chat cannot be deleted.
+	 */
+	delete(id: string, context: Context = BACKGROUND_CONTEXT): Promise<ChatDeleted> {
+		const next = this.queue.then(() => this.deleteNow(id, context));
+		this.queue = next.catch(() => undefined);
+		return next;
+	}
+
+	/** Hear about each chat that is deleted, as it leaves the list. Returns a function that stops listening. */
+	onDelete(listener: (id: string) => void): () => void {
+		this.deleted.add(listener);
+		return () => this.deleted.delete(listener);
+	}
+
+	/**
 	 * Note that a message arrived in a chat: it moves to the top of the list, and an untitled chat takes the start of
 	 * its first message as its title. Nothing is written for the main chat.
 	 */
@@ -200,6 +248,61 @@ export class Chats {
 	/** Close the chats' routers. The main router is closed with the agent. */
 	async close(): Promise<void> {
 		await Promise.all([...this.routers].filter(([id]) => id !== MAIN_CHAT).map(([, router]) => router.close()));
+	}
+
+	private async deleteNow(id: string, context: Context): Promise<ChatDeleted> {
+		const chat = this.stored.get(id);
+		if (chat === undefined)
+			throw new ChatError(id === MAIN_CHAT ? "the main chat cannot be deleted" : `no chat ${id}`);
+		const router = this.routers.get(id);
+		const conversation = router?.conversation;
+		// No message gets in from here: what the router holds goes to the conversation, then the conversation stops.
+		this.routers.delete(id);
+		this.stored.delete(id);
+		for (const listener of this.deleted) listener(id);
+		await router?.close();
+		await conversation?.abort(context, { background: true }).catch(() => undefined);
+		const erasing = this.options.storage !== undefined && erasable(this.options.storage);
+		// Off the list, and recorded as being erased, in one commit: a crash from here on still finishes the delete.
+		await this.host.root.commit(async (tx) => {
+			const doc = await tx.doc(ChatsDoc);
+			delete doc.chats[id];
+			if (erasing) doc.erasing = [...(doc.erasing ?? []), chat.conversation];
+		}, context);
+		if (conversation !== undefined) this.host.removeMain(conversation.id);
+		if (!erasing) {
+			this.options.onLog?.(`chats: deleted chat ${id}; this storage cannot be erased from, so its rows stay`);
+			return { id, erased: false };
+		}
+		const erased = await this.erase([chat.conversation], context);
+		return { id, erased: true, conversations: erased.conversations, entries: erased.entries, files: erased.files };
+	}
+
+	/** Remove deleted chats' conversations from the storage, and their record as being erased. */
+	private async erase(roots: number[], context: Context) {
+		const storage = this.options.storage;
+		if (storage === undefined || !erasable(storage)) throw new ChatError("this storage cannot be erased from");
+		const erased = await removeConversations(
+			this.host,
+			storage,
+			roots,
+			{
+				...(this.options.outputs === undefined ? {} : { outputs: this.options.outputs }),
+				...(this.options.onLog === undefined ? {} : { onLog: this.options.onLog }),
+			},
+			context,
+		);
+		await this.host.root.commit(async (tx) => {
+			const doc = await tx.doc(ChatsDoc);
+			const left = (doc.erasing ?? []).filter((each) => !roots.includes(each));
+			if (left.length === 0) delete doc.erasing;
+			else doc.erasing = left;
+		}, context);
+		this.options.onLog?.(
+			`chats: erased ${roots.length} chat conversation(s): ${erased.entries} entries, ${erased.tasks} tasks, ` +
+				`${erased.records} record(s), ${erased.files} file(s)`,
+		);
+		return erased;
 	}
 
 	private async join(id: string, chat: StoredChat, conversation: Conversation, context: Context): Promise<void> {

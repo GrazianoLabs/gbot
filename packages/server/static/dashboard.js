@@ -149,12 +149,13 @@ function openChat(id) {
 	show("chat");
 }
 
-/** The chats: a menu to switch between them, New chat, and Rename for a chat other than the main one. */
+/** The chats: a menu to switch between them, New chat, and Rename and Delete for a chat other than the main one. */
 function chatBar() {
 	const menu = el("select", { "aria-label": "Chat" });
 	const rename = el("button", { type: "button", class: "act hidden" }, "Rename");
+	const remove = el("button", { type: "button", class: "act danger hidden" }, "Delete");
 	const fresh = el("button", { type: "button", class: "act" }, "New chat");
-	const bar = el("div", { class: "row chats" }, el("div", { class: "grow" }, menu), fresh, rename);
+	const bar = el("div", { class: "row chats" }, el("div", { class: "grow" }, menu), fresh, rename, remove);
 	const fill = async () => {
 		try {
 			const { chats } = await api("/chats");
@@ -171,6 +172,7 @@ function chatBar() {
 			),
 		);
 		rename.classList.toggle("hidden", state.chatId === "main");
+		remove.classList.toggle("hidden", state.chatId === "main");
 	};
 	menu.addEventListener("change", () => openChat(menu.value));
 	fresh.addEventListener("click", async () => {
@@ -188,6 +190,20 @@ function chatBar() {
 		try {
 			await api(`/chats/${encodeURIComponent(state.chatId)}`, { method: "PATCH", body: JSON.stringify({ title }) });
 			await fill();
+		} catch (error) {
+			alertLine(error.message);
+		}
+	});
+	remove.addEventListener("click", async () => {
+		const id = state.chatId;
+		const current = state.chats.find((chat) => chat.id === id);
+		if (!confirm(`Delete "${current?.title ?? id}" and its history for good? What the agent saved to its memory stays.`))
+			return;
+		try {
+			// Off the chat first, so the end of its events is not news.
+			openChat("main");
+			await api(`/chats/${encodeURIComponent(id)}`, { method: "DELETE" });
+			await state.refreshChats?.();
 		} catch (error) {
 			alertLine(error.message);
 		}
@@ -1052,6 +1068,9 @@ function connect() {
 				renderTabs();
 			} else void countPending();
 			if (state.tab === "approvals") state.refreshApprovals?.();
+		} else if (event.type === "chat_deleted") {
+			// Deleted elsewhere, such as in a terminal: back to the main chat.
+			openChat("main");
 		} else if (event.type === "error" && state.chatStatus) {
 			state.chatStatus.textContent = event.error;
 		} else onChatEvent(event);

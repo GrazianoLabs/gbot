@@ -125,7 +125,7 @@ pnpm attach                               # in a second terminal: watch it work 
 
 `gbot attach` follows the running agent in the terminal: the answer as it streams, approvals waiting, and each tool
 call and its result with `--activity` (or `/activity`). Enter sends a message (it joins the running turn), Esc interrupts, one key answers the oldest request waiting (`y` approve, `n` deny, `t` for this task, `a` always
-allow its tool, `Y` approve all), `/new` starts a separate chat (its own history, shared memory) and `/chats` switches chats, Ctrl+D leaves while the agent keeps running. From a program or a test, `AttachClient` from `@gbot/server` does
+allow its tool, `Y` approve all), `/new` starts a separate chat (its own history, shared memory), `/chats` switches chats and `/delete` deletes one, Ctrl+D leaves while the agent keeps running. From a program or a test, `AttachClient` from `@gbot/server` does
 the same; see "Attaching to a running agent" in the manual and `examples/attach-agent`.
 
 `gbot serve` also serves a web dashboard at `/dashboard` on the same port (it asks for the token): chat, approvals,

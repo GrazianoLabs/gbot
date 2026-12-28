@@ -45,6 +45,8 @@ export type AttachEvent =
 	| { readonly type: "message"; readonly text: string }
 	| { readonly type: "approval"; readonly request: ApprovalRequest }
 	| { readonly type: "error"; readonly error: string }
+	/** The chat this client follows was deleted; the server closes the connection next. */
+	| { readonly type: "chat_deleted"; readonly chat: string }
 	| { readonly type: "closed"; readonly code: number; readonly reason: string };
 
 export class AttachClient {
@@ -98,6 +100,8 @@ export class AttachClient {
 					ready = true;
 					resolve(event.agent);
 				}
+				// The close that follows is no news: whoever listens hears why, and may follow another chat.
+				if (event.type === "chat_deleted") this.#left.add(ws);
 				this.#emit(event);
 			});
 			ws.on("unexpected-response", (_request, response) => {
@@ -134,6 +138,11 @@ export class AttachClient {
 	/** Rename a chat (not the main one). */
 	async renameChat(id: string, title: string): Promise<ChatInfo> {
 		return (await this.#request("PATCH", `/chats/${encodeURIComponent(id)}`, { title })) as ChatInfo;
+	}
+
+	/** Delete a chat (not the main one), and its history, for good. */
+	async deleteChat(id: string): Promise<void> {
+		await this.#request("DELETE", `/chats/${encodeURIComponent(id)}`);
 	}
 
 	/**

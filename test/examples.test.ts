@@ -1136,6 +1136,8 @@ describe("examples", () => {
 		expect(out).toMatch(/\d+: Let's plan a trip to Rome in May\./);
 		expect(out).toContain("transcript main: user, assistant\n");
 		expect(out).toMatch(/transcript \d+: user, assistant, user, assistant/);
+		expect(out).toMatch(/deleted chat \d+: \d+ entries removed/);
+		expect(out).toContain("chats now: Main\n");
 	}, 60_000);
 
 	it("attach-agent follows a turn live and interrupts the next", async () => {

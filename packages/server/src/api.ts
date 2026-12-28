@@ -401,6 +401,17 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 				const chat = chats.get(id);
 				return chat === undefined ? json(response, 404, { error: `no chat ${id}` }) : json(response, 200, chat);
 			}
+			if (request.method === "DELETE" && one !== null) {
+				const id = decodeURIComponent(one[1] as string);
+				try {
+					return json(response, 200, { deleted: await chats.delete(id) });
+				} catch (error) {
+					if (error instanceof ChatError) {
+						return json(response, /^no chat/.test(error.message) ? 404 : 400, { error: error.message });
+					}
+					throw error;
+				}
+			}
 			if ((request.method === "POST" && path === "/v1/chats") || (request.method === "PATCH" && one !== null)) {
 				let body: { title?: unknown } = {};
 				try {
@@ -423,7 +434,7 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 					throw error;
 				}
 			}
-			return json(response, 404, { error: "use GET or POST /v1/chats, GET or PATCH /v1/chats/<id>" });
+			return json(response, 404, { error: "use GET or POST /v1/chats, GET, PATCH or DELETE /v1/chats/<id>" });
 		}
 
 		const mcp = agent.mcp;
@@ -493,6 +504,10 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 				});
 			} catch (error) {
 				if (error instanceof MessageConflict) return json(response, 409, { id: error.id, error: error.message });
+				// The chat was deleted after the request named it.
+				if (chat.id !== undefined && chats?.get(chat.id) === undefined) {
+					return json(response, 404, { error: `no chat ${chat.id}` });
+				}
 				throw error;
 			}
 			if (chat.id !== undefined) await chats?.touch(chat.id, body.text);
@@ -1002,6 +1017,7 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 				| ActivityFrame
 				| { type: "error"; error: string }
 				| { type: "ready"; agent: string; chat?: string }
+				| { type: "chat_deleted"; chat: string }
 				| { type: "approval"; request: ApprovalRequest },
 		) => {
 			if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(event));
@@ -1019,8 +1035,18 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		const stopDecided = approvals?.onDecided((request) => {
 			if (user === undefined || approvals.mayDecide(request, user)) send({ type: "approval", request });
 		});
+		// A deleted chat ends its sockets: the client hears why, then the socket closes.
+		const stopDeleted =
+			chat.id === undefined
+				? undefined
+				: agentChats?.onDelete((id) => {
+						if (id !== chat.id) return;
+						send({ type: "chat_deleted", chat: id });
+						ws.close(1000, "chat deleted");
+					});
 		ws.on("close", () => {
 			stop();
+			stopDeleted?.();
 			stopApprovals?.();
 			stopDecided?.();
 			void stopLive.then((stopWatch) => stopWatch?.()).catch(() => undefined);
@@ -1051,7 +1077,8 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 				if (chat.id !== undefined) void agentChats?.touch(chat.id, message.text).catch(() => undefined);
 			} catch (error) {
 				if (error instanceof MessageConflict) return send({ type: "error", error: error.message });
-				throw error;
+				// Such as a chat deleted meanwhile, whose router takes no more messages.
+				return send({ type: "error", error: (error as Error).message });
 			}
 		});
 		send({ type: "ready", agent: host.agent.name, ...(chat.id === undefined ? {} : { chat: chat.id }) });

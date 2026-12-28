@@ -5,6 +5,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import type { Terminal } from "@earendil-works/pi-tui";
@@ -13,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	AttachClient,
 	type AttachEvent,
+	ChatsDoc,
 	type Gbot,
 	type GbotConfig,
 	resolveConfig,
@@ -229,6 +231,78 @@ describe("chats", () => {
 		}
 	});
 
+	it("deletes a chat: off the list, its clients told, its conversation gone from the storage", async () => {
+		const server = await start();
+		const id = (await call("POST", "/v1/chats", { title: "Doomed" })).body.id as string;
+		const kept = (await call("POST", "/v1/chats", { title: "Kept" })).body.id as string;
+		await call("POST", "/v1/messages", { text: "in main", wait: true });
+		await call("POST", "/v1/messages", { text: "secret plans", chat: id, wait: true });
+		await call("POST", "/v1/messages", { text: "in kept", chat: kept, wait: true });
+		const follower = new AttachClient({ url: server.api.url, token: TOKEN, chat: id });
+		const events: AttachEvent[] = [];
+		follower.on((event) => events.push(event));
+		try {
+			await follower.connect();
+			expect((await call("DELETE", "/v1/chats/main")).status).toBe(400);
+			expect((await call("DELETE", "/v1/chats/nope")).status).toBe(404);
+			const deleted = await call("DELETE", `/v1/chats/${id}`);
+			expect(deleted.status).toBe(200);
+			expect(deleted.body.deleted).toMatchObject({ id, erased: true, conversations: 1 });
+			expect(deleted.body.deleted.entries).toBeGreaterThan(0);
+			await until(() => events.some((event) => event.type === "chat_deleted"), "the chat_deleted event");
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			// Its socket closed, which is no news: the client heard why.
+			expect(events.some((event) => event.type === "closed")).toBe(false);
+		} finally {
+			follower.close();
+		}
+		expect((await call("GET", "/v1/chats")).body.chats.map((chat: { id: string }) => chat.id)).toEqual([
+			"main",
+			kept,
+		]);
+		expect((await call("GET", `/v1/chats/${id}`)).status).toBe(404);
+		expect((await call("GET", `/v1/transcript?chat=${id}`)).status).toBe(404);
+		expect((await call("POST", "/v1/messages", { text: "hi", chat: id })).status).toBe(404);
+		expect((await call("DELETE", `/v1/chats/${id}`)).status).toBe(404);
+		const rollouts = (await call("GET", "/v1/rollouts")).body as string;
+		expect(rollouts).not.toContain("secret plans");
+		// The others carry on.
+		const again = await call("POST", "/v1/messages", { text: "still here", chat: kept, wait: true });
+		expect(again.body.text).toBe('heard "still here"; 2 in this context');
+		const main = await call("POST", "/v1/messages", { text: "main too", wait: true });
+		expect(main.body.text).toBe('heard "main too"; 2 in this context');
+
+		await gbot?.close();
+		const again2 = await start();
+		expect((await call("GET", "/v1/chats")).body.chats.map((chat: { id: string }) => chat.id)).toEqual([
+			"main",
+			kept,
+		]);
+		// pi-durable caches recent records in memory: the conversation is gone from the process at restart.
+		expect(
+			await again2.agents[0]?.host.harness.conversation(Number(id) as never, BACKGROUND_CONTEXT),
+		).toBeUndefined();
+	});
+
+	it("finishes a delete a crash cut off when the chats open again", async () => {
+		const server = await start();
+		const host = server.agents[0]?.host;
+		const id = (await call("POST", "/v1/chats", {})).body.id as string;
+		await call("POST", "/v1/messages", { text: "half gone", chat: id, wait: true });
+		// What a delete commits before it removes the rows: off the list, and recorded as being erased.
+		await host?.root.commit(async (tx) => {
+			const doc = await tx.doc(ChatsDoc);
+			delete doc.chats[id];
+			doc.erasing = [Number(id)];
+		}, BACKGROUND_CONTEXT);
+		await gbot?.close();
+		const again = await start();
+		const reopened = again.agents[0]?.host;
+		expect(await reopened?.harness.conversation(Number(id) as never, BACKGROUND_CONTEXT)).toBeUndefined();
+		expect((await reopened?.harness.snapshot(ChatsDoc, BACKGROUND_CONTEXT))?.erasing).toBeUndefined();
+		expect((await call("GET", "/v1/chats")).body.chats).toHaveLength(1);
+	});
+
 	it("are the first owner's: another user is refused", async () => {
 		await start({
 			users: {
@@ -249,7 +323,7 @@ describe("chats", () => {
 		expect(JSON.parse(rollouts.trim()).gbot).toMatchObject({ chat: id, user: "marco" });
 	});
 
-	it("/new starts a chat in gbot attach, /chats switches back to the main one, and /rename names it", async () => {
+	it("/new starts a chat in gbot attach, /chats switches back to the main one, /rename names it, /delete deletes it", async () => {
 		const server = await start();
 		vi.spyOn(console, "log").mockImplementation(() => {});
 		const terminal = fakeTerminal();
@@ -283,6 +357,17 @@ describe("chats", () => {
 		await until(async () => (await lines()).length === 2, "the main chat's answer");
 		expect((await lines())[0]).toBe("hello main");
 		expect(await lines(id)).toHaveLength(2);
+
+		// /delete asks first, then deletes the chat followed, and goes back to the main chat.
+		enter("/chats 2");
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		enter("/delete");
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(server.agents[0]?.chats.get(id)).toBeDefined();
+		enter("/delete");
+		await until(() => server.agents[0]?.chats.get(id) === undefined, "the delete");
+		enter("back in main");
+		await until(async () => (await lines()).length === 4, "the main chat's second answer");
 		terminal.type("\x04");
 		expect(await done).toBe(0);
 	});

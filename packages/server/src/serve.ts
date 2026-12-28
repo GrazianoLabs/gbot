@@ -586,7 +586,10 @@ async function openAgent(
 			...(users === undefined
 				? {}
 				: { adopt: (conversation, context) => users.shareWithOwner(conversation, context) }),
+			storage,
+			...(compaction === undefined ? {} : { outputs: join(config.storage, "outputs", agent.name) }),
 			now: options.now,
+			onLog,
 		});
 		await chats.restore();
 		if (entry.email !== undefined) {
