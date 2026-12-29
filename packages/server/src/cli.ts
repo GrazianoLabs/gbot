@@ -6,7 +6,7 @@
 //   node packages/server/src/cli.ts serve [--config <file>] [--data <dir>] [--faux]
 //   node packages/server/src/cli.ts chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]
 //   node packages/server/src/cli.ts view [--listen <host:port>] [--vnc <host:port>] [--control]
-//   node packages/server/src/cli.ts attach [--url <url>] [--token <token>] [--agent <name>] [--chat <id>] [--config <file>] [--activity]
+//   node packages/server/src/cli.ts attach [--url <url>] [--token <token>] [--agent <name>] [--chat <id>] [--config <file>] [--activity] [--again <command>]
 //   node packages/server/src/cli.ts export [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>] [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] | --dpo | --rlvr [--min-reward <r>]] [--unrated clean|judge] [--judge-model <ref>] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--chat <id>] [--out <file>]
 //   node packages/server/src/cli.ts eval run <suite-module> [--k <n>] [--model <id>] [--concurrency <n>] [--only <ids>] [--out <dir>] [--keep] [--faux]
 //   node packages/server/src/cli.ts eval report <run-dir>
@@ -115,7 +115,7 @@ import { type HostPort, startViewServer, viewUrl } from "./view.ts";
 const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
        gbot chat [<agent-module>] [--config <file>] [--agent <name>] [--data <dir>] [--faux]
        gbot view [--listen <host:port>] [--vnc <host:port>] [--control]
-       gbot attach [--url <url>] [--token <token>] [--agent <name>] [--chat <id>] [--config <file>] [--activity]
+       gbot attach [--url <url>] [--token <token>] [--agent <name>] [--chat <id>] [--config <file>] [--activity] [--again <command>]
        gbot export [--config <file>] [--agent <name>] [--from <rollouts.jsonl>] [--since <date>] [--until <date>]
                    [--no-email-bodies] [--sft [--min-reward <r>] [--max-tokens <n>] | --dpo | --rlvr [--min-reward <r>]] [--unrated clean|judge] [--judge-model <ref>] [--include-model <ids>] [--user <name>] [--exclude-user <names>] [--chat <id>] [--out <file>]
        gbot eval run <suite-module> [--k <n>] [--model <id>] [--variants <names>] [--concurrency <n>] [--only <ids>]
@@ -152,6 +152,7 @@ const USAGE = `usage: gbot serve [--config <file>] [--data <dir>] [--faux]
   --token <token>      the server's token or a user's (default GBOT_TOKEN, else the config's http.token)
   --activity           also show each tool call and its result (/activity toggles it while attached)
   --chat <id>          follow this chat instead of the main one (GET /v1/chats lists them)
+  --again <command>    what leaving prints as the command to attach again (default gbot attach), for a wrapper
 
   view                 serve a page that shows the agent's screen, until Ctrl-C
   --listen <host:port> where the page listens (default 127.0.0.1:6080; 0.0.0.0:6080 for other machines)
@@ -898,6 +899,7 @@ function parseCli(argv: string[]) {
 			user: { type: "string" },
 			"exclude-user": { type: "string" },
 			chat: { type: "string" },
+			again: { type: "string" },
 			from: { type: "string" },
 			"min-reward": { type: "string" },
 			context: { type: "string" },
@@ -947,6 +949,7 @@ async function attach(values: Values): Promise<number> {
 		activity: values.activity,
 		...(values.agent === undefined ? {} : { agent: values.agent }),
 		...(values.chat === undefined ? {} : { chat: values.chat }),
+		...(values.again === undefined ? {} : { again: values.again }),
 	});
 }
 

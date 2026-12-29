@@ -6,6 +6,9 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+- **`gbot attach --again <command>`.** On leaving, `gbot attach` prints `Left <agent>; it keeps running. Attach again
+  with: gbot attach`, without the `gbot:` prefix. A program that wraps it under its own name passes its own command
+  with `--again` (`again` in `runAttach`'s options), so its users are not told to run `gbot attach`.
 - **Manage MCP servers without a restart.** Adding, changing or removing a server (`manageMcp`) and the owner's first
   OAuth sign-in now change the running agent's tools in place, instead of restarting `gbot serve`: `PUT` and
   `DELETE /v1/mcp/servers/:name` answer `reloaded: true` (and `restarting: false`). New routes reload every server or

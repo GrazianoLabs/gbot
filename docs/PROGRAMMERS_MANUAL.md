@@ -1191,6 +1191,10 @@ tool calls running now with the tail of their output, and compaction notes.
 | `/help` | Keys and commands |
 | `/quit`, Ctrl+D on an empty line, Ctrl+C on an empty line | Leave; the agent keeps running |
 
+On leaving it prints the command that attaches again, `gbot attach` (with `--agent` when you gave one). A program that
+wraps `gbot attach` under its own name passes its own command with `--again`, such as `--again "mytool chat"`
+(`again` in `runAttach`'s options), so its users are not told to run `gbot attach`.
+
 From a program, `AttachClient` is the same client without the terminal: `connect()`, `transcript()`, `send(text)`,
 `interrupt()`, `decide(code, "approve" | "deny" | "task" | "always")`, `approvals()`, `chats()`, `createChat(title?)`,
 `renameChat(id, title)`, `deleteChat(id)`, `switchChat(id)` (with `chat` in its options it starts in that chat),

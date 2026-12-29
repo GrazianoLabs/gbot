@@ -60,6 +60,8 @@ export interface AttachAppOptions extends AttachOptions {
 	readonly terminal?: Terminal;
 	/** Show tool calls, their results and other background activity. Default false; /activity toggles it. */
 	readonly activity?: boolean;
+	/** The command printed on leaving, to attach again. Default `gbot attach` (with `--agent` when given). */
+	readonly again?: string;
 }
 
 /** Run the attach client until the user leaves. Resolves with the exit code. */
@@ -125,9 +127,8 @@ export async function runAttach(options: AttachAppOptions): Promise<number> {
 		tui.stop();
 		unsubscribe();
 		client.close();
-		console.log(
-			`gbot: left ${agent}; it keeps running. Attach again with: gbot attach${options.agent ? ` --agent ${options.agent}` : ""}`,
-		);
+		const again = options.again ?? `gbot attach${options.agent ? ` --agent ${options.agent}` : ""}`;
+		console.log(`Left ${agent}; it keeps running. Attach again with: ${again}`);
 		done(code);
 	};
 
