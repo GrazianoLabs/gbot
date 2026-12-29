@@ -6,7 +6,8 @@
 // approval: y approves, n denies, t allows its tool for this task, a always allows it, Y approves every request
 // waiting. A spinner on the status line turns while the agent works. Tool calls and their results show with
 // `activity` on (`--activity`, or /activity while attached). /new starts a chat of its own beside the main one, and
-// /chats lists the chats to switch between them; /delete deletes the one followed.
+// /chats lists the chats to switch between them; /delete deletes the one followed. /mcp lists the agent's MCP servers,
+// and reloads, switches off or on again one of them.
 // Closing it changes nothing on the server: the agent keeps running. See "Attaching to a running agent" in
 // docs/PROGRAMMERS_MANUAL.md.
 import {
@@ -19,7 +20,7 @@ import {
 	type Terminal,
 	TuiMainScreen,
 } from "@earendil-works/pi-tui";
-import { AttachClient, type AttachOptions, type ChatInfo } from "./attach-client.ts";
+import { AttachClient, type AttachOptions, type ChatInfo, type McpServerInfo } from "./attach-client.ts";
 import { AttachView, colors, SPINNER_MS } from "./attach-view.ts";
 
 const SELECT_THEME: SelectListTheme = {
@@ -46,6 +47,10 @@ With requests waiting for approval and nothing typed, one key answers the first 
 /chats [number]                 list the chats, or switch to one by its number in the list
 /rename <title>                 rename this chat (not the main one)
 /delete                         delete this chat and its history (asks again first); back to the main chat
+/mcp                            list the MCP servers, their state and tools
+/mcp reload [name]              connect to one server again, or to all; the tools change at once
+/mcp disable <name>             switch a server off: its tools go, its settings and sign-in stay
+/mcp enable <name>              switch it on again
 /quit (or Ctrl+D on an empty line)   leave; the agent keeps running`;
 
 export interface AttachAppOptions extends AttachOptions {
@@ -215,6 +220,24 @@ export async function runAttach(options: AttachAppOptions): Promise<number> {
 				tui.requestRender();
 				return;
 			}
+			case "/mcp": {
+				const [action, server] = text.split(/\s+/).slice(1);
+				if (action === undefined || action === "list") {
+					showMcp((await client.mcp()).servers);
+					return;
+				}
+				if (action !== "reload" && action !== "disable" && action !== "enable") {
+					return view.note(colors.red("use /mcp, /mcp reload [name], /mcp disable <name> or /mcp enable <name>"));
+				}
+				if (action !== "reload" && server === undefined)
+					return view.note(colors.red(`/mcp ${action} needs a name`));
+				view.note(
+					colors.gray(action === "reload" ? `reloading ${server ?? "every server"}…` : `${action} ${server}…`),
+				);
+				tui.requestRender();
+				showMcp(await client.mcpAction(action, server));
+				return;
+			}
 			case "/approvals": {
 				const waiting = await client.approvals();
 				if (waiting.length === 0) view.note(colors.gray("no requests waiting"));
@@ -228,6 +251,24 @@ export async function runAttach(options: AttachAppOptions): Promise<number> {
 				view.echo(text);
 				tui.requestRender();
 		}
+	}
+
+	/** MCP servers, one line each: name, state, tools, and what is wrong. */
+	function showMcp(servers: readonly McpServerInfo[]): void {
+		if (servers.length === 0) {
+			view.note(colors.gray("no MCP servers"));
+		} else {
+			const width = Math.max(...servers.map((server) => server.name.length));
+			const lines = servers.map((server) => {
+				const state = mcpState(server);
+				const tools = server.state === "disabled" ? "" : colors.gray(`  ${server.tools.length} tools`);
+				const where = colors.gray(`  ${server.kind}${server.source === "config" ? ", config" : ""}`);
+				const error = server.error === undefined ? "" : colors.yellow(`\n${" ".repeat(width + 4)}${server.error}`);
+				return `  ${server.name.padEnd(width)}  ${state}${tools}${where}${error}`;
+			});
+			view.note(`MCP servers:\n${lines.join("\n")}`);
+		}
+		tui.requestRender();
 	}
 
 	/** Show another chat: its stored lines, and from now on what happens in it. */
@@ -313,4 +354,24 @@ export async function runAttach(options: AttachAppOptions): Promise<number> {
 
 	tui.start();
 	return await finished;
+}
+
+/** A server's state as a word, colored by whether it needs you. */
+export function mcpState(server: Pick<McpServerInfo, "state">): string {
+	switch (server.state) {
+		case "connected":
+			return colors.green("connected");
+		case "cached":
+			return colors.yellow("not answering, last tools offered");
+		case "sign-in":
+			return colors.yellow("needs a sign-in");
+		case "unreachable":
+			return colors.red("unreachable");
+		case "error":
+			return colors.red("not started");
+		case "disabled":
+			return colors.gray("disabled");
+		default:
+			return colors.gray("pending");
+	}
 }

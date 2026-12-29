@@ -325,9 +325,77 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 				startedAt,
 			});
 		}
+		// A change to the kept list: the servers it names connect again and the tools change in place, without a restart.
+		const apply = async (name: string) => {
+			if (mcp !== undefined) {
+				await mcp.reload([name]);
+				return { reloaded: true, restarting: false };
+			}
+			if (options.restart === undefined) return { reloaded: false, restarting: false };
+			setTimeout(() => options.restart?.(), 50);
+			return { reloaded: false, restarting: true };
+		};
+		if (request.method === "POST" && path === "/v1/mcp/reload") {
+			if (mcp === undefined) return json(response, 404, { error: "the agent has no MCP servers" });
+			let names: string[] | undefined;
+			try {
+				const text = await readBody(request);
+				const body = text.trim() === "" ? {} : (JSON.parse(text) as { servers?: unknown });
+				if (body.servers !== undefined) {
+					if (!Array.isArray(body.servers) || body.servers.some((name) => typeof name !== "string")) {
+						return json(response, 400, { error: "servers must be a list of server names" });
+					}
+					names = body.servers as string[];
+				}
+			} catch (error) {
+				return json(response, 400, { error: `the body must be JSON: ${(error as Error).message}` });
+			}
+			const unknown = (names ?? []).filter((name) => !(name in mcp.servers) && !(name in mcp.status));
+			if (unknown.length > 0) return json(response, 404, { error: `no MCP server ${unknown.join(", ")}` });
+			await mcp.reload(names);
+			return json(response, 200, {
+				reloaded: names ?? "all",
+				...(await mcpStatus(mcp, managedMcp, options.restart !== undefined)),
+			});
+		}
+		const action = /^\/v1\/mcp\/servers\/([^/]+)\/(reload|disable|enable)$/.exec(path);
+		if (action !== null && request.method === "POST") {
+			const name = decodeURIComponent(action[1] as string);
+			const verb = action[2] as "reload" | "disable" | "enable";
+			const known =
+				(mcp !== undefined && (name in mcp.servers || name in mcp.status)) ||
+				(managedMcp !== undefined && name in (await managedMcp.entries()));
+			if (!known) return json(response, 404, { error: `no MCP server ${name}` });
+			if (verb === "reload") {
+				if (mcp === undefined) return json(response, 404, { error: "the agent has no MCP servers running" });
+				if (mcp.isDisabled(name)) return json(response, 409, { error: `${name} is disabled; enable it first` });
+				await mcp.reload([name]);
+			} else {
+				if (managedMcp === undefined) {
+					return json(response, 404, {
+						error: `no route POST ${path}: switching servers off needs manageMcp (it is off)`,
+					});
+				}
+				const changed = await managedMcp.setEnabled(name, verb === "enable");
+				const applied = changed ? await apply(name) : {};
+				if ("restarting" in applied && applied.restarting) return json(response, 200, { changed, ...applied });
+				const shown = (await mcpStatus(mcp, managedMcp, options.restart !== undefined)).servers.find(
+					(server) => server.name === name,
+				);
+				return json(response, 200, { server: shown, changed });
+			}
+			const shown = (await mcpStatus(mcp, managedMcp, options.restart !== undefined)).servers.find(
+				(server) => server.name === name,
+			);
+			return json(response, 200, { server: shown });
+		}
 		const match = /^\/v1\/mcp\/servers\/([^/]+)$/.exec(path);
 		if (match === null || (request.method !== "PUT" && request.method !== "DELETE")) {
-			return json(response, 404, { error: "use GET /v1/mcp, PUT or DELETE /v1/mcp/servers/<name>" });
+			return json(response, 404, {
+				error:
+					"use GET /v1/mcp, POST /v1/mcp/reload, PUT or DELETE /v1/mcp/servers/<name>, " +
+					"or POST /v1/mcp/servers/<name>/reload, /disable or /enable",
+			});
 		}
 		if (managedMcp === undefined) {
 			return json(response, 404, {
@@ -339,17 +407,11 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 		if (fromConfig) {
 			return json(response, 409, { error: `${name} is set in the config file; change it there` });
 		}
-		const apply = () => {
-			if (options.restart === undefined) return { restarting: false };
-			// After the answer is out.
-			setTimeout(() => options.restart?.(), 50);
-			return { restarting: true };
-		};
 		if (request.method === "DELETE") {
 			if (!(await managedMcp.remove(name))) return json(response, 404, { error: `no MCP server ${name}` });
 			// A server added again later under the same name asks again.
 			await agent.approvals?.revoke(`mcp__${name}__*`);
-			return json(response, 200, { removed: name, ...apply() });
+			return json(response, 200, { removed: name, ...(await apply(name)) });
 		}
 		let body: unknown;
 		try {
@@ -371,8 +433,15 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
 					? { test: { ok: true, tools: checked.tools.map((tool) => tool.name) } }
 					: { test: { ok: false, error: checked.error, ...(checked.signIn ? { signIn: true as const } : {}) } };
 			}
+			const applied = await apply(name);
 			const shown = (await managedMcp.list()).find((server) => server.name === name) ?? { name, ...entry };
-			return json(response, 200, { server: shown, ...tested, ...apply() });
+			const running = mcp?.status[name];
+			return json(response, 200, {
+				server: shown,
+				...tested,
+				...applied,
+				...(running === undefined ? {} : { state: running.state, tools: running.tools }),
+			});
 		} catch (error) {
 			if (error instanceof McpEntryError) return json(response, 400, { error: error.message });
 			throw error;
@@ -1282,7 +1351,8 @@ async function mcpStatus(mcp: Mcp | undefined, managed: ManagedMcp | undefined, 
 		...new Set([
 			...Object.keys(mcp?.servers ?? {}),
 			...kept.map((server) => server.name),
-			...Object.keys(mcp?.status ?? {}),
+			// Not a name the owner switched off that no server has any more.
+			...Object.entries(mcp?.status ?? {}).flatMap(([name, status]) => (status.state === "disabled" ? [] : [name])),
 		]),
 	];
 	const servers = names.sort().map((name) => {
@@ -1316,8 +1386,9 @@ async function mcpStatus(mcp: Mcp | undefined, managed: ManagedMcp | undefined, 
 			...(settings.oauth === undefined ? {} : { signedIn: (signedIn as Record<string, string[]>)[name] ?? [] }),
 			approval: settings.approval ?? "writes",
 			...(settings.tools === undefined ? {} : { only: settings.tools }),
-			// Added since the server started: it runs from the next start.
+			// Added since the server started, and not reloaded yet.
 			state: status?.state ?? "pending",
+			disabled: status?.state === "disabled",
 			tools: status?.tools ?? [],
 			...(status?.error === undefined ? {} : { error: status.error }),
 		};

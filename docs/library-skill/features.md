@@ -63,7 +63,7 @@ For approved aliases and capability checks see chapter 9, Model policy (`modelPo
 | --- | --- | --- |
 | MCP servers over HTTP or stdio | MCP servers | `mcp` |
 | MCP with OAuth sign-in per user | OAuth sign-in | `mcp.<name>.oauth`, `http.publicUrl` (optional: without it sign-ins come back to `localhost`) |
-| MCP servers the owner adds while the agent runs (API, dashboard) | Adding servers while the agent runs | `manageMcp: true` |
+| MCP servers the owner adds, reloads and switches off while the agent runs (API, dashboard, `gbot attach` `/mcp`) | Adding servers while the agent runs, Managing servers while the agent runs | `manageMcp: true` |
 | An MCP server inside the agent's computer | On the agent's machine | `mcp` |
 | OpenAI, Grok, OpenRouter or your own server | 9. Models, Model providers | `model` |
 | OpenRouter tiers: zero data retention, Auto Router, provider sort, fallbacks | 9. Models, OpenRouter routing | `providers.<name>.openrouter` |

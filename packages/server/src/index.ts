@@ -32,6 +32,7 @@ export {
 	type AttachEvent,
 	type AttachOptions,
 	type ChatInfo,
+	type McpServerInfo,
 	type TranscriptLine,
 } from "./attach-client.ts";
 export { AttachView } from "./attach-view.ts";
@@ -311,6 +312,7 @@ export {
 	Mcp,
 	type McpComputer,
 	type McpOptions,
+	type McpServerSet,
 	type McpServerSettings,
 	type McpServerStatus,
 	type McpTestResult,

@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Graziano Labs Corp. SPDX-License-Identifier: Apache-2.0
 //
 // MCP servers added while the agent runs (`manageMcp`): the list in the storage, its encrypted secrets, the API that
-// edits it and restarts the server in place, and where OAuth sign-ins come back to without a public URL.
+// edits it and changes the agent's tools in place (reload, switch off and on), and where OAuth sign-ins come back to
+// without a public URL.
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: `${NAME}` references are what the list keeps.
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import type { Server } from "node:http";
@@ -9,9 +10,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import { stripTerminalSequences, type Terminal } from "@earendil-works/pi-tui";
 import { defineAgent } from "@gbot/sdk";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	AttachView,
 	expandMcpReferences,
 	type Gbot,
 	type GbotConfig,
@@ -20,6 +23,7 @@ import {
 	oauthBase,
 	parseMcpEntry,
 	resolveConfig,
+	runAttach,
 	SECRET_SHOWN,
 	startGbot,
 } from "../src/index.ts";
@@ -169,7 +173,7 @@ describe("adding MCP servers through the API", () => {
 		return { status: response.status, body: (await response.json()) as Record<string, unknown> };
 	};
 
-	it("adds a server, checks it, restarts, and the agent has its tools; removing it takes them away", async () => {
+	it("adds a server, checks it, and the agent has its tools at once; removing it takes them away", async () => {
 		http = await startHttpServer("tok-1");
 		await start({ mcp: { notes: { command: process.execPath, args: [fixture] } } });
 		expect((await call("GET", "/mcp")).body.servers).toMatchObject([
@@ -182,6 +186,7 @@ describe("adding MCP servers through the API", () => {
 			ok: false,
 			error: "the server refused the request (HTTP 401): check its token",
 		});
+		expect(refused.body.state).toBe("unreachable");
 
 		const added = await call("PUT", "/mcp/servers/web", {
 			url: http.url,
@@ -191,18 +196,18 @@ describe("adding MCP servers through the API", () => {
 		expect(added.body).toMatchObject({
 			server: { name: "web", headers: { Authorization: SECRET_SHOWN }, approval: "none" },
 			test: { ok: true, tools: ["lookup", "create_note", "inject"] },
-			restarting: true,
+			reloaded: true,
+			restarting: false,
+			state: "connected",
+			tools: ["mcp__web__lookup", "mcp__web__create_note", "mcp__web__inject"],
 		});
-		await new Promise((resolve) => setTimeout(resolve, 100));
-		expect(restarts).toBe(2);
-		const pending = (await call("GET", "/mcp")).body.servers as { name: string; state: string }[];
-		expect(pending.find((s) => s.name === "web")?.state).toBe("pending");
-
-		// The restart: the same config, started again.
-		await gbot!.close();
-		await start();
+		expect(restarts).toBe(0);
+		// In place: the running agent offers the tools, and its approvals follow the server's setting.
 		expect(gbot!.mcp?.tools.web).toEqual(["mcp__web__lookup", "mcp__web__create_note", "mcp__web__inject"]);
+		const offered = gbot!.host.extensions.flatMap((extension) => extension.tools ?? []).map((tool) => tool.name);
+		expect(offered).toContain("mcp__web__create_note");
 		expect(gbot!.approvals.tools).not.toContain("mcp__web__create_note");
+		expect(gbot!.approvals.tools).toContain("mcp__notes__create_note");
 		const listed = (await call("GET", "/mcp")).body;
 		expect(listed.manage).toBe(true);
 		expect(listed.servers).toMatchObject([
@@ -212,11 +217,132 @@ describe("adding MCP servers through the API", () => {
 
 		expect((await call("PUT", "/mcp/servers/notes", { url: http.url })).status).toBe(409);
 		expect((await call("PUT", "/mcp/servers/x", { type: "sse", url: http.url })).status).toBe(400);
-		expect((await call("DELETE", "/mcp/servers/web")).body).toEqual({ removed: "web", restarting: true });
+		expect((await call("DELETE", "/mcp/servers/web")).body).toEqual({
+			removed: "web",
+			reloaded: true,
+			restarting: false,
+		});
 		expect((await call("DELETE", "/mcp/servers/web")).status).toBe(404);
+		expect(gbot!.mcp?.tools.web).toBeUndefined();
+		expect(restarts).toBe(0);
 		await gbot!.close();
 		await start();
 		expect(gbot!.mcp?.tools.web).toBeUndefined();
+	});
+
+	it("reloads one server or all, and switches a server off and on again, keeping its settings", async () => {
+		http = await startHttpServer("tok-1");
+		await start({ mcp: { notes: { command: process.execPath, args: [fixture] } } });
+		await call("PUT", "/mcp/servers/web", { url: http.url, headers: { Authorization: "Bearer tok-1" } });
+
+		const one = await call("POST", "/mcp/servers/web/reload");
+		expect(one.status).toBe(200);
+		expect(one.body.server).toMatchObject({ name: "web", state: "connected", disabled: false });
+		expect(logs.join("\n")).toContain("mcp: reloaded web");
+		const all = await call("POST", "/mcp/reload");
+		expect(all.body).toMatchObject({ reloaded: "all", servers: [{ name: "notes" }, { name: "web" }] });
+		expect((await call("POST", "/mcp/reload", { servers: ["nope"] })).status).toBe(404);
+		expect((await call("POST", "/mcp/servers/nope/reload")).status).toBe(404);
+
+		// Off: no tools, no gates, but the entry and its secret stay.
+		const off = await call("POST", "/mcp/servers/web/disable");
+		expect(off.body).toMatchObject({ changed: true, server: { name: "web", state: "disabled", disabled: true } });
+		expect(gbot!.mcp?.tools.web).toBeUndefined();
+		expect(gbot!.approvals.tools).not.toContain("mcp__web__create_note");
+		expect((await call("POST", "/mcp/servers/web/disable")).body.changed).toBe(false);
+		expect((await call("POST", "/mcp/servers/web/reload")).status).toBe(409);
+		const kept = JSON.parse(await readFile(join(dir, "mcp-servers", "keeper.json"), "utf8"));
+		expect(kept).toEqual({
+			mcpServers: { web: { url: http.url, headers: { Authorization: "${MCP_WEB_AUTHORIZATION}" } } },
+			disabled: ["web"],
+		});
+		// A config server can be switched off too.
+		await call("POST", "/mcp/servers/notes/disable");
+		expect(gbot!.mcp?.tools.notes).toBeUndefined();
+		expect(((await call("GET", "/mcp")).body.servers as { state: string }[]).map((s) => s.state)).toEqual([
+			"disabled",
+			"disabled",
+		]);
+
+		// Off survives a restart.
+		await gbot!.close();
+		await start();
+		expect(gbot!.mcp?.tools).toEqual({});
+
+		const on = await call("POST", "/mcp/servers/web/enable");
+		expect(on.body).toMatchObject({ changed: true, server: { name: "web", state: "connected" } });
+		expect(gbot!.mcp?.tools.web).toEqual(["mcp__web__lookup", "mcp__web__create_note", "mcp__web__inject"]);
+		expect(gbot!.approvals.tools).toContain("mcp__web__create_note");
+		await call("POST", "/mcp/servers/notes/enable");
+		expect(gbot!.mcp?.tools.notes).toHaveLength(3);
+		// Removing a server takes it off the list of those switched off too.
+		await call("POST", "/mcp/servers/web/disable");
+		await call("DELETE", "/mcp/servers/web");
+		expect(JSON.parse(await readFile(join(dir, "mcp-servers", "keeper.json"), "utf8"))).toEqual({ mcpServers: {} });
+	});
+
+	it("/mcp in gbot attach lists the servers, reloads them, and switches one off and on", async () => {
+		http = await startHttpServer("tok-1");
+		await start({ mcp: { notes: { command: process.execPath, args: [fixture] } } });
+		await call("PUT", "/mcp/servers/web", { url: http.url, headers: { Authorization: "Bearer tok-1" } });
+		vi.spyOn(console, "log").mockImplementation(() => {});
+		const notes: string[] = [];
+		const note = AttachView.prototype.note;
+		vi.spyOn(AttachView.prototype, "note").mockImplementation(function (this: AttachView, text: string) {
+			notes.push(stripTerminalSequences(text));
+			note.call(this, text);
+		});
+		let input: (data: string) => void = () => {};
+		const terminal = {
+			start: (onInput: (data: string) => void) => {
+				input = onInput;
+			},
+			stop: () => {},
+			drainInput: async () => {},
+			write: () => {},
+			columns: 100,
+			rows: 40,
+			kittyProtocolActive: false,
+			moveBy: () => {},
+			hideCursor: () => {},
+			showCursor: () => {},
+			clearLine: () => {},
+			clearFromCursor: () => {},
+			clearScreen: () => {},
+			setTitle: () => {},
+			setProgress: () => {},
+			setProgramStatus: () => {},
+		} as unknown as Terminal;
+		const done = runAttach({ url: gbot!.api.url, token: TOKEN, terminal });
+		const until = async (check: () => boolean, what: string) => {
+			const deadline = Date.now() + 5_000;
+			while (!check()) {
+				if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			}
+		};
+		await until(() => notes.some((text) => text.startsWith("attached to")), "the attach");
+		const enter = (text: string) => {
+			for (const char of text) input(char);
+			input("\r");
+		};
+		enter("/mcp");
+		await until(() => notes.some((text) => text.startsWith("MCP servers:")), "the list");
+		const list = notes.find((text) => text.startsWith("MCP servers:")) as string;
+		expect(list).toMatch(/notes\s+connected\s+3 tools\s+local, config/);
+		expect(list).toMatch(/web\s+connected\s+3 tools\s+remote/);
+
+		enter("/mcp disable web");
+		await until(() => gbot!.mcp?.status.web?.state === "disabled", "web off");
+		expect(gbot!.mcp?.tools.web).toBeUndefined();
+		enter("/mcp enable web");
+		await until(() => gbot!.mcp?.status.web?.state === "connected", "web on");
+		enter("/mcp reload");
+		await until(() => logs.some((line) => line.includes("reloaded all servers")), "the reload");
+		enter("/mcp disable");
+		await until(() => notes.includes("/mcp disable needs a name"), "the refusal");
+		input("\x04");
+		expect(await done).toBe(0);
 	});
 
 	it("starts the agent when a kept server cannot be, and says why", async () => {

@@ -262,8 +262,11 @@ export async function startGbot(config: ResolvedConfig, options: StartGbotOption
 			bots.set(agent.telegram.botId, agent.name);
 			if (agent.telegram.webhook !== undefined) webhooks.push(agent.telegram.webhook);
 		}
-		const signIns = opened.flatMap((agent) => agent.mcp?.oauthCallback(agent.name, options.onLog) ?? []);
-		if (signIns.length > 0) webhooks.push(oauthWebhook(signIns, options.onLog));
+		// Read at every sign-in: a reload can add an OAuth server.
+		if (opened.some((agent) => agent.mcp !== undefined)) {
+			const signIns = () => opened.flatMap((agent) => agent.mcp?.oauthCallback(agent.name, options.onLog) ?? []);
+			webhooks.push(oauthWebhook(signIns, options.onLog));
+		}
 		api = await startApiServer({
 			agents: opened,
 			webhooks,
@@ -368,6 +371,8 @@ async function openAgent(
 		entry.users === undefined
 			? undefined
 			: new UserConversations(new Users(entry.users, entry.roles), { now: options.now });
+	// The open agent, once it is: its thresholds follow the model it runs on now; a reload installs its tools again.
+	let running: AgentHost | undefined;
 	const mcp = await configuredMcp(config, entry, onLog, {
 		computer: env,
 		secrets,
@@ -378,20 +383,26 @@ async function openAgent(
 					userOf: async (id: unknown, read: unknown) => (await users.ownerOf(id as never, read as never))?.name,
 					owner: users.users.primary.name,
 				}),
-		...(options.restart === undefined ? {} : { onToolsChanged: () => options.restart?.() }),
+		// A reload, or the owner's first sign-in to an OAuth server, changes the tools while the agent runs.
+		onChange: (changed) => {
+			approvals.regate(changed.gated, changed.destructive);
+			// Before the agent is open, `open` installs them.
+			if (running === undefined) return;
+			running.install(changed.extension);
+			running.install(approvals.extension);
+		},
 	});
 	const managedMcp = configuredManagedMcp(config, entry);
-	const approvals = new Approvals({
+	const approvals: Approvals = new Approvals({
 		agent,
 		...entry.approvals,
-		tools: [...(entry.approvals?.tools ?? []), ...(mcp?.gated ?? [])],
-		alwaysAsk: [...(entry.approvals?.alwaysAsk ?? []), ...(mcp?.destructive ?? [])],
 		delivery,
 		onLog,
 		now: options.now,
 		setTimer: options.setTimer,
 		...(users === undefined ? {} : { userOf: (id: unknown) => users.userName(id) }),
 	});
+	if (mcp !== undefined) approvals.regate(mcp.gated, mcp.destructive);
 	const usage = new Usage({ budget: entry.budget, delivery, onLog });
 	const routeJob = routeJobs(models, entry.modelPolicy, () => usage.over);
 	const jobs = await resolveJobModels(models, agent.model, entry.models);
@@ -445,7 +456,6 @@ async function openAgent(
 			? await options.storage(agent.name)
 			: (options.storage ?? (await openAgentStorage(config, agent.name)));
 	// Read at every use: the thresholds follow the model the agent runs on now, which `redefine()` can change.
-	let running: AgentHost | undefined;
 	const host = await AgentHost.open({
 		modelPolicy: entry.modelPolicy,
 		overBudget: () => usage.over,

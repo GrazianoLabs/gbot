@@ -168,7 +168,10 @@ const MAX_TIMER = 2 ** 31 - 1;
  * addresses, and waits (across restarts) until the owner decides or the request expires.
  */
 export class Approvals {
-	readonly extension: Extension;
+	private current!: Extension;
+	/** The tools gated by the config and the agent, and those it asks before every call: `regate()` adds to them. */
+	private readonly baseTools: ReadonlySet<string>;
+	private readonly baseAlwaysAsk: readonly string[];
 	private readonly options: ApprovalsOptions;
 	private readonly now: () => number;
 	private readonly targets: { channel: string; target: DeliveryTarget }[] = [];
@@ -177,7 +180,7 @@ export class Approvals {
 	private readonly waiters = new Map<string, Set<(request: ApprovalRequest) => void>>();
 	private readonly listeners = new Set<(request: ApprovalRequest) => void>();
 	private readonly decisions = new Set<(request: ApprovalRequest) => void>();
-	private readonly alwaysAskTools: readonly string[];
+	private alwaysAskTools: readonly string[] = [];
 	private host?: AgentHost;
 	private closing = false;
 
@@ -198,8 +201,24 @@ export class Approvals {
 				if (gate.settings.alwaysAsk === true) alwaysAsk.push(tool.name);
 			}
 		}
-		this.alwaysAskTools = alwaysAsk;
-		this.extension = defineExtension({
+		this.baseTools = names;
+		this.baseAlwaysAsk = alwaysAsk;
+		this.regate([], []);
+	}
+
+	/** The gates, to pass to the agent. Changes at `regate()`: install it again then. */
+	get extension(): Extension {
+		return this.current;
+	}
+
+	/**
+	 * Gate these tools too, in place of those an earlier call gave, such as the agent's MCP tools after a reload: those
+	 * the options and the agent gate stay. Install `extension` again in the running host for it to apply.
+	 */
+	regate(tools: readonly string[], alwaysAsk: readonly string[] = []): Extension {
+		const names = new Set([...this.baseTools, ...tools]);
+		this.alwaysAskTools = [...this.baseAlwaysAsk, ...alwaysAsk];
+		this.current = defineExtension({
 			name: "gbot.approvals",
 			wraps: [...names].map((name) =>
 				wrapTool({ name } as ToolRegistration, (tool) => {
@@ -208,6 +227,7 @@ export class Approvals {
 				}),
 			),
 		});
+		return this.current;
 	}
 
 	/** The tools this agent gates. */

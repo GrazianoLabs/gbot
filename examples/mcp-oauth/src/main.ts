@@ -2,7 +2,7 @@
 //
 // OAuth sign-in to an MCP server, per user. The accounts server wants an OAuth token; gbot registers itself with the
 // server's authorization server, and each user signs in in their own browser. Marco, the owner, signs in from the
-// link gbot logs at start; his sign-in lists the server's tools, which the agent has from the next start. Ann's first
+// link gbot logs at start; his sign-in lists the server's tools, which the agent has at once, without a restart. Ann's first
 // call gets a link instead of an answer, which the agent hands her; once she has signed in, her calls use her token,
 // and Marco's his. Tokens are kept encrypted under GBOT_SECRET_KEY in <storage>/oauth/<agent>.enc.
 //
@@ -114,16 +114,14 @@ async function ask(user: keyof typeof tokens, text: string): Promise<string> {
 	return answer;
 }
 
-let gbot = await start();
+const gbot = await start();
 try {
 	const link = /needs the owner to sign in at (\S+);/.exec(logs.join("\n"))?.[1];
 	console.log(
 		`at start: the agent has ${gbot.mcp?.tools.accounts?.length} accounts tools; gbot logged a link for marco`,
 	);
 	console.log(`marco's browser: ${await signIn(link as string, "marco")}`);
-	await gbot.close();
-	gbot = await start();
-	console.log(`after a restart: the agent has ${gbot.mcp?.tools.accounts?.length} accounts tool`);
+	console.log(`after his sign-in: the agent has ${gbot.mcp?.tools.accounts?.length} accounts tool`);
 	await ask("marco", "Whose account is this?");
 	const refused = await ask("ann", "Whose account is this?");
 	const hers = /https?:\/\/\S+authorize\S+/.exec(refused)?.[0];

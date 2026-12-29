@@ -121,12 +121,15 @@ describe("OAuth sign-in for MCP servers", () => {
 		expect(first).toMatch(/\/authorize\?/);
 		expect(await signIn(first as string, "marco")).toContain("Signed in to accounts for acct, as marco.");
 		expect(accounts.clients).toEqual(["client-1"]);
-		expect(logs.join("\n")).toContain("accounts has 1 tools; they are offered from the next start");
+		// The owner's sign-in brings the tools at once, without a restart.
+		expect(logs.join("\n")).toContain("accounts has 1 tools after the sign-in");
+		expect(gbot!.mcp?.tools.accounts).toEqual(["mcp__accounts__whoami"]);
+		expect(await ask(MARCO, "who am I?")).toContain("signed in as marco");
 
+		// And from the next start.
 		await gbot!.close();
 		await start();
 		expect(gbot!.mcp?.tools.accounts).toEqual(["mcp__accounts__whoami"]);
-		expect(await ask(MARCO, "who am I?")).toContain("signed in as marco");
 
 		// Ann has not signed in: the agent gets a link for her, and her answer carries it.
 		const refused = await ask(ANN, "who am I?");

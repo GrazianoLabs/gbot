@@ -323,7 +323,10 @@ export async function signInLink(
 }
 
 /** The API route the browser comes back to after a sign-in, for every agent on the server. */
-export function oauthWebhook(agents: readonly OAuthServers[], onLog?: (line: string) => void): Webhook {
+export function oauthWebhook(
+	servers: readonly OAuthServers[] | (() => readonly OAuthServers[]),
+	onLog?: (line: string) => void,
+): Webhook {
 	return {
 		path: OAUTH_CALLBACK_PATH,
 		async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -342,6 +345,7 @@ export function oauthWebhook(agents: readonly OAuthServers[], onLog?: (line: str
 			const state = url.searchParams.get("state") ?? "";
 			const code = url.searchParams.get("code");
 			const error = url.searchParams.get("error");
+			const agents = typeof servers === "function" ? servers() : servers;
 			for (const agent of agents) {
 				const pending = await agent.store.pending(state);
 				if (pending === undefined) continue;

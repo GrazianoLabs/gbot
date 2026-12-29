@@ -806,7 +806,8 @@ const MCP_STATES = {
 	"sign-in": ["pending", "sign in needed"],
 	unreachable: ["denied", "not reachable"],
 	error: ["denied", "not started"],
-	pending: ["pending", "loads at the next start"],
+	disabled: ["", "disabled"],
+	pending: ["pending", "not loaded yet"],
 };
 
 /** Wait for the server to come back from a restart: a start later than `before`. */
@@ -839,7 +840,7 @@ function mcpView() {
 	let refreshList;
 	const after = async (answer, done) => {
 		if (!answer.restarting) {
-			status.textContent = `${done} It loads at the server's next start.`;
+			status.textContent = answer.reloaded === false ? `${done} It loads at the server's next start.` : done;
 			return refreshList?.();
 		}
 		await restartedSince(startedAt, status);
@@ -854,9 +855,25 @@ function mcpView() {
 				return;
 			}
 			window.open(result.link, "_blank", "noopener");
-			status.textContent = `Sign in to ${name} in the new tab. The sign-in comes back to this server: open this dashboard from the machine it runs on, unless it has a public URL. The agent restarts to load its tools once you have.`;
+			status.textContent = `Sign in to ${name} in the new tab. The sign-in comes back to this server: open this dashboard from the machine it runs on, unless it has a public URL. Its tools are offered once you have.`;
 		} catch (error) {
 			alertLine(error.message);
+		}
+	};
+	/** Reload one server (or all of them), or switch one off or on: the agent's tools change at once. */
+	const act = (name, action, done) => async (event) => {
+		const button = event?.currentTarget;
+		if (button) button.disabled = true;
+		status.className = "muted";
+		status.textContent = action === "reload" ? `Reloading ${name ?? "every server"}...` : `${done}...`;
+		try {
+			const path = name === undefined ? "/mcp/reload" : `/mcp/servers/${encodeURIComponent(name)}/${action}`;
+			const answer = await api(path, { method: "POST", body: "{}" });
+			await after(answer, done);
+		} catch (error) {
+			alertLine(error.message);
+		} finally {
+			if (button) button.disabled = false;
 		}
 	};
 	const remove = (name) => async () => {
@@ -873,7 +890,8 @@ function mcpView() {
 		startedAt = rest.startedAt;
 		adding.classList.toggle("hidden", !manage);
 		if (servers.length === 0) return el("p", { class: "muted" }, "No MCP servers yet. Add one below: each gives the agent more tools.");
-		return servers.map((s) => {
+		const reloadAll = el("div", { class: "row" }, el("span", { class: "grow muted" }, `${servers.length} server${servers.length === 1 ? "" : "s"}`), el("button", { class: "act", onclick: act(undefined, "reload", "Reloaded every server.") }, "Reload all"));
+		return [reloadAll, ...servers.map((s) => {
 			const [pill, label] = MCP_STATES[s.state] ?? ["", s.state];
 			const where = s.url ?? [s.command, ...(s.args ?? [])].join(" ");
 			const notes = [
@@ -899,7 +917,13 @@ function mcpView() {
 						el("br"),
 						el("span", { class: "muted" }, where),
 					),
-					s.oauth ? el("button", { class: `act${s.state === "sign-in" ? " primary" : ""}`, onclick: signIn(s.name) }, "Sign in") : undefined,
+					s.oauth && !s.disabled ? el("button", { class: `act${s.state === "sign-in" ? " primary" : ""}`, onclick: signIn(s.name) }, "Sign in") : undefined,
+					s.disabled ? undefined : el("button", { class: "act", title: "Connect again and list its tools", onclick: act(s.name, "reload", `Reloaded ${s.name}.`) }, "Reload"),
+					manage
+						? s.disabled
+							? el("button", { class: "act primary", onclick: act(s.name, "enable", `Enabled ${s.name}.`) }, "Enable")
+							: el("button", { class: "act", title: "Switch it off, keeping its settings and sign-in", onclick: act(s.name, "disable", `Disabled ${s.name}.`) }, "Disable")
+						: undefined,
 					s.source === "added" && manage ? el("button", { class: "act danger", onclick: remove(s.name) }, "Remove") : undefined,
 				),
 				s.error ? el("p", { class: "error" }, s.error) : undefined,
@@ -911,7 +935,7 @@ function mcpView() {
 					.filter((rule) => rule.tool.startsWith(`mcp__${s.name}__`))
 					.map((rule) => alwaysRow(rule, refresh)),
 			);
-		});
+		})];
 	});
 	const kind = el("select", { name: "kind" }, el("option", { value: "remote" }, "Remote (URL)"), el("option", { value: "local" }, "Local program (command)"), el("option", { value: "json" }, "Paste a configuration (JSON)"));
 	const fields = {
@@ -999,7 +1023,7 @@ function mcpView() {
 		"section",
 		{ class: "card hidden" },
 		el("h2", {}, "Add a server"),
-		el("p", { class: "muted" }, "Tokens and environment values are kept encrypted. Adding or removing a server restarts the agent in place, so its tools are there at once."),
+		el("p", { class: "muted" }, "Tokens and environment values are kept encrypted. The agent has a new server's tools at once, without a restart."),
 		form,
 	);
 	return [list, el("div", {}, status), adding];

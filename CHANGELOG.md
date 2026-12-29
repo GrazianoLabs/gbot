@@ -6,6 +6,19 @@ version. Merging a version bump to main tags it and publishes the release (`.git
 
 ## Unreleased
 
+- **Manage MCP servers without a restart.** Adding, changing or removing a server (`manageMcp`) and the owner's first
+  OAuth sign-in now change the running agent's tools in place, instead of restarting `gbot serve`: `PUT` and
+  `DELETE /v1/mcp/servers/:name` answer `reloaded: true` (and `restarting: false`). New routes reload every server or
+  one (`POST /v1/mcp/reload`, `POST /v1/mcp/servers/:name/reload`) and switch one off or on again, the config's too
+  (`POST /v1/mcp/servers/:name/disable`, `/enable`; kept as `"disabled"` in the list file; settings, secrets and
+  sign-ins stay). `GET /v1/mcp` shows `state: "disabled"` and `disabled`. `gbot attach` has `/mcp`, `/mcp reload
+  [name]`, `/mcp disable <name>` and `/mcp enable <name>`; the dashboard's MCP tab has Reload all, and Reload,
+  Disable or Enable on each server. In code: `Mcp.reload(names?)` with `load` and `onChange`, `AgentHost.install()`
+  and `AgentHost.extensions`, `Approvals.regate()`, `ManagedMcp.setEnabled()` and `disabled()`, and
+  `AttachClient.mcp()` and `mcpAction()`. `oauthWebhook()` also takes a function, read at each sign-in. The `gbot.mcp`
+  extension always has its prompt section, so a reload that brings the first tools does not change the prompt.
+  Example `mcp-manage` shows it.
+
 - **Chats.** The owner can open chats beside the agent's main conversation, each with its own history and context,
   while memory, skills, MCP servers and the computer stay shared. `GET` and `POST /v1/chats`, `PATCH /v1/chats/:id`
   (rename), and `chat` on `POST /v1/messages`, `GET /v1/transcript`, the `/v1/events` WebSocket and

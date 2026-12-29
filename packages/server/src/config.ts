@@ -16,7 +16,7 @@ import type { GymSettings } from "./gym.ts";
 import type { HelperSettings } from "./helpers.ts";
 import { type JobModels, validateJobModels } from "./jobs.ts";
 import { type TurnLimits, validateLimits } from "./limits.ts";
-import { Mcp, type McpComputer, type McpOptions, type McpServerSettings } from "./mcp.ts";
+import { Mcp, type McpComputer, type McpOptions, type McpServerSet, type McpServerSettings } from "./mcp.ts";
 import { OAUTH_CALLBACK_PATH, OAuthStore } from "./mcp-oauth.ts";
 import { ManagedMcp, managedMcpFile } from "./mcp-servers.ts";
 import { Memory, type MemoryOptions, type MemorySettings } from "./memory.ts";
@@ -400,8 +400,8 @@ export async function configuredMcp(
 	onLog?: (line: string) => void,
 	/**
 	 * The agent's computer, for servers with `runOn: "computer"`; its secrets, for their `secrets`; and for servers with
-	 * `oauth`, the user a conversation belongs to and the owner's name. `onToolsChanged` is called when the tools
-	 * should change at the next start.
+	 * `oauth`, the user a conversation belongs to and the owner's name. `onChange` installs the tools again after a
+	 * reload; without it, `onToolsChanged` is called when the tools should change at the next start.
 	 */
 	machine: {
 		readonly computer?: unknown;
@@ -409,6 +409,7 @@ export async function configuredMcp(
 		readonly userOf?: McpOptions["userOf"];
 		readonly owner?: string;
 		readonly onToolsChanged?: McpOptions["onToolsChanged"];
+		readonly onChange?: McpOptions["onChange"];
 	} = {},
 ): Promise<Mcp | undefined> {
 	const managed = configuredManagedMcp(config, agentConfig);
@@ -422,47 +423,64 @@ export async function configuredMcp(
 			server.cwd === undefined || isAbsolute(server.cwd) ? server : { ...server, cwd: join(base, server.cwd) },
 		]),
 	);
-	const problems: Record<string, string> = {};
-	const added: Record<string, McpServerSettings> = {};
-	if (managed !== undefined) {
-		const loaded = await managed.load();
-		Object.assign(problems, loaded.problems);
-		for (const [name, settings] of Object.entries(loaded.servers)) {
-			if (own[name] !== undefined) problems[name] = `the config file has a server named ${name} too; it wins`;
-			else added[name] = settings;
-		}
-		for (const [name, problem] of Object.entries(problems)) onLog?.(`mcp: ${name} not started: ${problem}`);
-	}
-	const servers = { ...added, ...own };
-	const computer = machine.computer as Partial<McpComputer> | undefined;
-	const wantsOAuth = Object.values(servers).some((server) => server.oauth !== undefined);
 	let oauth: OAuthStore | undefined;
-	if (wantsOAuth) {
-		try {
-			oauth = new OAuthStore({
-				callbackUrl: `${oauthBase(config)}${OAUTH_CALLBACK_PATH}`,
-				file: join(config.storage, "oauth", `${agentConfig.agent.name}.enc`),
-				onLog,
-			});
-		} catch (error) {
-			// A server added at run time must not keep the agent from starting: it waits for the key instead.
-			if (Object.values(own).some((server) => server.oauth !== undefined)) throw error;
-			for (const [name, server] of Object.entries(servers)) {
-				if (server.oauth === undefined) continue;
-				problems[name] = (error as Error).message;
-				delete servers[name];
-				onLog?.(`mcp: ${name} not started: ${(error as Error).message}`);
+	// The config's servers and those kept in the storage, read at start and again at every reload.
+	const load = async (): Promise<McpServerSet> => {
+		const problems: Record<string, string> = {};
+		const added: Record<string, McpServerSettings> = {};
+		let disabled: string[] = [];
+		if (managed !== undefined) {
+			const loaded = await managed.load();
+			disabled = loaded.disabled;
+			Object.assign(problems, loaded.problems);
+			for (const [name, settings] of Object.entries(loaded.servers)) {
+				if (own[name] !== undefined) problems[name] = `the config file has a server named ${name} too; it wins`;
+				else added[name] = settings;
+			}
+			for (const [name, problem] of Object.entries(problems)) onLog?.(`mcp: ${name} not started: ${problem}`);
+		}
+		const servers = { ...added, ...own };
+		const wantsOAuth = Object.entries(servers).some(
+			([name, server]) => server.oauth !== undefined && !disabled.includes(name),
+		);
+		if (wantsOAuth && oauth === undefined) {
+			try {
+				oauth = new OAuthStore({
+					callbackUrl: `${oauthBase(config)}${OAUTH_CALLBACK_PATH}`,
+					file: join(config.storage, "oauth", `${agentConfig.agent.name}.enc`),
+					onLog,
+				});
+			} catch (error) {
+				// A server added at run time must not keep the agent from starting: it waits for the key instead.
+				if (Object.values(own).some((server) => server.oauth !== undefined)) throw error;
+				for (const [name, server] of Object.entries(servers)) {
+					if (server.oauth === undefined || disabled.includes(name)) continue;
+					problems[name] = (error as Error).message;
+					delete servers[name];
+					onLog?.(`mcp: ${name} not started: ${(error as Error).message}`);
+				}
 			}
 		}
-	}
+		return {
+			servers,
+			problems,
+			added: Object.keys(added),
+			disabled,
+			...(oauth === undefined ? {} : { oauth }),
+		};
+	};
+	const first = await load();
+	const computer = machine.computer as Partial<McpComputer> | undefined;
 	return Mcp.open({
-		...(oauth === undefined ? {} : { oauth, userOf: machine.userOf, owner: machine.owner }),
-		servers,
-		problems,
-		added: Object.keys(added),
+		...first,
+		// Users and the owner's name matter only for OAuth servers, which a reload may add.
+		...(machine.userOf === undefined ? {} : { userOf: machine.userOf }),
+		...(machine.owner === undefined ? {} : { owner: machine.owner }),
+		load,
 		cache: join(config.storage, "mcp", agentConfig.agent.name),
 		onLog,
 		...(machine.onToolsChanged === undefined ? {} : { onToolsChanged: machine.onToolsChanged }),
+		...(machine.onChange === undefined ? {} : { onChange: machine.onChange }),
 		...(typeof computer?.command === "function" ? { computer: computer as McpComputer } : {}),
 		...(machine.secrets === undefined ? {} : { secret: (name: string) => machine.secrets?.value(name) }),
 	});
